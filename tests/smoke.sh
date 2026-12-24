@@ -164,9 +164,6 @@ head_has "Content-Security-Policy" '^content-security-policy:.*default-src'
 head_has "nosniff" '^x-content-type-options: nosniff'
 head_has "Referrer-Policy" '^referrer-policy:'
 head_has "pages are revalidated" '^cache-control: no-cache'
-tag=$(header etag)
-gets "an unchanged page is a 304" 304 -H "If-None-Match: $tag" "$url/"
-ask "$url/"
 css=$(grep -oE '/assets/[^"]*\.css' "$tmp/body" | head -n 1)
 js=$(grep -oE '/assets/[^"]*\.js' "$tmp/body" | head -n 1)
 gets "the stylesheet" 200 -H 'Accept-Encoding: gzip' "$url$css"
@@ -201,6 +198,9 @@ case $status in 4*) ok "changes need the X-Phos header" ;; *) no "changes need t
 echo "Photos"
 if developed 2; then ok "both are developed"; else no "both are developed" "$done_ of $total after a minute"; fi
 body_lacks "without a problem" '"problem":"T'
+# Not before now, because a page changes with every photo that is ready.
+ask "$url/"
+gets "an unchanged page is a 304" 304 -H "If-None-Match: $(header etag)" "$url/"
 api GET library
 grep -oE '"id":"[^"]*"|"key":"[^"]*"|"widths":\[[^]]*\]' "$tmp/body" > "$tmp/list"
 count=0 wrong=
@@ -252,6 +252,7 @@ api PUT draft -H "If-Match: $revision" -H 'Content-Type: application/json' -d "@
 is "an outdated draft is a conflict" "$status" 409
 ask "$url/"
 body_lacks "visitors do not see it" "Smoke and mirrors"
+tag=$(header etag)
 ask "$url/?preview=draft"
 body_lacks "nor with the preview address" "Smoke and mirrors"
 ask -b "$tmp/jar" "$url/?preview=draft"
