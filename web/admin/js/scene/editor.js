@@ -9,7 +9,7 @@
 import { h, signal, computed, effect, batch, mount, onStop } from '../lib/dom.js'
 import { store } from '../lib/store.js'
 import { toast, say } from '../lib/ui.js'
-import { pickPhotos } from '../library/picker.js'
+import { pickPhotos, following } from '../library/picker.js'
 import * as G from './geometry.js'
 import { addFiles, arrived, jobs } from '../library/upload.js'
 import { fillScene, hangs } from '../panels/scenes.js'
@@ -160,8 +160,8 @@ function sceneEditor(id) {
         ed.edit(`Add ${several(count)}`, s => { s[d] = next })
         if (here) chosen.set(next.flatMap((l, i) => l.photo === had[i]?.photo ? [] : [i]))
       })
-      const other = d === 'mobile' ? 'desktop' : 'mobile'
-      if (count === ids.length) toast(`Added ${several(count)} for ${LARGE[d]}`, { action: { label: `Add for ${LARGE[other]} too`, onClick: () => ed.edit(`Add ${several(count)} for ${LARGE[other]}`, s => { s[other] = joined(s[other], ids, other, { layer: ed.layer, aspect: ed.aspect }) }) } })
+      const other = d === 'mobile' ? 'desktop' : 'mobile', as = store.moved.peek()
+      if (count === ids.length) toast(`Added ${several(count)} for ${LARGE[d]}`, { action: { label: `Add for ${LARGE[other]} too`, onClick: () => store.today(ids, as, now => ed.edit(`Add ${several(count)} for ${LARGE[other]}`, s => { s[other] = joined(s[other], now.filter(Boolean), other, { layer: ed.layer, aspect: ed.aspect }) })) } })
     },
     /** Hangs the owner's photos in the empty places, on both devices. */
     fill() { store.edit('Fill the scene with photos', s => fillScene(s.home.scenes.find(x => x.id === id), store.library.peek())); say('Filled with your photos'); stage.focus(-1) },
@@ -171,10 +171,13 @@ function sceneEditor(id) {
     },
     async replace() {
       const i = chosen.peek()[0], l = layers.peek()[i]; if (!l) return
-      const ids = await pickPhotos({ title: l.photo ? `Swap ${ed.name(i)} for` : 'Choose a photo for this place', multiple: false, selected: [l.photo] }), next = ids?.[0]
-      if (!next || next === l.photo) return
+      const name = ed.name(i), old = following([l.photo]), ids = await pickPhotos({ title: l.photo ? `Swap ${name} for` : 'Choose a photo for this place', multiple: false, selected: [l.photo] }), next = ids?.[0], [was] = old.now()
+      old.stop()
+      if (!next || next === was) return
+      // Another window may have changed the scene meanwhile. Only the place that was meant gets the photo.
+      if (layers.peek()[i]?.photo !== was) return toast('The scene was changed in another window meanwhile, so nothing was replaced. Choose the place again.', { kind: 'error' })
       const p = store.photo(next)
-      ed.commit(l.photo ? `Swap ${ed.name(i)}` : 'Choose a photo', layers.peek().map((x, k) => k === i ? { ...x, photo: next, crop_x: p?.focus_x ?? 50, crop_y: p?.focus_y ?? 50, crop_zoom: 1 } : x))
+      ed.commit(l.photo ? `Swap ${name}` : 'Choose a photo', layers.peek().map((x, k) => k === i ? { ...x, photo: next, crop_x: p?.focus_x ?? 50, crop_y: p?.focus_y ?? 50, crop_zoom: 1 } : x))
     },
     /** Files dropped on the table go to the library first, into the category the scene draws from. */
     async receive(files, at) {
@@ -184,11 +187,13 @@ function sceneEditor(id) {
       if (!slug) return toast('Make a category under Photos first, then drop the files again.', { kind: 'error' })
       const d = device.peek(), done = toast(`Adding ${several(images.length)} to ${all.find(c => c.slug === slug)?.name || slug}`, { time: 60000 })
       // Through the same queue as everywhere else, which asks before the page closes and shows under Photos what did not arrive.
-      const keys = addFiles(images.map(file => ({ file })), slug), ids = (await Promise.all(keys.map(arrived))).filter(Boolean)
-      done()
-      const lost = keys.map(key => jobs.peek().find(j => j.key === key)).find(j => j?.phase === 'failed')
-      if (lost) toast(`${lost.name} was not added. ${lost.error}`, { kind: 'error' })
-      ed.insert(ids, at, d)
+      const keys = addFiles(images.map(file => ({ file })), slug, { scene: true })
+      await arrived(keys, ids => {
+        done()
+        const lost = keys.map(key => jobs.peek().find(j => j.key === key)).find(j => j?.phase === 'failed')
+        if (lost) toast(`${lost.name} was not added. ${lost.error}`, { kind: 'error' })
+        ed.insert(ids, at, d)
+      })
     },
     addScene() {
       const taken = new Set([...(store.site.peek().home.scenes ?? []), ...store.site.peek().home.sections].map(s => s.id)); let n = 1

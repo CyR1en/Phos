@@ -1,7 +1,7 @@
 // The light table: photos in justified rows, at a height the owner chooses.
 // The library, the picker, galleries and photo list fields all lay their photos on this one.
 import { h, effect, untrack, scope } from '../lib/dom.js'
-import { photoUrl } from '../lib/store.js'
+import { store, photoUrl } from '../lib/store.js'
 
 const TICK = 'M5 12.5 10 17.5 19 7'
 const CROSS = 'M6 6 18 18 M18 6 6 18'
@@ -75,7 +75,7 @@ const spread = (list, from, to) => list.slice(Math.min(from, to), Math.max(from,
  *   press        what a plain click does: 'open' (toggles while something is selected) or 'toggle'
  *   usable(item) whether a photo can be chosen at all
  *   numbered     show the order of choosing instead of a tick
- *   onOpen(item), onRemove(items), onReorder(keys, index), onDrop(target, ids)
+ *   onOpen(item), onRemove(items), onReorder(keys, index), onDrop(target, ids, as)      `as`: as of when the ids are meant
  *   canDrop(target) -> bool      targets carry `data-drop`
  *   removable    a button on each photo that calls onRemove
  *   stage        element whose empty space starts a marquee, scroller: element that scrolls
@@ -386,7 +386,7 @@ export function lightTable(options) {
   }
 
   function carry(cell, e) {
-    const ids = chosen()
+    const ids = chosen(), as = store.moved.peek()
     const items = ids.includes(cell.item.id) ? order.filter(c => ids.includes(c.item.id)).map(c => c.item) : [cell.item]
     const ghost = h('div', { class: 'lib-table__ghost', 'aria-hidden': 'true' })
     const face = cell.node.querySelector('.lib-frame__img, .lib-frame__local')?.cloneNode()
@@ -428,8 +428,9 @@ export function lightTable(options) {
         keysMoving.forEach(k => cells.get(k)?.node.classList.remove('lib-frame--lifted'))
         setTimeout(() => { dragged = false })
         if (!ok) return
-        if (target) options.onDrop(target, items.map(i => i.id).filter(Boolean))
-        else if (slot && options.onReorder) options.onReorder(keysMoving, slot.index)
+        if (target) options.onDrop(target, items.map(i => i.id).filter(Boolean), as)
+        // Photos moved in another window while these hung in the air: the places here are other ones now.
+        else if (slot && options.onReorder && as === store.moved.peek()) options.onReorder(keysMoving, slot.index)
       },
     })
   }
@@ -495,7 +496,8 @@ export function lightTable(options) {
   options.stage?.addEventListener('pointerdown', marquee)
   const watch = new ResizeObserver(() => requestAnimationFrame(() => { if (el.isConnected && el.clientWidth !== width) layout() }))
   watch.observe(el)
-  if (selection) stops.push(effect(mark))
+  // Chosen photos stay chosen when they are moved, here or in another window.
+  if (selection) stops.push(effect(mark), store.keep({ names: () => selection.peek(), follow: names => selection.set(selection.peek().map(id => names.get(id)).filter(Boolean)) }))
   if (size) stops.push(effect(() => { size(); if (order.length) untrack(() => layout()) }))
 
   return {

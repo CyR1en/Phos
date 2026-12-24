@@ -3,7 +3,7 @@
 import { h, signal, each } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { store } from '../lib/store.js'
-import { text, area, number, segmented, button, iconButton, icon, group, toast, sortable, moved, confirm, overNote } from '../lib/ui.js'
+import { text, area, number, segmented, toggle, button, iconButton, icon, group, toast, sortable, moved, confirm, sheet, overNote } from '../lib/ui.js'
 import { bind, photoField, link, when, When } from './parts.js'
 import { showKeys } from './keys.js'
 import { settle } from '../lib/messages.js'
@@ -49,6 +49,21 @@ async function signOut() {
 
 const at = s => s.identity
 
+/** Why visitors would not see a picture, or ''. The server only reads it, this window draws it. */
+async function unseen(file) {
+  const type = /svg/.test(file.type || file.name) ? 'image/svg+xml' : 'image/png', image = new Image(), reader = new FileReader()
+  try {
+    image.src = await new Promise((ok, no) => { reader.onload = () => ok(reader.result); reader.onerror = no; reader.readAsDataURL(new Blob([file], { type })) })
+    await image.decode()
+  } catch { return `${file.name} cannot be drawn, so it may be damaged. Nothing was changed.` }
+  try {
+    const side = 256, by = side / Math.max(image.naturalWidth, image.naturalHeight), canvas = h('canvas', { width: side, height: side }), pen = canvas.getContext('2d')
+    pen.drawImage(image, 0, 0, image.naturalWidth * by, image.naturalHeight * by)
+    if (!pen.getImageData(0, 0, side, side).data.some((v, i) => i % 4 === 3 && v)) return `${file.name} shows nothing. Nothing was changed.`
+  } catch { /* some browsers draw it, but do not say what they drew */ }
+  return ''
+}
+
 function upload({ kind, label, hint }) {
   const tick = signal(Date.now()), own = signal(false), look = signal('')
   // The server looks at the picture and says how pages show it: 'ink' in the colour of the text, 'plain' as it is.
@@ -61,13 +76,25 @@ function upload({ kind, label, hint }) {
     if (!f) return
     if (!/svg|png/.test(f.type || f.name)) { toast('Use an SVG or PNG file.', { kind: 'error' }); return }
     if (!f.size) { toast(`${f.name} is empty, so nothing was changed.`, { kind: 'error' }); return }
+    const wrong = await unseen(f)
+    if (wrong) { toast(wrong, { kind: 'error' }); return }
     try { changed(true, await api.upload('brand/' + kind, f)); toast(`${label} replaced. Visitors see it now.`) } catch (error) { toast(error.message, { kind: 'error' }) }
   } } })
+  const original = () => kind === 'logo' && store.site().identity.logo_look === 'original', inked = () => look() === 'ink' && !original()
   return h('div', { class: 'ui-field' }, h('span', { class: 'ui-label' }, label), file,
-    h('div', { class: 'brand' }, h('span', { class: 'brand__box' }, h('img', { alt: '', class: () => (look() === 'ink' ? 'brand__ink' : ''), src: () => `/${kind}.svg?t=${tick()}` })),
+    h('div', { class: 'brand' }, h('span', { class: 'brand__box' }, h('img', { alt: '', class: () => (inked() ? 'brand__ink' : ''), src: () => `/${kind}.svg?t=${tick()}` })),
       h('div', { class: 'form__buttons' }, button({ label: 'Choose a file', icon: 'upload', onClick: () => file.click() }),
         () => own() && button({ label: 'Use the Phos one', onClick: async () => { changed(false, await api.del('brand/' + kind)) } }))),
-    h('p', { class: 'ui-hint' }, hint, () => (look() === 'ink' ? ' Pages show this one in the colour of the text.' : look() === 'plain' && kind === 'logo' ? ' Pages show this one as it is.' : '')))
+    h('p', { class: 'ui-hint' }, hint, () => (inked() ? ' Pages show this one in the colour of the text.' : kind === 'logo' && (look() === 'plain' || original()) && own() ? ' Pages show this one as it is.' : '')),
+    kind === 'logo' && h('div', { hidden: () => !own() || (look() !== 'ink' && !original()) }, toggle({
+      label: 'Show its original colours', hint: 'Phos shows a logo of one colour in the colour of the text, so that it can be read on every page. Turn this on to show it exactly as it is in your file. Visitors see the change when you publish.',
+      value: original, onInput: on => store.edit('Colours of the logo', s => { at(s).logo_look = on ? 'original' : 'auto' }) })))
+}
+
+/** What an earlier version had that the draft has not. */
+function left({ deleted, missing }) {
+  return (deleted === 1 ? ' One of its photos was deleted since then and is left out.' : deleted ? ` ${deleted} of its photos were deleted since then and are left out.` : '')
+    + (missing === 1 ? ' The file of one photo is not in the photos folder right now. Its place is kept, and fills again when the file is back.' : missing ? ` The files of ${missing} photos are not in the photos folder right now. Their places are kept, and fill again when the files are back.` : '')
 }
 
 const PAGES = {
@@ -126,17 +153,22 @@ const PAGES = {
   },
 
   versions: () => {
-    const versions = signal(null)
-    api.get('versions').then(r => versions.set(r.versions)).catch(e => { versions.set([]); toast(e.message, { kind: 'error' }) })
+    const versions = signal(null), note = signal('')
+    api.get('versions').then(r => { versions.set(r.versions); note.set(r.note ?? '') }).catch(e => { versions.set([]); toast(e.message, { kind: 'error' }) })
     const restore = async v => {
+      const as = store.shown()       // the draft that the question below is about
       if (store.hasDraft.peek() && !(await confirm({ title: 'Replace your draft?', text: 'You have changes that are not published. The earlier version takes their place. Undo can bring them back while this window is open.', action: 'Use this version' }))) return
-      const state = await store.restore(v.id)
+      const state = await store.restore(v.id, as)
       if (!state) return
-      const gone = !state.lost ? '' : state.lost === 1 ? ' One of its photos was deleted for good and is left out.' : ` ${state.lost} of its photos were deleted for good and are left out.`
-      toast(`The version from ${when(v.at)} is now your draft.${gone} Publish it to show it to visitors.`, { time: 9000, action: { label: 'Undo', onClick: () => { store.undo() } } })
+      toast(`The version from ${when(v.at)} is now your draft.${left(state.lost)} Publish it to show it to visitors.`, { time: 9000, action: { label: 'Undo', onClick: () => { store.undo() } } })
+      if (state.lost.unsure) sheet({
+        title: 'Look at every photo first', class: 'ui-sheet--small', actions: close => [button({ label: 'I will look', kind: 'primary', onClick: close })],
+        content: h('p', { class: 'ui-sheet__text' }, 'Phos no longer knows which photos were moved since this version was published. A place in it can show another photo now than it did then. Look at all of them before you publish.'),
+      })
     }
     return [
       h('p', { class: 'ui-hint' }, 'Each time you publish, that version is kept. Using one puts it in your draft, where you can look at it before you publish.'),
+      h('div', null, () => note() && h('p', { class: 'mail__full' }, icon('warning'), h('span', null, note()))),
       h('div', null, () => {
         const all = versions()
         if (!all) return h('p', { class: 'ui-hint' }, 'Looking for versions')

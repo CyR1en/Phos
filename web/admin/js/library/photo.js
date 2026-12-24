@@ -1,15 +1,17 @@
 // One photo, large, beside everything the owner can say about it.
-import { h, signal, effect, untrack, onStop } from '../lib/dom.js'
+import { h, signal, effect, untrack, onStop, batch } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { store, photoUrl } from '../lib/store.js'
 import { saver } from '../lib/saver.js'
+import { lostWords } from '../lib/lost.js'
 import { PHOTO_TITLE, PHOTO_TEXT } from '../lib/limits.js'
 import { button, iconButton, text, area, number, select, toast } from '../lib/ui.js'
 import { openDialog } from './dialog.js'
 import { photoName } from './table.js'
 import { path, movePhotos, deletePhotos, patchCategory, galleryMenu, failed } from './actions.js'
 import { chooseFiles, replacing, replacePhoto } from './upload.js'
-import { usesOf, usesOfAll, listed } from './uses.js'
+import { following } from './picker.js'
+import { placeOf, listed } from './uses.js'
 
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 const hashOf = id => `#/photos/${id.split('/').map(encodeURIComponent).join('/')}`
@@ -33,48 +35,65 @@ const frameOf = id => [...document.querySelectorAll('.whole .lib-frame')].find(f
 
 /// options: ids() -> ids in the order shown, onClose(id), linked: the address already names the photo
 export function openPhoto(id, { ids = () => [id], onClose, linked } = {}) {
+  // '' in the order, and as the current one, is a photo that is gone. `here` is the place of the current one, `last` its last name.
   const current = signal(id), turn = signal(0), order = ids()
-  let pushed = false, shut = false, dialog = null
+  let pushed = false, shut = false, dialog = null, last = id, deleting = false
   if (!order.includes(id)) order.push(id)
+  let here = order.indexOf(id)
   if (!linked) { history.pushState(null, '', hashOf(id)); pushed = true }
 
-  const step = by => {
-    for (let at = order.indexOf(current.peek()) + by; at >= 0 && at < order.length; at += by) {
-      if (!store.photo(order[at])) continue
-      current.set(order[at])
-      history.replaceState(null, '', hashOf(order[at]))
-      return
-    }
+  const show = at => { here = at; last = order[at]; current.set(last); history.replaceState(null, '', hashOf(last)) }
+  const near = by => { for (let at = here + by; at >= 0 && at < order.length; at += by) if (store.photo.peek(order[at])) return at; return -1 }
+  const step = by => { const at = near(by); if (at >= 0) show(at) }
+  const leave = () => { const at = near(1) < 0 ? near(-1) : near(1); if (at >= 0) show(at); else close() }
+  const remove = async id => {
+    deleting = true
+    const done = await deletePhotos([id])
+    deleting = false
+    if (done) leave()
+    else if (!current.peek()) turn.update(n => n + 1)
   }
-  const moved = (from, to) => { order[order.indexOf(from)] = to; current.set(to); history.replaceState(null, '', hashOf(to)) }
-  const leave = () => {
-    const here = order.indexOf(current.peek()), next = order.slice(here + 1).find(x => store.photo(x)) || order.slice(0, here).reverse().find(x => store.photo(x))
-    if (next) { current.set(next); history.replaceState(null, '', hashOf(next)) } else close()
-  }
+  // The panel stays with the photo it shows when that one is moved, here or in another window.
+  const stopFollowing = store.keep({
+    names: () => order.filter(Boolean),
+    follow(names) {
+      if (names.forgotten) return void queueMicrotask(close)
+      order.forEach((id, i) => { order[i] = names.get(id) || '' })
+      if (order[here] === current.peek()) return
+      const back = place()
+      if (order[here]) show(here)
+      else current.set('')
+      queueMicrotask(back)
+    },
+  })
 
   // Also when the address leads to another photo, which opens by itself.
-  const left = () => { if (location.hash !== hashOf(current.peek())) finish(false) }
+  const left = () => { if (location.hash !== hashOf(last)) finish(false) }
   function finish(back) {
     if (shut) return
     shut = true
     removeEventListener('hashchange', left)
-    const at = current.peek()
+    stopFollowing()
+    const at = last
     travel(() => dialog.el.querySelector('.lib-photo__print'), () => dialog.close(), () => frameOf(at))
     if (back && pushed) history.back()
     else if (back) history.replaceState(null, '', `#/photos/${encodeURIComponent(at.split('/')[0])}`)
     onClose?.(at)
   }
   const close = () => finish(true)
-  // Draws the photo again when its picture changed. Whoever is typing beside it stays in the same field, at the same place.
-  const again = () => queueMicrotask(() => {
+  // The page is drawn again when the photo or its name changed. Whoever is typing beside it stays in the same field, at the
+  // same place: this remembers it, and answers with the way back.
+  function place() {
     const at = document.activeElement, form = '.lib-photo__form', name = at?.closest?.(form) && at.labels?.[0]?.textContent
     const range = name && [at.selectionStart, at.selectionEnd]
-    turn.update(n => n + 1)
-    const same = name && [...dialog.el.querySelectorAll(`${form} label`)].find(l => l.textContent === name)?.control
-    if (!same) return
-    same.focus({ preventScroll: true })
-    if (range[0] !== null) try { same.setSelectionRange(...range) } catch { /* a list has no cursor */ }
-  })
+    return () => {
+      const same = name && [...dialog.el.querySelectorAll(`${form} label`)].find(l => l.textContent === name)?.control
+      if (!same) return
+      same.focus({ preventScroll: true })
+      if (range[0] !== null) try { same.setSelectionRange(...range) } catch { /* a list has no cursor */ }
+    }
+  }
+  const again = () => queueMicrotask(() => { const back = place(); turn.update(n => n + 1); back() })
   addEventListener('hashchange', left)
 
   travel(() => frameOf(id), () => {
@@ -85,7 +104,7 @@ export function openPhoto(id, { ids = () => [id], onClose, linked } = {}) {
         turn()
         return untrack(() => {
           const photo = store.photo(at)
-          return photo ? page(photo, { step, close, moved, leave, order, again }) : null
+          return photo ? page(photo, { step, close, remove, here, order, again }) : deleting ? null : gone(last, { step, close })
         })
       }),
       onClose: () => { if (!shut) finish(true) },
@@ -97,7 +116,7 @@ export function openPhoto(id, { ids = () => [id], onClose, linked } = {}) {
   }, () => dialog.el.querySelector('.lib-photo__print'))
 }
 
-function page(photo, { step, close, moved, leave, order, again }) {
+function page(photo, { step, close, remove, here, order, again }) {
   const id = photo.id, at = path(id)
   // The photo with everything the owner changed about it, also while that is still being saved.
   const live = () => saver.view(at, store.photo(id) || photo), first = untrack(live)
@@ -106,7 +125,7 @@ function page(photo, { step, close, moved, leave, order, again }) {
   const change = (key, s) => value => { s.set(value); saver.change(at, { [key]: value }) }
   const saved = () => ({ saving: 'Saving', saved: 'Saved', failed: 'Not saved' })[saver.state(at)] ?? ''
   // Another file, or the same one after another try: a new picture, a new shape, or new words about what is wrong with it.
-  effect(() => { const now = store.photo(id); if (now && (now.key !== photo.key || now.problem !== photo.problem)) untrack(again) })
+  effect(() => { const now = store.photo(id); if (!now || now.key !== photo.key || now.problem !== photo.problem) untrack(again) })
   // Leaving is the moment to save, not to wait for more.
   onStop(() => { saver.flush(at) })
   saver.forget(at)          // "Saved" is about this visit
@@ -141,28 +160,29 @@ function page(photo, { step, close, moved, leave, order, again }) {
   const crop = (label, kind) => h('figure', { class: `lib-crop lib-crop--${kind}` },
     h('div', {}, h('img', { src: photoUrl(photo, 800), alt: '', style: { objectPosition: () => `${x()}% ${y()}%` } })), h('figcaption', { class: 'quiet' }, label))
 
-  const place = order.indexOf(id)
   const top = h('div', { class: 'lib-photo__top' },
-    h('span', { class: 'mark', 'aria-label': `Photo ${place + 1} of ${order.length}` }, `${place + 1} / ${order.length}`),
-    iconButton({ label: 'Previous photo', icon: 'left', disabled: place <= 0, onClick: () => { step(-1) } }),
-    iconButton({ label: 'Next photo', icon: 'right', disabled: place >= order.length - 1, onClick: () => { step(1) } }),
+    h('span', { class: 'mark', 'aria-label': `Photo ${here + 1} of ${order.length}` }, `${here + 1} / ${order.length}`),
+    iconButton({ label: 'Previous photo', icon: 'left', disabled: here <= 0, onClick: () => { step(-1) } }),
+    iconButton({ label: 'Next photo', icon: 'right', disabled: here >= order.length - 1, onClick: () => { step(1) } }),
     iconButton({ label: 'Close', icon: 'close', onClick: close }))
 
   // -- Another file in its place ----------------------------------------------------
   const refused = signal('')
-  let here = true
-  onStop(() => { here = false })
+  let shown = true
+  onStop(() => { shown = false })
   const replace = async () => {
-    const [chosen] = await chooseFiles({ one: true })
+    // The owner may take a while to choose, and the photo may be moved meanwhile.
+    const name = photoName(untrack(live)), it = following([id]), [chosen] = await chooseFiles({ one: true }), [now] = it.now()
+    it.stop()
     if (!chosen) return
     refused.set('')
     try {
-      const next = await replacePhoto(id, chosen.file)
-      toast(`${photoName(untrack(live))} has a new file`)
-      if (here && next !== id) moved(id, next)
+      if (!now) throw new Error('This photo was deleted in another window.')
+      await replacePhoto(now, chosen.file)
+      toast(`${name} has a new file`)
     } catch (error) {
-      if (here) refused.set(error.message)
-      else toast(`${photoName(photo)} keeps its old file. ${error.message}`, { kind: 'error' })
+      if (shown) refused.set(error.message)
+      else toast(`${name} keeps its old file. ${error.message}`, { kind: 'error' })
     }
   }
 
@@ -187,22 +207,48 @@ function page(photo, { step, close, moved, leave, order, again }) {
     h('section', { class: 'ui-group' }, h('h3', { class: 'ui-group__title' }, 'Record'),
       h('div', { class: 'lib-record mark' }, camera.map(line => h('p', {}, line.map(w => h('span', {}, w)))), !camera.length && h('p', { class: 'lib-record__none' }, 'The file carries no camera record.'),
         h('p', {}, e.taken && h('span', {}, day(e.taken)), photo.width ? h('span', {}, `${photo.width} × ${photo.height}`) : null, photo.source_bytes ? h('span', {}, bytes(photo.source_bytes)) : null, h('span', {}, photo.file)))),
-    h('section', { class: 'ui-group' }, h('h3', { class: 'ui-group__title' }, 'Where it is used'), () => {
-      const uses = usesOf(id, store.site(), store.library()), names = uses.map(u => u.label)
-      const still = usesOfAll([id], store.live(), store.library()).filter(u => !names.includes(u))
-      return [uses.length ? h('ul', { class: 'lib-uses' }, uses.map(u => h('li', {}, h('a', { href: u.href }, u.label)))) : h('p', { class: 'ui-hint' }, `Only in its category${cat() ? `, ${cat().name}` : ''}.`),
-        still.length > 0 && h('p', { class: 'ui-hint' }, `Until you publish, visitors also see it in ${listed(still)}.`)]
-    }),
+    h('section', { class: 'ui-group' }, h('h3', { class: 'ui-group__title' }, 'Where it is used'), usesOf(id, () => cat()?.name)),
     h('section', { class: 'ui-group' },
-      select({ label: 'Category', value: home, options: () => store.library().categories.map(c => ({ value: c.slug, label: c.name })), onInput: async to => { home.set(to); const [next] = await movePhotos([id], to); if (next) moved(id, next); else home.set(photo.category) } }),
+      select({ label: 'Category', value: home, options: () => store.library().categories.map(c => ({ value: c.slug, label: c.name })), onInput: async to => { home.set(to); if (!await movePhotos([id], to)) home.set(photo.category) } }),
       h('div', { class: 'lib-photo__acts' },
         ready && button({ label: () => (cat()?.cover === id ? 'Is the category cover' : 'Use as category cover'), disabled: () => cat()?.cover === id, onClick: () => patchCategory(photo.category, { cover: id }) }),
         ready && button({ label: 'Add to gallery', onClick: ev => { galleryMenu(ev.currentTarget, [id]) } }),
         // A photo that could not be developed has this button in the middle of the page.
         !photo.problem && button({ label: 'Replace the file', onClick: replace, disabled: () => replacing().has(id) }),
-        button({ label: 'Delete photo', kind: 'danger', onClick: async () => { if (await deletePhotos([id])) leave() } })),
+        button({ label: 'Delete photo', kind: 'danger', onClick: () => remove(id) })),
       !photo.problem && progress(id, refused)))
   return [h('div', { class: 'lib-photo__view' }, top, ready ? print : trouble(photo, { replace, refused })), form]
+}
+
+/// The places that show the photo, as the server says: it also knows where nothing was chosen and Phos took this one.
+function usesOf(id, category) {
+  const uses = signal(null), wrong = signal('')
+  let timer = 0, serial = 0
+  const ask = async () => {
+    const mine = ++serial
+    try {
+      const r = await api.post('uses', { photos: [id], category: '' })
+      if (mine === serial) batch(() => { uses.set(r); wrong.set('') })
+    } catch (error) { if (mine === serial) wrong.set(error.message) }
+  }
+  // Asked again when something was saved, once for several changes in a row.
+  effect(() => { store.savedTick(); clearTimeout(timer); timer = setTimeout(ask, untrack(uses) ? 400 : 0) })
+  onStop(() => { clearTimeout(timer); serial++ })
+  return () => {
+    if (wrong()) return h('p', { class: 'ui-hint' }, `Phos cannot say where this photo is used right now. ${wrong()}`)
+    if (!uses()) return h('p', { class: 'ui-hint' }, 'Looking for its places')
+    const { draft, live } = uses(), name = (p, site) => placeOf(p, site, store.library())
+    const still = live.filter(p => !draft.some(d => d.place === p.place)).map(p => name(p, store.live()).label)
+    return [draft.length ? h('ul', { class: 'lib-uses' }, draft.map(p => { const { label, href } = name(p, store.site()); return h('li', {}, h('a', { href }, label), p.auto && h('span', { class: 'quiet' }, ' picked by Phos')) })) : h('p', { class: 'ui-hint' }, `Only in its category${category() ? `, ${category()}` : ''}.`),
+      still.length > 0 && h('p', { class: 'ui-hint' }, `Until you publish, visitors also see it in ${listed([...new Set(still)])}.`)]
+  }
+}
+
+/// Instead of a photo that was deleted while it was open here, with what the owner had typed about it.
+function gone(id, { step, close }) {
+  const top = h('div', { class: 'lib-photo__top' }, iconButton({ label: 'Previous photo', icon: 'left', onClick: () => { step(-1) } }), iconButton({ label: 'Next photo', icon: 'right', onClick: () => { step(1) } }), iconButton({ label: 'Close', icon: 'close', onClick: close }))
+  return [h('div', { class: 'lib-photo__view' }, top, h('div', { class: 'lib-photo__trouble' }, h('p', { class: 'head' }, 'This photo is gone'), h('p', {}, `${id.split('/')[1]} was deleted in another window, or its file is no longer in the photos folder.`))),
+    h('div', { class: 'lib-photo__form' }, h('section', { class: 'ui-group' }, () => store.lost().length > 0 && h('p', { class: 'ui-hint' }, 'What you changed could not be saved any more. Copy what you still need.'), lostWords()))]
 }
 
 /// How far the new file is, and why it was refused.

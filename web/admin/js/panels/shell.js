@@ -4,6 +4,7 @@ import { store } from '../lib/store.js'
 import { button, iconButton, icon, toast, sheet } from '../lib/ui.js'
 import { canvas } from '../lib/canvas.js'
 import { publishButton, publishNow } from './publish.js'
+import { showLost } from '../lib/lost.js'
 import { shortcuts, mod, shift } from './keys.js'
 
 const phoneSized = matchMedia('(max-width:48rem)')
@@ -101,9 +102,10 @@ export function shell({ places, route }) {
   // Trouble with saving is said once, where it cannot be missed, until it is solved.
   effect(() => { if (store.conflict()) untrack(conflict) })
   const trouble = h('div', { class: 'trouble', role: 'alert' }, () => store.trouble() && !store.conflict() && h('div', { class: 'trouble__in glass' },
-    icon('warning'), h('span', null, h('b', null, 'Not saved. '), store.trouble()), button({ label: 'Try again', onClick: () => store.flush() })))
+    icon('warning'), h('span', null, h('b', null, 'Not saved. '), store.trouble()),
+    store.lost().length > 0 && button({ label: 'See what it was', onClick: showLost }), (!store.lost().length || store.save() === 'failed') && button({ label: 'Try again', onClick: () => store.flush() })))
 
-  shortcuts({ undo, redo, save, publish: publishNow, panel: () => hidden.update(v => !v), places: Object.keys(places), back: () => { const b = head().back; if (b && !place().whole) go(b) } })
+  shortcuts({ undo, redo, save, publish: () => publishNow(), panel: () => hidden.update(v => !v), places: Object.keys(places), back: () => { const b = head().back; if (b && !place().whole) go(b) } })
 
   return [page.el, whole, inspector, dock({ places, route }), trouble]
 }
@@ -137,11 +139,17 @@ function dock({ places, route }) {
 function conflict() {
   let answered = false
   const answer = (which, close) => async () => { await store.resolve(which); answered = true; close() }
+  const later = () => { if (!answered) toast('Your changes are not being saved.', { kind: 'error', time: 60000, action: { label: 'Decide', onClick: conflict } }) }
+  if (store.outdated.peek()) return void sheet({
+    title: 'This window is too old', class: 'ui-sheet--small', onClose: later,
+    content: h('p', { class: 'ui-sheet__text' }, 'So many photos were moved since you last worked here that Phos cannot tell which ones your changes are about, so they cannot be saved. Copy the words you still need out of the fields before you load the site as it is now.'),
+    actions: close => [button({ label: 'Not yet', onClick: close }), button({ label: 'Load the site as it is now', kind: 'primary', onClick: answer('theirs', close) })],
+  })
   sheet({
     title: 'Someone else changed this site', class: 'ui-sheet--small',
     content: h('p', { class: 'ui-sheet__text' }, 'It was saved from another window or device while you were working here. Load that version, or keep yours and replace it. Undo brings yours back if you load the other one.'),
     actions: close => [button({ label: 'Keep mine', onClick: answer('mine', close) }), button({ label: 'Load the other version', kind: 'primary', onClick: answer('theirs', close) })],
-    onClose: () => { if (!answered) toast('Your changes are not being saved.', { kind: 'error', time: 60000, action: { label: 'Decide', onClick: conflict } }) },
+    onClose: later,
   })
 }
 

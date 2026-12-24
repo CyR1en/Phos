@@ -66,8 +66,16 @@ where it is wrong, or let Phos choose again.
 "Replace the file" puts a newer version of a photo in its place. Name, description and every place on
 your site stay. When you move a photo to another category, your pages follow.
 
-Before you delete a photo, Phos lists where it is used and which of those places visitors see now. Deleting
-moves files to `.trash` in your photos folder. Nothing is erased. See [Photos](photos.md).
+You can drop new files on a gallery. They go into a category first and then into the gallery, in the order
+you chose them.
+
+Before you delete a photo, Phos lists where it is used and which of those places visitors see now. Where you
+chose nothing, Phos picks a photo itself; the list says so, and another one takes that place. If the photo
+is shown somewhere else by the time you answer, Phos asks again. Deleting moves files to `.trash` in your
+photos folder. Nothing is erased. See [Photos](photos.md).
+
+If a photo is deleted in another window while you write about it, your words cannot be saved any more. Phos
+says so and keeps them until you have copied them or let them go. You can publish again after that.
 
 ## Look
 
@@ -84,16 +92,27 @@ In Settings. Both stand small at the top of every page and large at its end. Unt
 own, the mark of Phos stands there. If your logo has the name in it, choose Logo under "On every page"; if
 you want no logo, choose Name.
 
-Use an SVG, or a PNG with a transparent background. Phos shows its shape in the colour of the text, so
-it can be read on every photo, in dark and in light. A PNG with a background of its own is shown as it
-is.
+Use an SVG, or a PNG with a transparent background. When the shape of your logo says it all, Phos shows it
+in the colour of the text, so it can be read on every photo, in dark and in light. Any other logo is shown
+as it is. "Show its original colours" keeps the colours of a logo that Phos would show in the colour of the
+text. Look at it on the page beside the panel; visitors see the change when you publish.
+
+A file that cannot be drawn is refused, and the logo you have stays.
 
 ## Publishing
 
 Publish makes the draft live at once. Phos keeps the last 50 published versions. In Settings, under
-"Earlier versions", you can put one back into your draft and look at it before you publish.
+"Earlier versions", you can put one back into your draft and look at it before you publish. Phos tells you
+when photos of that version were deleted since then, or when their files are not in the photos folder right
+now.
 
-If the site was changed in another window meanwhile, Phos asks which version to keep.
+Only what you have seen is published. If the site was changed in another window meanwhile, Phos asks which
+version to keep. If those changes have reached your window after you chose Publish, nothing is published
+either: have a look, then choose again. The same goes for discarding your changes and for putting back an
+earlier version.
+
+While photos are still on their way into a gallery or a scene, Phos asks whether to publish without them or
+to wait until they are there.
 
 Some things do not wait for Publish: photos, their descriptions and categories, the logo and icon, and
 the mail server.

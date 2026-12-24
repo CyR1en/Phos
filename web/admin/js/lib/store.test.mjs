@@ -4,18 +4,19 @@ import { server, wait, changes } from './stub.test.mjs'
 const { store } = await import('./store.js')
 
 // A small Phos: one draft, one live site, revisions, and photos that move.
-let db
+let db, count = 0
 const photo = id => ({ id, file: id.split('/')[1], category: id.split('/')[0], title: '', key: 'k', problem: '', widths: [800] })
 const site = (heading, more) => ({ version: 1, moved: 0, published: '', home: { hero: { heading, photos: ['a/x.jpg'] } }, galleries: [], ...more })
 const library = () => ({ recipe: 1, categories: [{ slug: 'a', name: 'A', description: '', cover: '', photos: db.photos.map(photo) }] })
-const state = lost => ({ site: db.draft ?? db.live, live: db.draft ? db.live : null, has_draft: !!db.draft, revision: String(db.revision), edited: String(db.edited), published_at: 1, library: library(), settings: { smtp: {} }, unread: 0, developing: { done: 1, total: 1 }, name: 'Phos', lost: lost ?? 0 })
+const state = lost => ({ site: db.draft ?? db.live, live: db.draft ? db.live : null, has_draft: !!db.draft, revision: String(db.revision), edited: String(db.edited), published_at: 1, library: library(), moved: db.moved, seen: seenAt(), settings: { smtp: {} }, unread: 0, developing: { done: 1, total: 1 }, name: 'Phos', lost: lost ?? 0 })
+const seenAt = () => ({ run: 'run', n: db.n })
 const catchUp = doc => { const next = structuredClone(doc); if ((next.moved ?? 0) < db.moved) { next.home.hero.photos = next.home.hero.photos.map(p => (p === 'a/x.jpg' ? 'b/x.jpg' : p)); next.moved = db.moved } return next }
 function handle(r) {
   const guarded = r.path === 'draft' || r.path === 'publish' || /restore$/.test(r.path)
   if (guarded && !r.revision) return r.answer(428, { error: 'no revision' })
   if (guarded && (+r.revision < db.edited || +r.revision > db.revision)) return r.answer(409, { error: 'This site was changed in another window.' })
   if (r.method === 'GET' && r.path === 'state') return r.answer(200, state())
-  if (r.method === 'GET' && r.path === 'library') return r.answer(200, { library: library(), moved: db.moved, developing: { done: 1, total: 1 } })
+  if (r.method === 'GET' && r.path === 'library') return r.answer(200, { library: library(), moved: db.moved, seen: seenAt(), developing: { done: 1, total: 1 } })
   if (r.method === 'PUT') { db.draft = catchUp(r.body); edited(); return r.answer(200, { revision: String(db.revision), has_draft: true, site: db.draft }) }
   if (r.method === 'DELETE') { db.draft = null; edited(); return r.answer(200, state()) }
   if (r.path === 'publish') { db.live = db.draft ?? db.live; db.draft = null; edited(); return r.answer(200, { revision: String(db.revision), published_at: 2, version: { id: '1', at: 2 }, site: db.live }) }
@@ -29,7 +30,7 @@ const seen = () => store.site.peek().home.hero.heading
 beforeEach(async () => {
   server.on = handle
   if (store.conflict.peek()) await store.resolve('theirs')
-  db = { live: site('Live'), draft: null, revision: 10, edited: 10, moved: 0, photos: ['a/x.jpg'] }
+  db = { live: site('Live'), draft: null, revision: 10, edited: 10, moved: 0, n: ++count, photos: ['a/x.jpg'] }
   await store.load()
   server.asked = []
 })
@@ -178,10 +179,10 @@ test('an older answer never replaces a newer library', async () => {
   server.on = r => { if (r.path === 'library' && !late) late = r; else handle(r) }
   const asked = store.refreshLibrary()
   await wait()
-  const old = library()
-  db.photos = ['a/x.jpg', 'a/new.jpg']
-  store.setLibrary({ library: library(), moved: 0 })
-  late.answer(200, { library: old, moved: 0 })
+  const old = { library: library(), moved: 0, seen: seenAt() }
+  db.photos = ['a/x.jpg', 'a/new.jpg']; db.n = ++count
+  store.setLibrary({ library: library(), moved: 0, seen: seenAt() })
+  late.answer(200, old)
   await asked
   assert.ok(store.photo('a/new.jpg'))
 })

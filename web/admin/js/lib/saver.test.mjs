@@ -1,8 +1,10 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { server, wait } from './stub.test.mjs'
+import { fresh } from './phos.test.mjs'
 const { store } = await import('./store.js')
 const { saver, merged } = await import('./saver.js')
+const { api } = await import('./api.js')
 
 const P = 'photos/a/x.jpg', Q = 'photos/b/x.jpg'
 const patches = () => server.asked.filter(r => r.method === 'PATCH')
@@ -50,7 +52,7 @@ test('a failed save is kept, says so, and goes along with the next one', async (
   assert.equal(store.trouble(), '')
 })
 
-test('what is too long stays until it is shorter; what is gone does not', async () => {
+test('what is too long stays until it is shorter; words for a photo that is gone stay until they are let go', async () => {
   server.on = r => r.answer(422, { error: 'The title is too long.' })
   saver.change(P, { title: 'x'.repeat(501) }, { wait: 0 })
   await saver.flush(P)
@@ -58,27 +60,77 @@ test('what is too long stays until it is shorter; what is gone does not', async 
   server.on = r => (r.method === 'PATCH' ? r.answer(404, { error: 'That photo no longer exists.' }) : r.answer(200, library('')))
   saver.change(P, { title: 'short' }, { wait: 0 })
   assert.equal(await saver.flush(P), false)
+  assert.deepEqual(saver.lost().map(l => [l.name, l.why, l.values]), [['x.jpg', 'That photo no longer exists.', { title: 'short' }]])
+  assert.equal(store.unsaved(), true)
+  assert.match(store.trouble(), /^x\.jpg: That photo no longer exists\./)
+  await assert.rejects(store.publish(), /That photo no longer exists/)
+  saver.letGo(saver.lost()[0].key)
+  assert.equal(store.unsaved(), false)
+  assert.equal(store.trouble(), '')
+})
+
+const load = async options => { const phos = fresh(options); await store.load(); server.asked = []; return phos }
+const sent = () => server.asked.filter(r => r.method !== 'GET' && r.path !== 'uses').map(r => `${r.method} ${r.path} ${r.body?.title ?? ''}`.trim())
+
+test('moving waits for the words, and words typed meanwhile follow the photo', async () => {
+  const phos = await load({ photos: ['a/x.jpg'] }), { who } = phos.photos[0]
+  saver.change(P, { title: 'Before' })
+  await saver.hold([P], () => store.follow(async () => {
+    const held = phos.hold(r => /move$/.test(r.path)), moving = api.post(`${P}/move`, { to: 'b' })
+    await held.came
+    saver.change(P, { title: 'During' }, { wait: 0 })
+    await wait(20)
+    held.go()
+    await moving
+  }))
+  assert.equal(await saver.flush(), true)
+  assert.deepEqual(sent(), [`PATCH ${P} Before`, `POST ${P}/move`, `PATCH ${Q} During`])
+  assert.equal(phos.title(who), 'During')
+})
+
+test('words never land on another photo that has got the name, whatever the window has heard of', async () => {
+  const phos = await load({ photos: ['a/x.jpg'] }), { who } = phos.photos[0]
+  const held = phos.hold(r => r.method === 'PATCH')
+  saver.change(P, { title: 'Private title for original' }, { wait: 0 })
+  const patch = await held.came
+  phos.move('a/x.jpg', 'b'); const other = phos.add('a/x.jpg').who
+  held.go()
+  await saver.flush()
+  assert.equal(patch.moved, '0', 'the name is meant as of the library on screen')
+  assert.equal(phos.title(who), 'Private title for original')
+  assert.equal(phos.title(other), '')
+  // Typed before the window reads about the move, sent after it.
+  saver.change(P, { title: 'More' })
+  await store.refresh()
+  assert.equal(saver.view(Q, store.photo('b/x.jpg')).title, 'More')
+  assert.equal(await saver.flush(), true)
+  assert.equal(phos.title(who), 'More')
+  assert.equal(phos.title(other), '')
+})
+
+test('words for a photo that another window deleted are kept, also while they are on their way', async () => {
+  const phos = await load({ photos: ['a/x.jpg', 'a/y.jpg'] })
+  const held = phos.hold(r => r.method === 'PATCH')
+  saver.change(P, { title: 'On its way' }, { wait: 0 })
+  await held.came
+  saver.change(P, { description: 'Typed after' })
+  saver.change('photos/a/y.jpg', { title: 'Waiting' })
+  phos.remove('a/x.jpg'); phos.remove('a/y.jpg')
+  await store.refresh()
+  assert.equal(store.unsaved(), true)
+  held.go()
+  await saver.flush(); await wait(5)
+  assert.deepEqual(saver.lost().map(l => [l.name, l.values]).sort(), [['x.jpg', { title: 'On its way', description: 'Typed after' }], ['y.jpg', { title: 'Waiting' }]])
+  assert.equal(store.unsaved(), true)
+  for (const { key } of saver.lost()) saver.letGo(key)
   assert.equal(store.unsaved(), false)
 })
 
-test('moving waits for the words, and words typed meanwhile follow the photo', async () => {
-  const order = []
-  server.on = r => { order.push(`${r.method} ${r.path} ${r.body?.title ?? ''}`.trim()); setTimeout(() => (r.method === 'PATCH' ? fine(r) : r.answer(200, {})), 10) }
-  saver.change(P, { title: 'Before' })
-  await saver.hold([P], async then => {
-    order.push('move')
-    saver.change(P, { title: 'During' }, { wait: 0 })
-    await wait(30)
-    then.renamed(P, Q)
-  })
-  await saver.flush()
-  assert.deepEqual(order, [`PATCH ${P} Before`, 'move', `PATCH ${Q} During`])
-})
-
-test('the words of a deleted photo are not sent any more', async () => {
-  await saver.hold([P], async then => { saver.change(P, { title: 'Too late' }, { wait: 0 }); then.gone(P) })
+test('the words of a photo that the owner deletes go with it', async () => {
+  const phos = await load({ photos: ['a/x.jpg'] })
+  await saver.hold([P], then => store.follow(async () => { saver.change(P, { title: 'Too late' }, { wait: 0 }); phos.remove('a/x.jpg'); then.gone([P]) }))
   await wait(5)
-  assert.equal(patches().length, 0)
+  assert.deepEqual(sent(), [])
   assert.equal(store.unsaved(), false)
 })
 

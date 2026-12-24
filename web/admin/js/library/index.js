@@ -42,7 +42,7 @@ function library(root, params) {
     onOpen: open,
     onRemove: async items => { if (await deletePhotos(items.map(i => i.id).filter(Boolean))) chosen.set([]) },
     canDrop: (target, items) => items.some(i => i.id && !i.id.startsWith(`${target.dataset.drop}/`)),
-    onDrop: async (target, ids) => { chosen.set([]); await movePhotos(ids, target.dataset.drop) },
+    onDrop: async (target, ids, as) => { chosen.set([]); await movePhotos(ids, target.dataset.drop, as) },
   })
 
   // -- Heading ---------------------------------------------------------------

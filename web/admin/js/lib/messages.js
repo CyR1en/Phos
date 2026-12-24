@@ -14,23 +14,32 @@ export const more = signal(false)        // there are older ones
 export const full = signal(false)        // the server takes no new ones until some are deleted
 export const messages = computed(() => loaded()?.filter(m => !deleted().has(m.id)) ?? null)
 
+let last = null                          // the oldest one that the server has sent, also when it was deleted since
+
 const path = id => 'messages/' + encodeURIComponent(id)
 const without = (map, ids) => { const next = new Map(map); for (const id of ids) next.delete(id); return next }
 
 export async function load() {
   const r = await api.get('messages')
+  last = r.messages.at(-1)
   batch(() => { loaded.set(r.messages); more.set(!!r.more); full.set(!!r.full); unread(r.unread) })
 }
 export async function loadOlder() {
-  const last = loaded.peek()?.at(-1)
-  if (!last) return
-  const r = await api.get('messages?before=' + encodeURIComponent(last.id))
-  batch(() => {
-    const known = new Set(loaded.peek().map(m => m.id))
-    loaded.update(all => [...all, ...r.messages.filter(m => !known.has(m.id))])
-    more.set(!!r.more)
-    full.set(!!r.full)
-  })
+  for (let from = null; last && last !== from;) {
+    from = last
+    // With its time: the message itself may have been deleted meanwhile, here or in another window.
+    const r = await api.get(`messages?before=${encodeURIComponent(last.id)}&at=${encodeURIComponent(last.at)}`)
+    const known = new Set([...(loaded.peek() ?? []).map(m => m.id), ...deleted.peek().keys()]), fresh = r.messages.filter(m => !known.has(m.id))
+    if (r.messages.length && r.messages.at(-1).id !== last.id) last = r.messages.at(-1)
+    batch(() => {
+      loaded.update(all => [...(all ?? []), ...fresh])
+      more.set(!!r.more)
+      full.set(!!r.full)
+      unread(r.unread)
+    })
+    // Messages of the same second can come twice. A page with nothing else is no answer to the owner's question.
+    if (fresh.length || !r.more || !r.messages.length) return
+  }
 }
 
 // The server counts messages that are deleted here but not there yet.

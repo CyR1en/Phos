@@ -7,7 +7,7 @@ import { MANY, tooMany } from '../lib/limits.js'
 import { lightTable, plural } from './table.js'
 import { pickPhotos, photoField, listItems, reorder, sizeSlider, rememberedSize, dropZone } from './picker.js'
 import { addTo } from './upload.js'
-import { createGallery, slugFor, followGallery } from './actions.js'
+import { createGallery, slugFor } from './actions.js'
 import { openPhoto } from './photo.js'
 
 export default { title: 'Galleries', mount: (root, params) => (params.id ? gallery(root, params.id) : index(root)) }
@@ -22,7 +22,7 @@ const typedOnes = () => { try { return JSON.parse(localStorage.getItem(TYPED)) |
 const rememberTyped = slug => { try { localStorage.setItem(TYPED, JSON.stringify([...new Set([...typedOnes(), slug])].slice(-200))) } catch { /* private window */ } }
 
 function index(root) {
-  const list = h('ol', { class: 'lib-reels' }, each(() => store.site().galleries, g => g.slug, g => h('li', {},
+  const list = h('ol', { class: 'lib-reels' }, each(() => store.site().galleries, g => g.id, g => h('li', {},
     h('button', { class: 'ui-handle', type: 'button', dataset: { handle: true }, 'aria-label': () => `Reorder ${g().name}` }, icon('drag')),
     h('a', { href: () => link(g().slug), draggable: 'false' },
       h('span', { class: 'lib-reels__words' }, h('span', { class: 'lib-reels__name' }, () => g().name || g().slug), h('span', { class: 'quiet' }, () => (g().photos.length ? plural(g().photos.length, 'photo') : 'No photos yet') + (g().unlisted ? ', unlisted' : ''))),
@@ -38,15 +38,13 @@ function index(root) {
 const reel = g => [...new Set([g.photos.includes(g.cover) && g.cover, ...g.photos])].map(id => id && store.photo(id)).filter(p => p?.key).slice(0, 14)
 
 function gallery(root, start) {
-  const slug = signal(start)
-  // Undo can bring back an earlier address, so the gallery is followed and not looked up by it.
-  const mark = { slug: start }
-  const find = site => followGallery(mark, site)
-  const now = () => { slug(); return find(store.site()) }
-  if (!find(store.site.peek())) { toast('That gallery no longer exists.'); location.hash = '#/galleries'; return }
+  const slug = signal(start), found = store.site.peek().galleries.find(g => g.slug === start)
+  if (!found) { toast('That gallery no longer exists.'); location.hash = '#/galleries'; return }
+  // Its address can change, also through undo, and another gallery can get the one it had.
+  const { id } = found, mine = g => g.id === id, now = () => store.site().galleries.find(mine)
 
-  // In one go, or the new address would be looked up in the site as it was.
-  const edit = (what, fn) => batch(() => store.edit(what, d => { const g = d.galleries.find(g => g.slug === mark.slug); if (g) fn(g, d) }))
+  // In one go, or the page would follow an address that is not in the site yet.
+  const edit = (what, fn) => batch(() => store.edit(what, d => { const g = d.galleries.find(mine); if (g) fn(g, d) }))
   // Visitors can already open this address.
   const visible = () => !!store.live()?.galleries.some(g => g.slug === slug())
   effect(() => {
@@ -55,11 +53,10 @@ function gallery(root, start) {
     if (g.slug !== slug.peek()) untrack(() => { slug.set(g.slug); history.replaceState(null, '', link(g.slug)) })
   })
 
-  const taken = site => [...site.galleries.filter(g => g.slug !== mark.slug).map(g => g.slug), ...store.library.peek().categories.map(c => c.slug)]
+  const taken = site => [...site.galleries.filter(g => !mine(g)).map(g => g.slug), ...store.library.peek().categories.map(c => c.slug)]
   const readdress = (g, site, next) => {
     for (const item of site.home.collections.items) if (item.kind === 'gallery' && item.slug === g.slug) item.slug = next
     g.slug = next
-    mark.slug = next
     slug.set(next)
     history.replaceState(null, '', link(next))
   }
@@ -78,7 +75,7 @@ function gallery(root, start) {
     typed.set(null)
     if (wish == null || !wish.trim()) return
     edit('Gallery address', (g, site) => {
-      const next = slugFor(wish, []), free = slugFor(wish, taken(site))
+      const next = slugFor(wish.trim(), [], { typed: true }), free = slugFor(wish.trim(), taken(site), { typed: true })
       note.set(free !== next ? `“${next}” is taken by another gallery or category, so this one is “${free}”.` : '')
       if (free !== g.slug) readdress(g, site, free)
       rememberTyped(free)
@@ -100,13 +97,12 @@ function gallery(root, start) {
         button({ label: 'Open the page', onClick: () => { window.open(`/galleries/${encodeURIComponent(slug.peek())}/?preview=draft`, '_blank', 'noopener') } })),
       h('p', { class: 'ui-hint' }, () => (visible() ? null : 'Visitors can open this link once you publish.'))),
     h('div', {}, button({ label: 'Delete gallery', kind: 'danger', onClick: async () => {
-      const g = untrack(now)
-      if (!await confirm({ title: `Delete ${g.name || 'this gallery'}?`, text: 'The photos stay in their categories. Undo brings the gallery back.', action: 'Delete gallery', danger: true })) return
-      leaving = true
+      const { name } = untrack(now)
+      if (!await confirm({ title: `Delete ${name || 'this gallery'}?`, text: 'The photos stay in their categories. Undo brings the gallery back.', action: 'Delete gallery', danger: true })) return
+      const g = store.site.peek().galleries.find(mine)
       location.hash = '#/galleries'
-      store.edit(`Delete ${g.name || 'gallery'}`, d => { d.galleries = d.galleries.filter(x => x.slug !== g.slug); d.home.collections.items = d.home.collections.items.filter(i => i.kind !== 'gallery' || i.slug !== g.slug) })
+      if (g) store.edit(`Delete ${name || 'gallery'}`, d => { d.galleries = d.galleries.filter(x => !mine(x)); d.home.collections.items = d.home.collections.items.filter(i => i.kind !== 'gallery' || i.slug !== g.slug) })
     } })))
-  let leaving = false
 
   // -- The photos, in order -----------------------------------------------------
   const chosen = signal([]), size = rememberedSize('phos-gallery-size', 220), stage = h('div', { class: 'lib__stage' })
@@ -120,7 +116,7 @@ function gallery(root, start) {
   })
   table.el.setAttribute('aria-description', 'Option or Alt with an arrow key moves a photo, Delete takes it out')
   const choose = async () => {
-    const g = untrack(now), ids = await pickPhotos({ title: `Photos in ${g.name || 'the gallery'}`, multiple: true, selected: g.photos })
+    const ids = await pickPhotos({ title: `Photos in ${untrack(now).name || 'the gallery'}`, multiple: true, selected: () => now()?.photos ?? [] })
     if (ids) edit('Photos of the gallery', x => { if (x.photos.includes(x.cover) && !ids.includes(x.cover)) x.cover = ''; x.photos = ids })
   }
   const empty = h('div', { class: 'lib-empty', hidden: () => !!now()?.photos.length }, h('p', { class: 'title' }, 'No photos in this gallery'), h('p', { class: 'quiet' }, 'Choose them from any category, in the order you want to show them. You can also drop new files here.'), button({ label: 'Choose photos', kind: 'primary', onClick: () => { choose() } }))
@@ -136,11 +132,8 @@ function gallery(root, start) {
 
   // On a phone the whole page scrolls, not the light table.
   const page = h('div', { class: 'lib' }, form, stage, bar, h('div', { class: 'lib-drop', 'aria-hidden': 'true' }, 'Drop to add to this gallery'))
-  onStop(dropZone(page, { onFiles: files => {
-    // They go into a category first, then into the gallery as soon as the server has them, wherever the owner is by then.
-    const { slug: gallery } = mark
-    return addTo(files, '', { gallery })
-  } }))
+  // They go into a category first, then into the gallery as soon as the server has them, wherever the owner is by then.
+  onStop(dropZone(page, { onFiles: files => addTo(files, '', { gallery: id }) }))
   onStop(() => table.destroy())
   root.append(page)
   table.layout()

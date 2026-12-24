@@ -202,6 +202,12 @@ main:where(.whole){padding:0}
 .trouble__in{pointer-events:auto;display:flex;align-items:center;gap:.75rem;padding:.4375rem .5rem .4375rem 1.125rem;max-width:calc(100vw - 1.5rem);border-radius:1.5rem;--g-blur:20px;--g-tint:rgb(13 13 13/.8);animation:ui-focus .3s var(--ease-out)}
 .trouble__in>.ui-button{min-height:2.125rem}
 
+/* what can never be saved */
+.lost{display:grid;gap:1.25rem;margin-top:.875rem}
+.lost:empty{display:none}
+.lost li{display:grid;gap:.5rem}
+.lost__words{white-space:pre-wrap;overflow-wrap:anywhere;padding-left:.875rem;border-left:2px solid var(--line);color:var(--ink-2)}
+
 /* phones: the page above, the form in a sheet, places in a row at the thumb */
 @media (max-width:48rem){
   .canvas{inset:var(--admin-top) 0 calc(46dvh + var(--admin-bottom))}

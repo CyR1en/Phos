@@ -1,11 +1,10 @@
 // Adding photos: one queue for the whole admin, so uploads go on while the owner works elsewhere.
-import { signal, effect, scope, batch, h } from '../lib/dom.js'
+import { signal, effect, scope, batch, untrack, h } from '../lib/dom.js'
 import { api, photoPath } from '../lib/api.js'
 import { store } from '../lib/store.js'
 import { saver } from '../lib/saver.js'
 import { CATEGORY_NAME } from '../lib/limits.js'
 import { sheet, button, toast, limited, overNote } from '../lib/ui.js'
-import { followGallery } from './actions.js'
 
 const AT_ONCE = 3
 export const ACCEPT = 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp'
@@ -13,10 +12,13 @@ const READS = /\.(jpe?g|png|webp)$/i
 const IGNORE = /^(\.|_meta\.yaml$|thumbs\.db$|desktop\.ini$)/i
 
 /// Every photo being added, in the order they were chosen:
-/// { key, file, name, category, phase, sent: signal 0..1, error, again, preview, ratio, id, gallery?, turn }
-/// phase: waiting, sending, developing, done, failed. `gallery` is the one that gets the photo as soon as the server has it.
+/// { key, file, name, category, moved, phase, sent: signal 0..1, error, again, preview, ratio, id, gallery, scene, hung, turn }
+/// phase: waiting, sending, developing, done, failed. `id` is '' until the photo is in the library of this window.
+/// `gallery` is the id of the one that gets the photo as soon as it is there, `scene` says that a scene does, and `hung` that
+/// this is settled. `moved` is as of when the category was chosen.
 export const jobs = signal([])
 const keys = new Map()            // photo id -> the key its thumbnail already has
+const orders = new Map()          // gallery id -> [{ turn, id }], what was put into it while earlier ones may still come
 let serial = 0
 let running = 0
 
@@ -33,21 +35,21 @@ function refused(file) {
   return file.size ? '' : 'This file is empty.'
 }
 
-/// files: [{ file, folder }]. Returns the keys of the new jobs. With `gallery` (an address) the photos go into that gallery
-/// too, in the order they were chosen, wherever the owner is by the time they arrive.
-export function addFiles(files, category, { gallery = '' } = {}) {
-  const fresh = [], mark = gallery && { slug: gallery }
-  if (mark) followGallery(mark, store.site.peek())
+/// files: [{ file, folder }]. Returns the keys of the new jobs. With `gallery` (its id) the photos go into that gallery
+/// too, in the order they were chosen, wherever the owner is by the time they arrive. `scene`: see `arrived`.
+export function addFiles(files, category, { gallery = '', scene = false } = {}) {
+  const fresh = []
   for (const { file } of files) {
     if (IGNORE.test(file.name)) continue
-    const job = { key: `job:${++serial}`, turn: serial, file, name: file.name, category, gallery: mark || null, phase: 'waiting', sent: signal(0), error: '', again: true, preview: '', ratio: 1.5, id: '' }
+    const job = { key: `job:${++serial}`, turn: serial, file, name: file.name, category, moved: store.moved.peek(), gallery, scene, hung: false, phase: 'waiting', sent: signal(0), error: '', again: true, preview: '', ratio: 1.5, id: '' }
     const error = refused(file)
     if (error) Object.assign(job, { phase: 'failed', again: false, error })
     fresh.push(job)
   }
   if (!fresh.length) return []
-  for (const j of jobs.peek()) if (j.phase === 'done' && j.preview) URL.revokeObjectURL(j.preview)
-  jobs.update(list => [...list.filter(j => j.phase !== 'done'), ...fresh])
+  const over = j => j.phase === 'done' && !open(j)
+  for (const j of jobs.peek()) if (over(j) && j.preview) URL.revokeObjectURL(j.preview)
+  jobs.update(list => [...list.filter(j => !over(j)), ...fresh])
   shape(fresh.filter(j => j.phase === 'waiting'))
   look(fresh.filter(j => j.phase === 'waiting').map(j => j.key))
   pump()
@@ -119,58 +121,86 @@ function pump() {
 async function send(job) {
   job.sent.set(0)
   try {
-    const answer = await api.upload(photoPath(`${job.category}/${job.name}`), job.file, { onProgress: part => job.sent.set(part) })
-    const { photo } = answer
+    const answer = await api.upload(photoPath(`${job.category}/${job.name}`), job.file, { moved: job.moved, onProgress: part => job.sent.set(part) })
     job.sent.set(1)
-    keys.set(photo.id, job.key)
-    batch(() => {
-      patch(job.key, { id: photo.id, phase: photo.key || photo.problem ? 'done' : 'developing' })
-      store.setLibrary(answer)
-    })
-    if (job.gallery) hang(job, photo.id)
+    if (answer.moved === store.moved.peek()) batch(() => { land(job, answer.photo.id); store.setLibrary(answer) })
+    else landLater(job, answer)
   } catch (error) {
-    patch(job.key, { phase: 'failed', again: error.status !== 413 && error.status !== 415, error: error.message })
+    patch(job.key, { phase: 'failed', again: ![404, 410, 413, 415].includes(error.status), error: error.message })
+  }
+}
+function land(job, id) {
+  if (id) keys.set(id, job.key)
+  patch(job.key, id ? { id, phase: 'developing' } : { phase: 'done', hung: true })
+}
+/// Photos moved that this window has not heard of. Until it has, the name of the new photo may belong to another one here.
+async function landLater(job, { photo, moved }) {
+  for (;;) {
+    try { return await store.today([photo.id], moved, ([id]) => land(job, id)) } catch (error) {
+      if (error.status !== 410) { await new Promise(done => setTimeout(done, 3000)); continue }
+      land(job, '')
+      if (job.gallery || job.scene) toast(`${job.name} was added to your photos, but not where you dropped it. Choose it there.`, { kind: 'error' })
+      return store.refresh().catch(() => {})
+    }
   }
 }
 
-// A gallery that waits for photos may get another address meanwhile, or go and come back with undo.
-effect(() => {
-  const site = store.site()
-  if (site) for (const mark of new Set(jobs.peek().map(j => j.gallery).filter(Boolean))) followGallery(mark, site)
-})
-/// Puts a photo that arrived into its gallery, before the ones that were chosen after it but came first.
-function hang(job, id) {
-  const { slug } = job.gallery
-  if (!store.site.peek().galleries.some(g => g.slug === slug)) return
-  store.edit('Add photos to the gallery', site => {
-    const { photos } = site.galleries.find(g => g.slug === slug)
-    if (photos.includes(id)) return
-    const later = new Set(jobs.peek().filter(j => j.gallery === job.gallery && j.id && j.turn > job.turn).map(j => j.id))
-    const at = photos.findIndex(p => later.has(p))
-    photos.splice(at < 0 ? photos.length : at, 0, id)
-  })
+// -- Into the gallery -----------------------------------------------------------
+
+/// Still on its way into a gallery or a scene.
+const open = j => !!(j.gallery || j.scene) && !j.hung && j.phase !== 'failed'
+// With those that failed, so that whoever waits for them can say so.
+store.join({ unsaved: () => false, flush: async () => {}, trouble: () => '', coming: () => jobs().filter(j => (j.gallery || j.scene) && !j.hung) })
+
+let hanging = false
+async function hangAll() {
+  const ready = () => jobs.peek().filter(j => j.gallery && !j.hung && j.id).sort((a, b) => a.turn - b.turn)
+  if (hanging || !ready().length || store.conflict.peek()) return
+  hanging = true
+  try {
+    // While the owner is asked which version to keep, there is no site to put them into.
+    if (!(await store.together()) || store.conflict.peek()) return
+    batch(() => {
+      const left = ready().filter(job => !hang(job))
+      if (left.length) toast(`${left.length === 1 ? `${left[0].name} is` : `${left.length} photos are`} in your photos, but not in a gallery. The one you dropped ${left.length === 1 ? 'it' : 'them'} on was deleted.`, { kind: 'error' })
+    })
+  } finally { hanging = false }
+  hangAll()
 }
+/// Puts a photo that arrived into its gallery, before the ones that were chosen after it but came first. False when the gallery is gone.
+function hang(job) {
+  const mine = g => g.id === job.gallery, there = store.site.peek().galleries.some(mine)
+  if (there) {
+    const order = orders.get(job.gallery) ?? orders.set(job.gallery, []).get(job.gallery), later = new Set(order.filter(o => o.turn > job.turn).map(o => o.id))
+    order.push({ turn: job.turn, id: job.id })
+    store.edit('Add photos to the gallery', site => {
+      const { photos } = site.galleries.find(mine)
+      if (photos.includes(job.id)) return
+      const at = photos.findIndex(p => later.has(p))
+      photos.splice(at < 0 ? photos.length : at, 0, job.id)
+    })
+  }
+  patch(job.key, { hung: true })
+  return there
+}
+effect(() => { jobs(); store.site(); store.conflict(); untrack(hangAll) })
+// The order is known until nothing that was chosen earlier can come any more. What failed can be tried again.
+effect(() => { for (const id of [...orders.keys()]) if (!jobs().some(j => j.gallery === id && !j.hung && (j.phase !== 'failed' || j.again))) orders.delete(id) })
 
 /// Files on their way into the place of a photo: id -> signal 0..1, how much of it was sent.
 export const replacing = signal(new Map())
-/// Puts another file in the place of a photo, which keeps its words and every place it is used in. Resolves to its id, whose
-/// ending follows the new file. The old photo stays untouched when the new file cannot be used, and the reason is thrown.
+/// Puts another file in the place of a photo, which keeps its words and every place it is used in. Its ending
+/// follows the new file. The old photo stays untouched when the new file cannot be used, and the reason is thrown.
+/// Once the server has the file, nothing is thrown any more: looking at the result can wait, and must not sound like a failure.
 export async function replacePhoto(id, file) {
   const error = refused(file)
   if (error) throw new Error(`${file.name}: ${error}`)
-  const sent = signal(0), show = on => replacing.update(all => { const next = new Map(all); if (on) next.set(id, sent); else next.delete(id); return next })
-  const at = photoPath(id)
+  const sent = signal(0), at = photoPath(id), moved = store.moved.peek()
+  const show = on => replacing.update(all => new Map(on ? [...all, [id, sent]] : [...all].filter(([, s]) => s !== sent)))
   show(true)
   try {
-    return await saver.hold([at], async then => {
-      const { photo } = await api.upload(`${at}?replace=1`, file, { onProgress: part => sent.set(part) })
-      if (photo.id !== id) {
-        renamed(id, photo.id)
-        then.renamed(at, photoPath(photo.id))
-      }
-      await store.refresh()
-      return photo.id
-    })
+    const answer = await saver.hold([at], () => api.upload(`${at}?replace=1`, file, { moved, onProgress: part => sent.set(part) }))
+    await store.setLibrary(answer)
   } finally { show(false) }
 }
 
@@ -188,19 +218,35 @@ export function retry(key) {
 export function dismiss(key) {
   jobs.update(list => list.filter(j => !(j.phase === 'failed' && (!key || j.key === key))))
 }
-/// A photo that moved keeps its thumbnail.
-export function renamed(from, to) { if (keys.has(from)) { keys.set(to, keys.get(from)); keys.delete(from) } }
 
-addEventListener('beforeunload', e => {
-  if (replacing.peek().size || jobs.peek().some(j => j.phase === 'waiting' || j.phase === 'sending')) e.preventDefault()
+// Photos that move keep their thumbnail, their place in a gallery that still fills, and the file on its way to them.
+store.keep({
+  names: () => [...keys.keys(), ...replacing.peek().keys(), ...jobs.peek().map(j => j.id), ...[...orders.values()].flat().map(o => o.id)].filter(Boolean),
+  follow(names) {
+    const now = map => new Map([...map].map(([id, v]) => [names.get(id), v]).filter(([id]) => id)), had = now(keys)
+    keys.clear()
+    for (const [id, key] of had) keys.set(id, key)
+    replacing.update(now)
+    for (const order of orders.values()) for (const o of order) o.id = names.get(o.id) || ''
+    jobs.update(list => list.map(j => (j.id && names.get(j.id) !== j.id ? { ...j, id: names.get(j.id) || '', hung: j.hung || !names.get(j.id) } : j)))
+  },
 })
 
-/// Resolves to the photo's id once the server has the file, or to null when it was refused.
-export const arrived = key => new Promise(done => {
+addEventListener('beforeunload', e => {
+  if (replacing.peek().size || jobs.peek().some(j => j.phase === 'waiting' || j.phase === 'sending' || open(j))) e.preventDefault()
+})
+
+/// Calls use(ids) once every one of these files is in the library or was refused, with the photos that are there, in the order
+/// they were chosen. For files that were added with `scene`: until then they count as on their way.
+export const arrived = (chosen, use) => new Promise(done => {
+  const mine = () => jobs().filter(j => chosen.includes(j.key))
   const { stop } = scope(() => effect(() => {
-    const job = jobs().find(j => j.key === key)
-    if (job && !job.id && job.phase !== 'failed') return
-    queueMicrotask(() => { stop(); done(job?.id || null) })
+    if (mine().some(j => !j.id && j.phase !== 'failed' && j.phase !== 'done')) return
+    queueMicrotask(() => {
+      stop()
+      batch(() => { use(untrack(mine).map(j => j.id).filter(Boolean)); for (const key of chosen) patch(key, { hung: true }) })
+      done()
+    })
   }))
 })
 
