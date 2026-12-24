@@ -392,7 +392,7 @@ test "a photo comes back complete" {
         for w in p.widths {
             let made = std.sys.Fs.read("/cache/${p.key}/$w.jpg")?
             assert image.decode(made, image.Caps.default())?.w == w
-            assert made.len() == size_of(p, w) && is_whole(made)
+            assert made_of(made) == made_as(p, w) && is_good(made, Made {})
         }
         // Again, with one step gone: only that one is made, and nothing else changes. The mark in the other
         // one shows that it is the same file.
@@ -400,10 +400,14 @@ test "a photo comes back complete" {
         marked[marked.len() / 2] = 7
         std.sys.Fs.write("/cache/${p.key}/1300.jpg", marked.clone())?
         std.sys.Fs.remove("/cache/${p.key}/800.jpg")?
-        let q = develop("/photos", "/cache", p)
-        assert q.key == p.key && q.tone == p.tone && q.blur == p.blur && q.problem == "" && q.sizes == p.sizes
+        let old = p.clone()
+        old.sums = []
+        let q = develop("/photos", "/cache", old)
+        assert q.key == p.key && q.print == p.print && q.tone == p.tone && q.blur == p.blur && q.problem == "" && q.sizes == p.sizes
         assert std.sys.Fs.read("/cache/${p.key}/1300.jpg")? == marked
-        assert std.sys.Fs.read("/cache/${p.key}/800.jpg")?.len() == p.sizes[1]
+        assert made_of(std.sys.Fs.read("/cache/${p.key}/800.jpg")?) == made_as(p, 800)
+        // Whoever knows how that one was made sees that it is damaged, though it is as long.
+        assert develop("/photos", "/cache", p).sums == p.sums && made_of(std.sys.Fs.read("/cache/${p.key}/1300.jpg")?) == made_as(p, 1300)
         // A cached step that is not a photo is made again.
         std.sys.Fs.write("/cache/${p.key}/480.jpg", [1, 2, 3])?
         let r = develop("/photos", "/cache", p)
@@ -411,31 +415,45 @@ test "a photo comes back complete" {
         // So is one that was cut short, whether its length is known or not.
         for known in [true, false] {
             let old = p.clone()
-            if !known { old.sizes = [] }
+            if !known { old.sizes = []; old.sums = [] }
             std.sys.Fs.write("/cache/${p.key}/1300.jpg", marked[0..12].to_vec())?
             let again = develop("/photos", "/cache", old)
-            assert again.sizes == p.sizes && std.sys.Fs.read("/cache/${p.key}/1300.jpg")?.len() == p.sizes[2]
+            assert again.sizes == p.sizes && again.sums == p.sums && std.sys.Fs.read("/cache/${p.key}/1300.jpg")?.len() == p.sizes[2]
         }
     }
 }
 
-test "photos of the version before are measured, and one that was cut short is made again" {
+test "photos of the version before are measured, and one that is damaged is made again" {
     provide { std.sys.MemFs } {
         let p = shoot("one.jpg", image.jpeg_encode_420(sunset(900, 600), 90)?)?
         let old = p.clone()
         old.sizes = []
+        old.sums = []
+        old.print = ""
         assert phos.library.unsure(old) && !phos.library.unsure(p)
         let now = compare("/photos", "/cache", old) { false } ?? phos.Photo {}
-        assert now.key == p.key && now.sizes == p.sizes && !phos.library.unsure(now)
+        assert now.key == p.key && now.print == p.print && now.sizes == p.sizes && now.sums == p.sums && !phos.library.unsure(now)
+        // The last one knew how long they are, but not what is in them.
+        old.sizes = p.sizes.clone()
+        old.print = p.print.clone()
+        assert phos.library.unsure(old) && (compare("/photos", "/cache", old) { false } ?? phos.Photo {}).sums == p.sums
         let path = "/cache/${p.key}/900.jpg"
         let whole = std.sys.Fs.read(path)?
-        assert measure(path, whole.len()) == whole.len() && measure(path, 0) == whole.len() && measure(path, 7) == 0
+        let made = made_of(whole)
+        assert look_at(path, made) == made && look_at(path, Made {}) == made && look_at(path, Made { size: made.size }) == made
+        assert look_at(path, Made { size: 7 }) == Made {} && look_at(path, Made { size: made.size, sum: made.sum + 1 }) == Made {}
         for bytes in [whole[0..whole.len() - 1].to_vec(), whole[0..12].to_vec(), whole[0..2].to_vec(), []] {
             std.sys.Fs.write(path, bytes.clone())?
-            assert measure(path, 0) == 0 && measure(path, whole.len()) == 0
+            assert look_at(path, Made {}) == Made {} && look_at(path, made) == Made {}
             assert (compare("/photos", "/cache", old) { false } ?? p).key == ""
         }
-        assert measure("/cache/none.jpg", 0) == 0
+        assert look_at("/cache/none.jpg", Made {}) == Made {}
+        // Nobody can read the original: then its length and time have to do, and nobody asks again and again.
+        std.sys.Fs.write(path, whole)?
+        std.sys.Fs.remove("/photos/a/one.jpg")?
+        old.print = ""
+        let blind = compare("/photos", "/cache", old) { false } ?? phos.Photo {}
+        assert blind.key == p.key && blind.print.starts_with("~") && !phos.library.unsure(blind)
     }
 }
 

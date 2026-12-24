@@ -14,7 +14,9 @@ priv bundle Machine = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio
 @derive(Copy, std.Eq)
 priv enum Change { Move, Delete, DeleteBoth, DeleteFolder, Replace, ReplaceWithPng, Publish, Order }
 
-priv const CHANGES: [Change; 8] = [.Move, .Delete, .DeleteBoth, .DeleteFolder, .Replace, .ReplaceWithPng, .Publish, .Order]
+/// In two halves, so that they can be tried at the same time.
+priv const LEAVING: [Change; 4] = [.Move, .Delete, .DeleteBoth, .DeleteFolder]
+priv const STAYING: [Change; 4] = [.Replace, .ReplaceWithPng, .Publish, .Order]
 
 /// The photos, and below them the order of the categories and both documents, before any change.
 priv const BEFORE: (str, str) = (
@@ -65,7 +67,7 @@ priv fn carry(app: phos.server.App, c: Change) -> u64 needs { Machine } fails { 
 
 /// Replacing a photo, but for the developing, which takes a process of its own.
 priv fn swap_in(app: phos.server.App, bytes: [u8]) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
-    let temp = phos.library.put_aside(app.config.photos, "cars", bytes)?
+    let temp = phos.library.put_aside(app.config.photos, bytes)?
     let _now = put_in_place(app, "cars/a.jpg", temp, phos.Photo { key: "new" }, bytes) catch {
         why => {
             phos.library.drop_aside(app.config.photos, temp)
@@ -154,9 +156,10 @@ priv fn wrong(c: Change, from: u64, to: u64) -> str needs { Machine } fails { st
     let again = start() catch { phos.Trouble { message, .. } => return "does not start again: $message" }
     defer again.release()
     if everything(again)? != photos || documents(again) != texts { return "the second start changed something" }
-    if (std.sys.Fs.read_text("/config/moves.json") ?? "").contains("planned") { return "a plan is left" }
+    let list = std.sys.Fs.read_text("/config/moves.json") ?? ""
+    if list.contains("planned") || list.contains("decided") { return "a plan is left" }
     if std.sys.Fs.exists("/config/order.json")? { return "an order is left" }
-    for f in std.sys.Fs.list("/photos/cars") ?? [] { if f.name.starts_with(".phos-upload-") || f.name.contains(".blood-tmp-") { return "${f.name} is left" } }
+    if !(std.sys.Fs.list("/photos/.phos") ?? []).is_empty() { return "an unfinished upload is left" }
     // The list of versions always has the one that visitors see at its top.
     let top = phos.store.versions("/config").get_cloned(0) ?? phos.Version {}
     if top.id != Shared.with_mutex(app.state, { mut s => s.live.published.clone() }) { return "the versions do not start with what is live" }
@@ -237,27 +240,46 @@ priv fn failing(c: Change, faults: std.sim.SimFsFaults, mut refused: u64) -> str
     if why == "" { "" } else { "disk, got to $far: $why" }
 }
 
-test "a disk that fails once, anywhere, changes all or nothing" {
-    for c in CHANGES {
+/// Lets the disk fail at every single read, write and look, one after the other.
+priv fn fails_once(changes: [Change]) needs { std.sys.Host } fails { std.sys.IoError, phos.Trouble } {
+    for c in changes {
         let refused: u64 = 0
         for n in 1..400u64 {
             for what in 0..3u64 {
                 let faults = std.sim.SimFsFaults { eio_at: if what == 0 { n } else { 0 }, space: 0, meta_eio_at: if what == 1 { n } else { 0 }, read_eio_at: if what == 2 { n } else { 0 } }
                 let why = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } { failing(c, faults, mut refused)? }
-                assert (n, what, why) == (n, what, "")
+                if why != "" { std.sys.Stdio.eprintln("${after(c)[0].0}: ${["write", "look", "read"][what]} $n: $why") }
+                assert why == ""
             }
         }
         assert refused > 3
     }
 }
 
-test "a disk that is full changes all or nothing" {
-    for c in CHANGES {
+test "a disk that fails once, anywhere, changes all or nothing when photos leave" {
+    provide { std.sys.Host } { fails_once(LEAVING)? }
+}
+
+test "a disk that fails once, anywhere, changes all or nothing when they stay" {
+    provide { std.sys.Host } { fails_once(STAYING)? }
+}
+
+/// Leaves room for more and more.
+priv fn fills_up(changes: [Change]) needs { std.sys.Host } fails { std.sys.IoError, phos.Trouble } {
+    for c in changes {
         let refused: u64 = 0
         for n in 0..120u64 {
             let why = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } { failing(c, std.sim.SimFsFaults { eio_at: 0, space: 1 + n * 400 }, mut refused)? }
-            assert (n, why) == (n, "")
+            if why != "" { std.sys.Stdio.eprintln("${after(c)[0].0}: room for ${n * 400}: $why") }
+            assert why == ""
         }
         assert refused > 3
+    }
+}
+
+test "a disk that is full changes all or nothing" {
+    provide { std.sys.Host } {
+        fills_up(LEAVING)?
+        fills_up(STAYING)?
     }
 }

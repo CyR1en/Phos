@@ -290,6 +290,9 @@ pub struct Photo {
     pub id: str = ""
     pub category: str = ""
     pub file: str = ""
+    /// Which picture this is, whatever it is called and wherever it lies: made from what is in the file. Until
+    /// somebody has read the file, its length and time stand in for that. See `phos.library.is_print`.
+    pub print: str = ""
     /// Empty when the owner has not named the photo.
     pub title: str = ""
     pub description: str = ""
@@ -305,6 +308,8 @@ pub struct Photo {
     /// How long the file of each width is, to notice one that was cut short. Empty when nobody has measured
     /// them yet.
     pub sizes: Vec<u64> = []
+    /// A checksum of each of them, to notice one that is as long but damaged. Empty like `sizes`.
+    pub sums: Vec<u32> = []
     /// `#rrggbb`: the colour of the light in the photo.
     pub tone: str = "#808080"
     /// Up to five `#rrggbb`, from dark to light.

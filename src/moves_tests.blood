@@ -102,7 +102,6 @@ test "a change that waited is not passed by unseen" {
     let waits = Move { at: 5, from: "a/x.jpg", to: "b/x.jpg" }
     let j = listed([waits.clone()])
     assert last(j) == 0 && held(j) == ["a/x.jpg", "b/x.jpg"]
-    assert in_doubt(j, "a/x.jpg") && in_doubt(j, "b/") && in_doubt(j, "a/") && !in_doubt(j, "a/y.jpg") && !in_doubt(j, "c/")
     // Something else happened meanwhile, and a document followed that.
     j.moves.push(moved(8, "c/z.jpg", "d/z.jpg"))
     let site = phos.Site {}

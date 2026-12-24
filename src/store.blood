@@ -7,7 +7,7 @@ namespace phos.store
 //   draft.json           unpublished changes, when there are any
 //   versions/<id>.json   every published site, newest kept
 //   moves.json           where photos went, see `phos.moves`
-//   order.json           the order of the categories, while it is being written into their folders
+//   order.json           the order of the categories, until it is written into the folder of each of them
 //   settings.json        private values, readable by the owner only
 //   messages.json        the contact inbox
 //   library.json         what is known about each photo, rebuilt when missing
@@ -23,12 +23,18 @@ pub struct Opened {
     /// its photos are known, `publish` makes it permanent.
     pub imported: bool
     pub journal: phos.moves.Journal
-    /// The order of the categories that a stop kept from being written down, or nothing.
-    pub order: Vec<str>
     pub settings: phos.Settings
     pub messages: Vec<phos.Message>
-    /// The last known library. Pass it to `phos.library.scan`.
+    /// The last known library, and as of when its photos are called that. See `phos.moves`.
     pub library: phos.Library
+    pub library_moved: i64
+}
+
+/// `library.json`.
+@derive(std.Json)
+priv struct Shelf {
+    moved: i64 = 0
+    library: phos.Library = phos.Library {}
 }
 
 /// Loads the documents. With no `site.json` it imports a 1.x `site.db` found in `dir`, and with
@@ -50,10 +56,9 @@ pub fn open(dir: str, origin: str = "") -> Opened needs { std.sys.Fs, std.sys.Cl
     let journal: phos.moves.Journal = load<phos.moves.Journal>(dir, "moves.json")? ?? phos.moves.Journal {}
     if move behind(journal, live, draft) is .Some(why) { std.sys.Stdio.eprintln("phos: $why") }
     journal.since = std.num.max(journal.since, reached(journal, live, draft))
-    let order: Vec<str> = load<Vec<str>>(dir, "order.json")? ?? []
     let messages: Vec<phos.Message> = load<Vec<phos.Message>>(dir, "messages.json")? ?? []
-    let library: phos.Library = load<phos.Library>(dir, "library.json")? ?? phos.Library {}
-    Opened { live, draft, imported, journal, order, settings, messages, library }
+    let shelf: Shelf = load<Shelf>(dir, "library.json")? ?? Shelf {}
+    Opened { live, draft, imported, journal, settings, messages, library: shelf.library.clone(), library_moved: shelf.moved }
 }
 
 /// How far the documents have followed, when that is further than `journal` goes: the file was lost, or an
@@ -134,13 +139,33 @@ pub fn save_moves(dir: str, journal: phos.moves.Journal) needs { std.sys.Fs } fa
     write(dir, "moves.json", std.json.encode(journal), false)?
 }
 
-/// Keeps the order of the categories until `forget_order`: each of them has its own place in its own file,
-/// and a stop could come between two of them.
-pub fn save_order(dir: str, slugs: Vec<str>) needs { std.sys.Fs } fails { phos.Trouble } {
-    write(dir, "order.json", std.json.encode(slugs), false)?
+/// Places of categories that are not written down in their folders yet. Each category has its own place in its own
+/// file, so a stop can come between two of them, and a folder can be away.
+@derive(std.Json)
+pub struct Places {
+    /// As of when the categories are called that. See `phos.moves`.
+    pub moved: i64 = 0
+    pub places: Vec<Place> = []
 }
 
-pub fn forget_order(dir: str) needs { std.sys.Fs } { std.sys.Fs.remove(std.path.join(dir, "order.json")) catch { std.sys.IoError { .. } => {} } }
+@derive(std.Json)
+pub struct Place {
+    pub slug: str = ""
+    pub place: i64 = 0
+}
+
+/// Keeps `places` until they are written down. None at all is nothing to keep.
+pub fn save_places(dir: str, places: Places) needs { std.sys.Fs } fails { phos.Trouble } {
+    if !places.places.is_empty() {
+        write(dir, "order.json", std.json.encode(places), false)?
+        return
+    }
+    std.sys.Fs.remove(std.path.join(dir, "order.json")) catch { std.sys.IoError { .. } => {} }
+}
+
+pub fn load_places(dir: str) -> Places needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    load<Places>(dir, "order.json")? ?? Places {}
+}
 
 /// Makes `site` what visitors see, as a new version. `now` is what they see until then.
 ///
@@ -173,9 +198,11 @@ pub fn publish(dir: str, now: phos.Site, mut site: phos.Site) -> phos.Version
 /// For the owner, while `is_unfiled`.
 pub const UNFILED: str = "The site is published, but it could not be added to the earlier versions. Check that the disk has room and that Phos may write to the folder \"versions\" in its config folder. Phos tries again when you publish next and when it starts."
 
-/// Whether the live site is missing from the earlier versions.
+/// Whether the live site is missing from the earlier versions, or nobody can read what is there.
 pub fn is_unfiled(dir: str, live: phos.Site) -> bool needs { std.sys.Fs } {
-    id_ms(live.published) is .Some(_) && !(std.sys.Fs.exists(std.path.join(dir, "versions/${live.published}.json")) ?? false)
+    if id_ms(live.published) is .None { return false }
+    let filed: Result<phos.Site, phos.Trouble> = try version(dir, live.published)
+    filed is .Err(_)
 }
 
 /// Files the live site among the versions when a stop came between the two. Without this it would be
@@ -186,32 +213,31 @@ pub fn file_if_missing(dir: str, live: phos.Site) needs { std.sys.Fs, std.sys.St
 }
 
 /// Brings all earlier versions up to date with `next`, so that nothing needs the oldest entries of the
-/// journal any more. A version that is damaged cannot be gone back to anyway.
+/// journal any more. Fails when one cannot be read right now.
 pub fn refile_versions(dir: str, next: |mut phos.Site| -> ()) needs { std.sys.Fs } fails { phos.Trouble } {
-    for v in versions(dir) {
-        let found: Option<phos.Site> = (try version(dir, v.id)).ok()
-        let .Some(site) = move found else { continue }
+    for v in listed(dir)? {
+        let site = version(dir, v.id) catch {
+            // Nobody can go back to that one anyway.
+            phos.Trouble { status, .. } if status == DAMAGED => continue
+            _ => ?
+        }
         next(mut site)
         write(std.path.join(dir, "versions"), "${v.id}.json", std.json.encode_pretty(site), false)?
     }
 }
 
-/// Whether `name` is a file that Phos writes into its config folder.
-pub fn is_document(name: str) -> bool {
-    match name {
-        "site.json" | "draft.json" | "moves.json" | "order.json" | "settings.json" | "messages.json" | "library.json" => true,
-        _ => false,
-    }
-}
-
-/// The same for the folder with the versions.
-pub fn is_version(name: str) -> bool { id_ms(name.strip_suffix(".json") ?? "") is .Some(_) }
-
-/// Writes `site` under the id it was published as, and drops versions beyond the limit.
+/// Writes `site` under the id it was published as, and drops versions beyond the limit. Something else with that name
+/// that is no version is kept beside it.
 priv fn file_version(dir: str, site: phos.Site) needs { std.sys.Fs } fails { phos.Trouble } {
     let folder = std.path.join(dir, "versions")
     std.sys.Fs.make_dir_all(folder) catch {
         e => fail trouble(e, "create the versions folder"),
+    }
+    let path = std.path.join(folder, "${site.published}.json")
+    if is_unfiled(dir, site) && (std.sys.Fs.exists(path) ?? true) {
+        let n: u64 = 1
+        while std.sys.Fs.exists(std.path.join(folder, "${site.published}.damaged-$n.json")) ?? false { n += 1 }
+        std.sys.Fs.rename(path, std.path.join(folder, "${site.published}.damaged-$n.json")) catch { e => fail trouble(e, "move a damaged version aside") }
     }
     write(folder, "${site.published}.json", std.json.encode_pretty(site), false)?
     let all = versions(dir)
@@ -234,10 +260,16 @@ pub fn same(a: phos.Site, b: phos.Site) -> bool {
     std.json.encode(twin) == std.json.encode(b)
 }
 
-/// Newest first.
-pub fn versions(dir: str) -> Vec<phos.Version> needs { std.sys.Fs } {
+/// Newest first, as far as they can be read.
+pub fn versions(dir: str) -> Vec<phos.Version> needs { std.sys.Fs } { listed(dir) ?? [] }
+
+/// The same, and fails when nobody can say which there are.
+pub fn listed(dir: str) -> Vec<phos.Version> needs { std.sys.Fs } fails { phos.Trouble } {
     let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(std.path.join(dir, "versions")) catch {
-        std.sys.IoError { .. } => [],
+        e => {
+            if e.kind is .NotFound { return [] }
+            fail trouble(e, "read the earlier versions")
+        }
     }
     let out: Vec<phos.Version> = []
     for e in entries {
@@ -248,6 +280,9 @@ pub fn versions(dir: str) -> Vec<phos.Version> needs { std.sys.Fs } {
     out.sort_by { a, b => b.id.cmp(a.id) }
     out
 }
+
+/// The status of a version that is there and cannot be used.
+pub const DAMAGED: u64 = 422
 
 pub fn version(dir: str, id: str) -> phos.Site needs { std.sys.Fs } fails { phos.Trouble } {
     // The id comes from a URL. Anything `stamp` did not write never reaches the file system.
@@ -260,7 +295,7 @@ pub fn version(dir: str, id: str) -> phos.Site needs { std.sys.Fs } fails { phos
         }
     }
     let site: phos.Site = std.json.decode_bytes<phos.Site>(bytes) catch {
-        std.json.Bad => fail phos.Trouble { status: 500, message: "That version is damaged and cannot be restored." },
+        std.json.Bad => fail phos.Trouble { status: DAMAGED, message: "That version is damaged and cannot be restored." },
     }
     site.published = id.clone()
     clean(move site)
@@ -275,9 +310,10 @@ pub fn save_messages(dir: str, messages: Vec<phos.Message>) needs { std.sys.Fs }
     write(dir, "messages.json", std.json.encode(messages), true)?
 }
 
-pub fn save_library(dir: str, library: phos.Library) needs { std.sys.Fs } fails { phos.Trouble } {
+/// `moved` is as of when the photos in it are called that.
+pub fn save_library(dir: str, library: phos.Library, moved: i64) needs { std.sys.Fs } fails { phos.Trouble } {
     // Rebuilt from the photos when it is lost, so it can skip the flush that the others pay for.
-    std.sys.Fs.write_atomic(std.path.join(dir, "library.json"), std.json.encode(library)) catch {
+    std.sys.Fs.write_atomic(std.path.join(dir, "library.json"), std.json.encode(Shelf { moved, library: library.clone() })) catch {
         e => fail trouble(e, "save the photo library"),
     }
 }

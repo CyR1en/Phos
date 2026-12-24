@@ -25,11 +25,11 @@ pub fn prepare(move config: phos.config.Config) -> App
     let journal = opened.journal.clone()
     let news = settled(config, mut journal)
     phos.library.sweep(config.photos)
-    phos.library.sweep_folder(config.dir) { name => phos.store.is_document(name) }
-    phos.library.sweep_folder(std.path.join(config.dir, "versions")) { name => phos.store.is_version(name) }
-    phos.library.sweep_folder(std.path.join(config.dir, "brand")) { name => is_brand(name) }
-    if !opened.order.is_empty() { finish_order(config, opened.order) }
+    finish_order(config, journal)
     let known = opened.library.clone()
+    // The library is written down later than the rest, so it may still have to follow.
+    let follows = phos.moves.reaches(journal, opened.library_moved)
+    if follows { phos.moves.follow(mut known, journal, opened.library_moved) }
     forget(mut known, lost(config.cache, known))
     forgive(mut known)
     let library = try { phos.library.scan(config.photos, known)? } catch {
@@ -38,6 +38,7 @@ pub fn prepare(move config: phos.config.Config) -> App
             known.clone()
         }
     }
+    if follows && phos.moves.notice(mut journal, known, library) { news = true }
     let live = opened.live.clone()
     let draft = opened.draft.clone()
     let old = live.moved == phos.moves.OLD_NAMES
@@ -111,10 +112,7 @@ priv fn ensure_dir(path: str, name: str) needs { std.sys.Fs } fails { phos.Troub
     }
 }
 
-/// Whether `name` is a file that Phos writes into the folder `brand`.
-priv fn is_brand(name: str) -> bool { name == "logo.svg" || name == "logo.png" || name == "favicon.svg" || name == "favicon.png" }
-
-/// Finishes or takes back every change of place that a crash interrupted, or that waits for a folder to come
+/// Finishes or takes back every change of place that a crash interrupted, or that waits for the photos to come
 /// back. True when `journal` is another one after that.
 pub fn settled(config: phos.config.Config, mut journal: phos.moves.Journal) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let news = false
@@ -126,8 +124,6 @@ pub fn settled(config: phos.config.Config, mut journal: phos.moves.Journal) -> b
             .Done => {
                 one.step = "done"
                 one.left = ""
-                one.size = 0
-                one.time = 0
             }
             .Moved(mark) => {
                 one.step = "moved"
@@ -136,17 +132,13 @@ pub fn settled(config: phos.config.Config, mut journal: phos.moves.Journal) -> b
             .Undone => {
                 news = true
                 journal.moves.retain { x => x.at != m.at }
+                // Something may have followed that already.
+                if m.step == "decided" && m.to != "" { phos.moves.note(mut journal, m.to, m.from, std.sys.Clock.wall().ns / 1_000_000) }
                 log("moving ${m.from} was interrupted, so it is back where it was")
                 continue
             }
-            .Gone => {
-                news = true
-                journal.moves.retain { x => x.at != m.at }
-                log("${m.from} was removed while Phos was moving it")
-                continue
-            }
             .Unclear => {
-                log("${m.from} is neither in its old place nor in its new one, perhaps because a folder is away. Phos looks again when it starts and when you look for new photos.")
+                log("moving ${m.from} was interrupted, and Phos cannot look at all the places where it may be now. Perhaps the photos are away. Phos tries again when it starts and when you look for new photos.")
                 continue
             }
         }
@@ -174,21 +166,31 @@ pub fn find_waiting(mut journal: phos.moves.Journal, lib: phos.Library) -> bool 
     journal.waiting.len() != before
 }
 
-/// Writes the order of the categories that a stop interrupted.
-priv fn finish_order(config: phos.config.Config, slugs: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } {
-    let place: i64 = 0
-    let all = true
-    for slug in slugs {
-        place += 1
-        phos.library.edit_category(config.photos, slug, phos.library.CategoryWords { order: .Some(place) }) catch {
-            // One that is gone needs no place.
-            phos.Trouble { status, message } => if status != 404 {
-                all = false
-                log(message)
+/// Gives the categories the places that a stop kept from being written down. One whose folder is away gets its own
+/// when it is back.
+pub fn finish_order(config: phos.config.Config, journal: phos.moves.Journal) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    try {
+        let all = phos.store.load_places(config.dir)?
+        if all.places.is_empty() { return }
+        let rest = phos.store.Places { moved: all.moved }
+        if !phos.moves.reaches(journal, all.moved) {
+            // Nobody knows any more which categories those were.
+            phos.store.save_places(config.dir, rest)?
+            return
+        }
+        for p in all.places {
+            let slug = phos.moves.today(journal, "${p.slug}/", all.moved).trim_matches("/")
+            // It was deleted, and one that has its name by now is another one.
+            if slug == "" { continue }
+            phos.library.edit_category(config.photos, slug, phos.library.CategoryWords { order: .Some(p.place) }) catch {
+                phos.Trouble { status, message } => {
+                    if status != 404 { log(message) }
+                    rest.places.push(p.clone())
+                }
             }
         }
-    }
-    if all { phos.store.forget_order(config.dir) }
+        if rest.places.len() != all.places.len() { phos.store.save_places(config.dir, rest)? }
+    } catch { phos.Trouble { message, .. } => log(message) }
 }
 
 /// Drops the oldest entries of a long journal, after everything that was written before them has followed.
@@ -223,7 +225,7 @@ pub fn lost(cache: str, lib: phos.Library) -> Map<str, str> needs { std.sys.Fs }
         for p in c.photos {
             if p.key == "" { continue }
             let whole = !p.widths.is_empty()
-            for w in p.widths { if !is_there(std.path.join(cache, "${p.key}/$w.jpg"), phos.develop.size_of(p, w)) { whole = false } }
+            for w in p.widths { if !is_there(std.path.join(cache, "${p.key}/$w.jpg"), phos.develop.made_as(p, w).size) { whole = false } }
             if !whole { out.insert(p.id.clone(), p.key.clone()) }
         }
     }
@@ -270,6 +272,8 @@ pub fn look_closer(app: App) -> bool needs { std.sys.Fs } {
             next.key = p.key.clone()
             next.widths = p.widths.clone()
             next.sizes = p.sizes.clone()
+            next.sums = p.sums.clone()
+            next.print = p.print.clone()
             next.source_bytes = p.source_bytes
             next.source_mtime = p.source_mtime
             next.source_changed = p.source_changed

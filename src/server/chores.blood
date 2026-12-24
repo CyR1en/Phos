@@ -75,6 +75,8 @@ priv fn refused(photo: phos.Photo, why: str) -> phos.Photo {
     let out = photo.clone()
     out.key = ""
     out.widths = []
+    out.sizes = []
+    out.sums = []
     out.problem = why.clone()
     out
 }

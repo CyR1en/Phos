@@ -37,7 +37,8 @@ the site nor leave memory behind.
 At start Phos reads everything under `web/`, compresses it and makes one hash over it. The hash is part of
 every asset's address, so browsers may keep the files for good. Photos work the same way: the key in
 `/p/<key>/<width>.jpg` changes with the photo. Pages are checked with the server on every visit, which
-costs a 304 when nothing changed.
+costs a 304 when nothing changed. The library has the length and a checksum of every developed file. One that is
+damaged is never sent, and is made again.
 
 ## Files and photos that move
 
@@ -50,28 +51,44 @@ A name can be given to another photo later, so a name alone does not say which p
 `moved` does: it is what the photo was called right after that entry. Documents have one, and so has every
 request from the admin area.
 
-The entry is written before the photo is touched. When Phos is stopped in between, the next start finds the
-entry and either finishes the move or takes it back. An entry is `planned` until the photo is in its new place.
-From then on it has happened, whatever else is found under the old name. It is `moved` while the photo's words
-could not be taken from the old folder yet, and then `done`. When a folder is away, a planned entry waits. It
-goes to the end of the list once it is settled, because documents may have followed later ones already.
+Nor does a name say which picture it is, because anybody can put another file there without Phos. So each photo
+also has a `print`, which is made from what is in its file. Until somebody has read the file it is made from its
+length and its time, and starts with `~`. Requests say which picture they mean, and what a crash interrupted is
+sorted out by pictures alone.
+
+A photo that moves gets its new name first and loses the old one last:
+
+1. The entry in the list is `planned`. The photo gets its new name beside the old one, and a copy of its words.
+2. The entry is `decided`. From here on it has happened. The old name goes, and the words in the old folder.
+3. The entry is `done`, or `moved` as long as the words could not be taken out.
+
+After a crash the next start takes back what was only planned and finishes what was decided. Somebody may have
+changed the files since, so it looks which picture is where. When the photo is in one of the two places only, that
+is where it stays. No file goes away that is not somewhere else as well, and one that Phos does not know is left
+alone. As long as one of the folders cannot be looked at, the entry waits. A planned one goes to the end of the list
+once it is settled, because documents may have followed later ones already.
 
 When Phos starts and the list has more than 20,000 entries, it brings all versions up to date and keeps the newest
 15,000. A deleted category is one entry. `since` says from where on the list is complete. A document from
 before that, for example after `moves.json` was lost, still opens, but Phos says that its photos may be others
 now.
 
-A photo that is merely gone, because somebody took its file away or a disk is not there, is not in the list.
-Its places and its words wait for it, and no other photo gets its name as long as the site, the draft or an
-earlier version shows it.
+A photo or a folder that is merely gone, because somebody took it away or a disk is not there, has no entry. Its name
+and its `print` are in `gone`, and its places and its words wait for it. Nothing new gets a name that is in `gone`, or
+that the site, the draft, an earlier version, the words in a folder or an unfinished move still means. Only the
+same picture gets its name back. When an earlier version or a `_meta.yaml` cannot be read, nobody knows which names
+those are, and nothing is added or moved until it can be.
+
+Uploads wait in `.phos/` in the photos folder until they are complete. That is the only place where Phos clears away
+files that it finds. Other hidden files belong to somebody else, whatever they are called.
 
 The list also remembers what 1.x called the folders it knew, and what a site from 1.x shows and nobody has
 found yet. So a repeated import finds photos that have moved since the first one, and folders and converted
 photos that turn up late get their places.
 
 Documents and photos are written to a new file that then takes the place of the old one (`put_file` in
-`src/store.blood`). What takes several files is written down first: moves in `moves.json`, a new order of the
-categories in `order.json`. `src/crash_tests.blood` cuts the power before and after every single write, on a
+`src/store.blood`). What takes several files is written down first: moves in `moves.json`, and in `order.json` the
+places of categories that their folders do not have yet. `src/crash_tests.blood` cuts the power before and after every single write, on a
 simulated disk, and lets the disk fail or run full at each of them, and checks that nothing is lost.
 
 One lock, the desk, is held for the whole of any change to documents or photos. What pages are made from is
@@ -106,17 +123,30 @@ Everything that names a photo or category can say as of when it means the name, 
 that the name came from in the header `X-Phos-Moved`. Phos then finds the photo wherever it is now. 404 means that
 it was deleted, 410 that the list does not reach back that far. Without the header a name is one of today.
 
+`X-Phos-Print` has the `print` of the photo that the window showed. When another file is in its place by now, the
+answer is 412 and nothing changes. A list of `photos` has `prints` beside it. Without either, whatever has the name
+is meant.
+
+`PUT /api/draft` can have `chosen` beside the site: the photos that somebody chose since the window was opened, by
+their ids, and the `print` of each. A new place whose photo is gone or another picture by now stays empty, and the
+answer names the photo in `left_out`.
+
+An answer can get lost, so a file can be sent twice. An upload with `X-Phos-Again: 1` answers with the photo that
+arrived the first time, if it did. Replacing a photo with the file that is there already changes nothing.
+
 An answer with something from the library has `moved` and `seen: { run, n }`. `run` is another one after each
 start and `n` grows with each change, so of two answers the newer one can be told. A change to one photo or
 category answers with just that. `stale` in it means that somebody changed other words of that category by hand,
 so the window reads the library again.
 
 `POST /api/uses` with `{ photos, category }` answers where photos are shown, live and in the draft, and marks with
-`auto` what nobody chose. Its `mark` goes into `POST /api/delete`, which answers 412 when they are shown elsewhere
-by then. That one deletes several photos at once, or a category, and says in `trouble` when it had to stop.
+`auto` what nobody chose. `count` says how many photos that is, for a category all that are in it now. Its `mark`
+goes into `POST /api/delete`, which answers 412 when they are shown elsewhere by then, or when other photos or files
+are there. That one deletes several photos at once, or a category, and says in `trouble` when it had to stop.
 
 `publish` and `versions` answer with a `note` when the published site could not be filed among the earlier
-versions. As long as that is so, nothing else can be published, because the site would be lost.
+versions. As long as that is so, nothing else can be published, because the site would be lost. `versions` also says
+in `live` which one visitors see.
 
 `GET /api/messages?before=<id>&at=<at>` goes on after a message, or where it was when somebody deleted it.
 

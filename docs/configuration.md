@@ -53,9 +53,9 @@ systemd with `Restart=on-failure`. The compose file does this with `restart: unl
 | `settings.json` | Private settings, including the mail password |
 | `messages.json` | The inbox. Takes up to 20,000 messages and never deletes one by itself |
 | `moves.json` | Where photos went that you moved, renamed or deleted, so that drafts, undo and earlier versions still find them. Do not delete it |
-| `order.json` | Only there while the categories get another order |
+| `order.json` | Only there until every category has its place in a new order, for example while the folder of one is away |
 | `library.json` | What is known about each photo. Made again when missing |
-| `brand/` | Your logo and icon |
+| `brand/` | Your logo and icon. Those that you replaced or removed are in `earlier/`, which you can empty |
 | `snippets/` | Your HTML snippets |
 
 Every file is replaced in one step, so a power cut leaves the old one or the new one.

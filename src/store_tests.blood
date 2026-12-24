@@ -162,10 +162,28 @@ test "a journal that is gone does not pass for one in which nothing happened" {
     }
 }
 
-test "only names that Phos gives count as its files" {
-    for good in ["site.json", "moves.json", "order.json"] { assert is_document(good) }
-    for bad in ["site.json.bak", "notes.json", "", "Site.json"] { assert !is_document(bad) }
-    assert is_version("20261223-180512-123.json") && !is_version("20261223-180512-123.json.bak") && !is_version("best.json")
+test "a version that is damaged is noticed, kept aside and written again" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let one = release(dir, "One")?
+        let live = open(dir)?.live
+        assert !is_unfiled(dir, live)
+        std.sys.write_text(std.path.join(dir, "versions/${one.id}.json"), "{ half")?
+        assert is_unfiled(dir, live)
+        file_if_missing(dir, live)
+        assert !is_unfiled(dir, live) && version(dir, one.id)?.identity.name == "One" && versions(dir).len() == 1
+        assert std.sys.Fs.read_text(std.path.join(dir, "versions/${one.id}.damaged-1.json"))? == "{ half"
+        // Nor does anything else in its place hide it, and publishing does not go on without it.
+        std.sys.Fs.remove(std.path.join(dir, "versions/${one.id}.json"))?
+        std.sys.Fs.make_dir_all(std.path.join(dir, "versions/${one.id}.json"))?
+        let next = live.clone()
+        next.identity.name = "Two"
+        let _version = publish(dir, live, mut next)?
+        assert version(dir, one.id)?.identity.name == "One" && versions(dir).len() == 2
+        assert std.sys.Fs.exists(std.path.join(dir, "versions/${one.id}.damaged-2.json"))?
+    }
 }
 
 test "two sites are the same whenever they were written" {
@@ -253,9 +271,9 @@ test "the library round-trips" {
         let t = std.r#test.TempDir.with_prefix("phos-store")?
         defer std.r#test.TempDir.close_quiet(move t)
         let lib = phos.Library { recipe: 3, categories: [phos.Category { slug: "a", photos: [phos.Photo { id: "a/b.jpg" }] }] }
-        save_library(t.path(), lib)?
+        save_library(t.path(), lib, 7)?
         let o = open(t.path())?
-        assert o.library.recipe == 3
+        assert o.library.recipe == 3 && o.library_moved == 7
         assert o.library.categories[0].photos[0].id == "a/b.jpg"
     }
 }

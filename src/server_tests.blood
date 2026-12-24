@@ -514,7 +514,12 @@ fn a_developed_site() -> App needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("/photos/cars")?
     std.sys.Fs.write("/cache/0a1b/480.jpg", b"\xff\xd8 small \xff\xd9".to_vec())?
     std.sys.Fs.write("/cache/0a1b/800.jpg", b"\xff\xd8 larger \xff\xd9".to_vec())?
-    let photo = phos.Photo { id: "cars/a.jpg", category: "cars", file: "a.jpg", key: "0a1b", widths: [480, 800], sizes: [11, 12] }
+    let photo = phos.Photo { id: "cars/a.jpg", category: "cars", file: "a.jpg", print: "one", key: "0a1b", widths: [480, 800] }
+    for w in photo.widths {
+        let made = phos.develop.look_at("/cache/0a1b/$w.jpg", phos.develop.Made {})
+        photo.sizes.push(made.size)
+        photo.sums.push(made.sum)
+    }
     let lib = phos.Library { recipe: phos.develop.RECIPE, categories: [phos.Category { slug: "cars", name: "Cars", photos: [photo] }] }
     let config = phos.config.Config { cache: "/cache", photos: "/photos", password: "light" }
     App.new(move config, State { live: phos.Site {}, library: lib, door: phos.auth.Door.new("light", b"0123") })
@@ -525,6 +530,19 @@ fn the_photo(app: App) -> phos.Photo {
     found ?? phos.Photo {}
 }
 
+test "a developed file that is as long but damaged is never sent" {
+    provide { std.sys.MemFs } {
+        let app = a_developed_site()?
+        defer app.release()
+        for bytes in [b"\xff\xd8 LARGER \xff\xd9".to_vec(), Vec.filled(12, 0u8)] {
+            Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].key = "0a1b" } })
+            std.sys.Fs.write("/cache/0a1b/800.jpg", bytes)?
+            assert photo(app, get("If-None-Match: \"0a1b-800\"\r\n"), "0a1b", "800.jpg").status == 404
+            assert the_photo(app).key == "" && photo(app, get(""), "0a1b", "480.jpg").status == 200
+        }
+    }
+}
+
 test "a developed file that was cut short is never sent, and is made again" {
     // Whether its length is known, or the photo was developed by the version before.
     for known in [true, false] {
@@ -532,7 +550,7 @@ test "a developed file that was cut short is never sent, and is made again" {
             provide { std.sys.MemFs } {
                 let app = a_developed_site()?
                 defer app.release()
-                if !known { Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].sizes = [] } }) }
+                if !known { Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].sizes = []; s.library.categories[0].photos[0].sums = [] } }) }
                 assert photo(app, get(""), "0a1b", "800.jpg").status == 200
                 assert photo(app, get("If-None-Match: \"0a1b-800\"\r\n"), "0a1b", "800.jpg").status == 304
                 assert lost("/cache", Shared.with_mutex(app.state, { mut s => s.library.clone() })).is_empty()
@@ -577,9 +595,9 @@ test "photos of the version before are measured without leaving the pages" {
     provide { std.sys.MemFs } {
         let app = a_developed_site()?
         defer app.release()
-        let mark = Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].sizes = []; s.epoch } })
+        let mark = Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].sizes = []; s.library.categories[0].photos[0].sums = []; s.epoch } })
         assert look_closer(app) && !look_closer(app)
-        assert the_photo(app).key == "0a1b" && the_photo(app).sizes == [11, 12]
+        assert the_photo(app).key == "0a1b" && the_photo(app).sizes == [11, 12] && !the_photo(app).sums.contains(0)
         assert Shared.with_mutex(app.state, { mut s => s.waiting() == 0 && s.epoch == mark })
     }
 }

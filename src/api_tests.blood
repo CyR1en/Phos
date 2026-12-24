@@ -346,6 +346,178 @@ test "a request means the photo that its window showed, wherever that is by now"
     assert status_of(try as_of(asked("X-Phos-Moved: a\r\n"))) == 400
 }
 
+/// Which picture a window shows for a photo right now.
+priv fn seen_as(app: phos.server.App, id: str) -> str fails { phos.Trouble } { known_photo(app, id)?.print }
+
+test "a request means the picture that its window showed, not whatever has its name" {
+    provide { std.sys.Process.Test, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        let then = now_of(app)
+        let (a, b) = (seen_as(app, "cars/a.jpg")?, seen_as(app, "cars/b.jpg")?)
+        // Nobody has read them yet. That a photo is developed meanwhile does not make it another one.
+        assert a.starts_with("~") && b.starts_with("~")
+        let read = phos.develop.names_of(b"photo b").print
+        Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[1].print = read.clone() } })
+        for print in [b.clone(), read.clone()] { assert edit_photo(app, "cars/b.jpg", then, PhotoPatch { title: .Some("Same") }, print)?.photo.title == "Same" }
+        // Somebody puts another file there, without Phos.
+        std.sys.Fs.write("/photos/cars/b.jpg", b"another one")?
+        let before = std.sys.Fs.read_text("/photos/cars/_meta.yaml")?
+        for print in [b.clone(), read.clone()] {
+            assert status_of(try edit_photo(app, "cars/b.jpg", then, PhotoPatch { title: .Some("x") }, print)) == 412
+            assert status_of(try move_photo(app, "cars/b.jpg", then, MoveTo { to: "wedding" }, print)) == 412
+            assert status_of(try develop_again(app, "cars/b.jpg", then, print)) == 412
+            assert status_of(try edit_category(app, "cars", then, CategoryPatch { cover: .Some("cars/b.jpg") }, print)) == 412
+            assert status_of(try replace(app, "cars/b.jpg", then, JPEG, print)) == 412
+            assert status_of(try uses(app, then, Picked { photos: ["cars/a.jpg", "cars/b.jpg"], prints: [a.clone(), print.clone()] })) == 412
+            assert status_of(try drop_all(app, then, Picked { photos: ["cars/a.jpg", "cars/b.jpg"], prints: [a.clone(), print.clone()] })) == 412
+        }
+        assert std.sys.Fs.read_text("/photos/cars/_meta.yaml")? == before && titles(app) == "cars/a.jpg=Title a cars/b.jpg=Same wedding/a.jpg=Title w"
+        // The library has the new one by now, so the window sees it when it reads again.
+        let now = seen_as(app, "cars/b.jpg")?
+        assert now != b && now != read && edit_photo(app, "cars/b.jpg", then, PhotoPatch { title: .Some("New") }, now)?.photo.title == "New"
+        // Whoever does not say which one takes what is there. One that is gone is gone, and no reason to ask.
+        assert edit_photo(app, "cars/b.jpg", then, PhotoPatch { title: .Some("Any") })?.photo.title == "Any"
+        std.sys.Fs.remove("/photos/cars/b.jpg")?
+        assert uses(app, then, Picked { photos: ["cars/a.jpg", "cars/b.jpg"], prints: [a.clone(), now.clone()] })?.photos == ["cars/a.jpg", ""]
+        assert status_of(try edit_photo(app, "cars/b.jpg", then, PhotoPatch { title: .Some("x") }, now)) == 404
+        assert status_of(try uses(app, then, Picked { photos: ["cars/a.jpg"], prints: [a.clone(), a.clone()] })) == 400
+    }
+    assert print_of(asked("")) == "" && print_of(asked("X-Phos-Print:  ~1-2 \r\n")) == "~1-2"
+}
+
+test "a photo that nobody saw is not chosen" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        let w = seen_as(app, "wedding/a.jpg")?
+        let site = state(app).site.clone()
+        site.about.photo = "wedding/a.jpg"
+        site.home.hero.photos = ["cars/a.jpg", "wedding/a.jpg", "cars/b.jpg"]
+        site.home.scenes = [phos.Scene { id: "one", desktop: [phos.Layer { photo: "wedding/a.jpg" }] }]
+        site.home.sections = [phos.Section { id: "one", kind: "scene" }]
+        let chosen: Map<str, str> = Map.new()
+        chosen.insert("wedding/a.jpg", w.clone())
+        // As it was when it was chosen, it goes wherever it was put.
+        let one = save(app, "*", site.clone(), chosen)?
+        assert one.left_out.is_empty() && one.site.about.photo == "wedding/a.jpg" && one.site.home.scenes[0].desktop[0].photo == "wedding/a.jpg"
+        // Another picture takes its place. Whoever did that meant every place that shows it, and only new ones have
+        // to wait until somebody has seen it.
+        std.sys.Fs.write("/photos/wedding/a.jpg", b"another one")?
+        site.contact.seo.photo = "wedding/a.jpg"
+        site.galleries[0].photos.push("wedding/a.jpg")
+        site.home.scenes[0].mobile = [phos.Layer { photo: "wedding/a.jpg", z: 3.0 }]
+        let two = save(app, "*", site.clone(), chosen)?
+        assert two.left_out == ["wedding/a.jpg"] && two.site.contact.seo.photo == "" && two.site.galleries[0].photos == ["cars/b.jpg", "cars/a.jpg"]
+        assert two.site.home.scenes[0].mobile[0].photo == "" && two.site.home.scenes[0].mobile[0].z == 3.0
+        assert two.site.about.photo == "wedding/a.jpg" && two.site.home.hero.photos.len() == 3 && two.site.home.scenes[0].desktop[0].photo == "wedding/a.jpg"
+        assert state(app).site.contact.seo.photo == ""
+        // Seen, it can be chosen, and the name counts as of what the window knows.
+        let _lib = rescan(app)?
+        chosen.insert("wedding/a.jpg", seen_as(app, "wedding/a.jpg")?)
+        let then = state(app).moved
+        let _moved = move_photo(app, "wedding/a.jpg", .None, MoveTo { to: "cars" })?
+        let _new = upload(app, "wedding", .None, "a.jpg", PNG)?
+        site.moved = then
+        let three = save(app, "*", site.clone(), chosen)?
+        assert three.left_out.is_empty() && three.site.contact.seo.photo == "cars/a-2.jpg"
+        // One that was deleted is left out as well, and what had it by that name does not get it back.
+        site.identity.share_photo = "wedding/a.jpg"
+        let _gone = drop_all(app, .None, Picked { photos: ["cars/a-2.jpg"] })?
+        let four = save(app, "*", site.clone(), chosen)?
+        assert four.left_out == ["wedding/a.jpg"] && four.site.identity.share_photo == "" && four.site.about.photo == ""
+    }
+}
+
+test "a deletion asks again when it would take something else than it asked for" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        let one = Picked { photos: ["cars/a.jpg"] }
+        let told = uses(app, .None, one)?
+        assert told.count == 1
+        // The same name in the same places, but another file.
+        std.sys.Fs.write("/photos/cars/a.jpg", b"another one")?
+        one.mark = told.mark.clone()
+        assert status_of(try drop_all(app, .None, one)) == 412
+        // A category with everything in it, whoever put it there and whenever.
+        let all = Picked { category: "cars" }
+        let first = uses(app, .None, all)?
+        assert first.count == 2 && first.mark == uses(app, .None, all)?.mark
+        all.mark = first.mark.clone()
+        let _new = upload(app, "cars", .None, "c.jpg", JPEG)?
+        assert status_of(try drop_all(app, .None, all)) == 412
+        let second = uses(app, .None, all)?
+        assert second.count == 3
+        std.sys.Fs.write("/photos/cars/d.jpg", b"by hand")?
+        all.mark = second.mark.clone()
+        assert status_of(try drop_all(app, .None, all)) == 412
+        let third = uses(app, .None, all)?
+        assert third.count == 4
+        all.mark = third.mark.clone()
+        assert drop_all(app, .None, all)?.library.categories.len() == 1
+    }
+}
+
+test "a file whose answer got lost is stored once" {
+    provide { std.sys.Process.Test, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        let then = now_of(app)
+        assert arrived(app, "cars", then, "a.jpg", JPEG)? is .None
+        let first = upload(app, "cars", then, "a.jpg", JPEG)?
+        // Its picture is known at once, before anything is developed.
+        assert first.photo.id == "cars/a-2.jpg" && first.photo.key == "" && first.photo.print == phos.develop.names_of(JPEG).print
+        assert seen_as(app, "cars/a-2.jpg")? == first.photo.print
+        assert (arrived(app, "cars", then, "a.jpg", JPEG)? ?? library_photo()).photo.id == "cars/a-2.jpg"
+        // Another file with that name has not arrived, nor has this one under another name or elsewhere.
+        assert arrived(app, "cars", then, "a.jpg", PNG)? is .None && arrived(app, "cars", then, "b.jpg", JPEG)? is .None
+        assert arrived(app, "wedding", then, "a.jpg", JPEG)? is .None
+        // Somebody has moved it since.
+        let _moved = move_photo(app, "cars/a-2.jpg", .None, MoveTo { to: "wedding" })?
+        assert (arrived(app, "cars", then, "a.jpg", JPEG)? ?? library_photo()).photo.id == "wedding/a-2.jpg"
+        let _gone = drop_all(app, .None, Picked { photos: ["wedding/a-2.jpg"] })?
+        assert arrived(app, "cars", then, "a.jpg", JPEG)? is .None
+        // The same for a replacement, whatever picture the window saw before.
+        let was = seen_as(app, "cars/b.jpg")?
+        swap_in(app, PNG)?
+        assert replace(app, "cars/a.jpg", then, PNG, "of the one before")?.photo.id == "cars/a.png"
+        assert status_of(try replace(app, "cars/a.jpg", then, JPEG, was)) == 412
+    }
+}
+
+priv fn library_photo() -> PhotoBody { PhotoBody { photo: phos.Photo {}, at: 0, moved: 0, seen: Seen { run: "", n: 0 } } }
+
+test "an order means the categories that its window showed" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        let then = now_of(app)
+        let _gone = drop_all(app, .None, Picked { category: "wedding" })?
+        for name in ["Dogs", "Wedding"] { let _new = add_category(app, NewCategory { name: name.clone() })? }
+        assert slugs_of(order(app, Order { slugs: ["wedding", "cars"] }, then)?.library) == "cars dogs wedding"
+        assert slugs_of(order(app, Order { slugs: ["wedding", "cars"] })?.library) == "wedding cars dogs"
+    }
+}
+
+test "the list of versions says which one visitors see" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        assert versions(app).live == versions(app).versions[0].id
+        std.sys.Fs.rename("/config/versions", "/config/.versions")?
+        std.sys.Fs.write("/config/versions", b"in the way")?
+        let now = versions(app)
+        assert now.live != "" && now.versions.is_empty() && now.note != ""
+    }
+}
+
 test "what is older than the list of moves is not guessed at" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
         lay_out()?
@@ -408,26 +580,198 @@ test "the name of a photo that is away stays its own" {
     }
 }
 
-test "a move that cannot be finished yet is not passed by" {
+test "the name of a category that is away stays its own" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
         lay_out()?
-        // The photo has arrived, the power goes before that is written down, and then the folder is away.
-        let m = phos.moves.plan(phos.moves.Journal {}, "cars/a.jpg", "wedding/a-2.jpg", "", 1000)
-        let (size, time) = phos.library.marks_of("/photos", "cars/a.jpg")
-        m.size = size
-        m.time = time
+        let app = start()?
+        defer app.release()
+        // No document names it. Somebody takes it away, and nobody has looked again yet.
+        std.sys.Fs.rename("/photos/wedding", "/photos/.away")?
+        assert add_category(app, NewCategory { name: "Wedding" })?.category.slug == "wedding-2"
+        let _lib = rescan(app)?
+        assert slugs(app) == "cars wedding-2" && add_category(app, NewCategory { name: "WEDDING" })?.category.slug == "wedding-3"
+        let again = start()?
+        defer again.release()
+        assert add_category(again, NewCategory { name: "Wedding" })?.category.slug == "wedding-4"
+        std.sys.Fs.rename("/photos/.away", "/photos/wedding")?
+        let _lib = rescan(again)?
+        assert known_photo(again, "wedding/a.jpg")?.title == "Title w"
+        // Once it is deleted here, everybody knows that it does not come back.
+        let _gone = drop_all(again, .None, Picked { category: "wedding" })?
+        assert add_category(again, NewCategory { name: "Wedding" })?.category.slug == "wedding"
+
+        // The same when it goes while Phos is not running.
+        let _lib = rescan(again)?
+        assert upload(again, "wedding-3", .None, "x.jpg", JPEG)?.photo.id == "wedding-3/x.jpg"
+        save_dirty_library(again)
+        std.sys.Fs.rename("/photos/wedding-3", "/photos/.away")?
+        let third = start()?
+        defer third.release()
+        let slug = add_category(third, NewCategory { name: "Wedding 3" })?.category.slug.clone()
+        assert slug == "wedding-3-2"
+    }
+}
+
+test "a picture that comes back gets its name back, and another one does not" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        assert upload(app, "wedding", .None, "c.jpg", JPEG)?.photo.id == "wedding/c.jpg"
+        let _named = edit_photo(app, "wedding/c.jpg", .None, PhotoPatch { title: .Some("Title c") })?
+        save_dirty_library(app)
+        std.sys.Fs.remove("/photos/wedding/c.jpg")?
+        let again = start()?
+        defer again.release()
+        let other = b"\xff\xd8\xff\xe0 another one."
+        assert upload(again, "wedding", .None, "c.jpg", other)?.photo.id == "wedding/c-2.jpg"
+        let back = upload(again, "wedding", .None, "c.jpg", JPEG)?
+        assert back.photo.id == "wedding/c.jpg" && back.photo.title == "Title c"
+        // It is there, so once more is another photo.
+        assert upload(again, "wedding", .None, "c.jpg", JPEG)?.photo.id == "wedding/c-3.jpg"
+    }
+}
+
+test "the library follows what has happened since it was written down" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].print = "known" } })
+        save_dirty_library(app)
+        let _moved = move_photo(app, "cars/a.jpg", .None, MoveTo { to: "wedding" })?
+        let _gone = drop_all(app, .None, Picked { photos: ["cars/b.jpg"] })?
+        let again = start()?
+        defer again.release()
+        // So those names are free, and what was known about the photo is not lost.
+        assert Shared.with_mutex(again.state, { mut s => s.journal.gone.len() }) == 0 && seen_as(again, "wedding/a-2.jpg")? == "known"
+        for file in ["a.jpg", "b.jpg"] { assert upload(again, "cars", .None, file, JPEG)?.photo.id == "cars/$file" }
+    }
+}
+
+test "nothing new gets a name while an earlier version cannot be read" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        std.sys.Fs.rename("/config/versions", "/config/elsewhere")?
+        std.sys.Fs.write("/config/versions", b"in the way")?
+        let before = titles(app)
+        assert status_of(try upload(app, "cars", .None, "x.jpg", JPEG)) == 500
+        assert status_of(try move_photo(app, "cars/a.jpg", .None, MoveTo { to: "wedding" })) == 500
+        assert status_of(try add_category(app, NewCategory { name: "Dogs" })) == 500
+        let _lib = rescan(app)?
+        assert titles(app) == before && slugs(app) == "cars wedding" && !(std.sys.Fs.exists("/photos/.phos")?)
+        // Nobody remembers that for good.
+        std.sys.Fs.remove("/config/versions")?
+        std.sys.Fs.rename("/config/elsewhere", "/config/versions")?
+        assert upload(app, "cars", .None, "x.jpg", JPEG)?.photo.id == "cars/x.jpg"
+        assert add_category(app, NewCategory { name: "Dogs" })?.category.slug == "dogs"
+    }
+}
+
+test "a category that may have been deleted waits until somebody can look" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let m = phos.moves.plan(phos.moves.Journal {}, "cars/", "", phos.library.place_in_trash("/photos", "cars/", true)?, 1000)
         phos.store.save_moves("/config", phos.moves.Journal { moves: [m.clone()] })?
-        assert phos.library.carry_out("/photos", m)? == ""
+        std.sys.Fs.rename("/photos/cars", "/photos/.away")?
+        let app = start()?
+        defer app.release()
+        assert documents(app).starts_with("wedding\nLive: cars/a.jpg cars/b.jpg | cars |")
+        assert add_category(app, NewCategory { name: "Cars" })?.category.slug == "cars-2"
+        std.sys.Fs.rename("/photos/.away", "/photos/cars")?
+        let _lib = rescan(app)?
+        assert slugs(app) == "cars wedding cars-2"
+        assert known_photo(app, "cars/a.jpg")?.title == "Title a" && Shared.with_mutex(app.state, { mut s => s.journal.moves.is_empty() })
+
+        // It was on its way, and it is in the trash after all.
+        let n = phos.moves.plan(phos.moves.Journal {}, "cars/", "", phos.library.place_in_trash("/photos", "cars/", true)?, 1000)
+        phos.store.save_moves("/config", phos.moves.Journal { moves: [n.clone()] })?
+        std.sys.Fs.rename("/photos/cars", "/photos/.away")?
+        let again = start()?
+        defer again.release()
+        std.sys.Fs.rename("/photos/.away", "/photos/${n.bin}")?
+        let _lib = rescan(again)?
+        assert documents(again).contains("Live:  |  |  ") && add_category(again, NewCategory { name: "Cars" })?.category.slug == "cars"
+    }
+}
+
+test "words that nobody can read keep photos out as well as in" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        let damaged = "photos: [\n"
+        std.sys.Fs.write("/photos/wedding/_meta.yaml", std.bytes.of_str(damaged))?
+        for r in [try upload(app, "wedding", .None, "x.jpg", JPEG), try move_photo(app, "cars/a.jpg", .None, MoveTo { to: "wedding" }), try move_photo(app, "wedding/a.jpg", .None, MoveTo { to: "cars" })] {
+            assert r is .Err(e) && e.status == 422 && e.message.contains("\"wedding\"")
+        }
+        assert std.sys.Fs.read_text("/photos/wedding/_meta.yaml")? == damaged && std.sys.Fs.list("/photos/wedding")?.len() == 2
+        assert content("cars/a.jpg")? == "a" && content("wedding/a.jpg")? == "w"
+    }
+}
+
+test "a category gets its place when it is back" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let first = start()?
+        defer first.release()
+        let _dogs = add_category(first, NewCategory { name: "Dogs" })?
+        let _sorted = order(first, Order { slugs: ["cars", "dogs", "wedding"] })?
+        // A stop came before any of the new places was written down, and then a folder is away.
+        let places = [phos.store.Place { slug: "wedding", place: 1 }, phos.store.Place { slug: "dogs", place: 2 }, phos.store.Place { slug: "cars", place: 3 }]
+        phos.store.save_places("/config", phos.store.Places { places: places.to_vec() })?
         std.sys.Fs.rename("/photos/wedding", "/photos/.away")?
         let app = start()?
         defer app.release()
-        assert titles(app) == "cars/b.jpg=Title b"
-        // Life goes on, but nothing gets the names in it, and nothing that would lose it happens.
+        assert slugs(app) == "dogs cars"
+        std.sys.Fs.rename("/photos/.away", "/photos/wedding")?
+        let _lib = rescan(app)?
+        assert slugs(app) == "wedding dogs cars" && !(std.sys.Fs.exists("/config/order.json")?)
+        // One that was deleted meanwhile is not waited for.
+        phos.store.save_places("/config", phos.store.Places { moved: library(app).moved, places: places.to_vec() })?
+        let _gone = drop_all(app, .None, Picked { category: "wedding" })?
+        let _lib = rescan(app)?
+        assert slugs(app) == "dogs cars" && !(std.sys.Fs.exists("/config/order.json")?)
+    }
+}
+
+test "a logo that is replaced is kept" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        let (one, two) = ("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 9 9\"><path d=\"M0 0h9v9z\"/></svg>", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 8\"><path d=\"M0 0h8v8z\"/></svg>")
+        for text in [one.clone(), one.clone(), two.clone(), two] { let _done = brand(app, "logo", std.bytes.of_str(text))? }
+        let kept = std.sys.Fs.list("/config/brand/earlier")?
+        assert kept.len() == 1 && kept[0].name.starts_with("logo-") && std.sys.Fs.read_text("/config/brand/earlier/${kept[0].name}")? == one
+        let _gone = unbrand(app, "logo")?
+        assert std.sys.Fs.list("/config/brand/earlier")?.len() == 2 && !(std.sys.Fs.exists("/config/brand/logo.svg")?)
+    }
+}
+
+test "a move that cannot be finished yet is not passed by" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        // The photo has its new name, the power goes before the old one can go, and then the folder is away.
+        let m = phos.moves.plan(phos.moves.Journal {}, "cars/a.jpg", "wedding/a-2.jpg", "", 1000)
+        m.print = phos.library.print_now("/photos", phos.Photo { id: "cars/a.jpg" })
+        m.left = phos.library.mark_of_words("/photos", "cars/a.jpg")?
+        phos.library.begin("/photos", m, "")?
+        m.step = "decided"
+        phos.store.save_moves("/config", phos.moves.Journal { moves: [m.clone()] })?
+        std.sys.Fs.rename("/photos/wedding", "/photos/.away")?
+        let app = start()?
+        defer app.release()
+        // It still has its old name as well. The documents know where it is going to be.
+        assert titles(app) == "cars/a.jpg=Title a cars/b.jpg=Title b"
+        assert state(app).site.home.hero.photos == ["wedding/a-2.jpg", "cars/b.jpg"]
+        // Life goes on, but nothing gets the names in it.
         assert add_category(app, NewCategory { name: "Dogs" })?.category.slug == "dogs"
-        assert add_category(app, NewCategory { name: "Wedding" })?.category.slug != "wedding"
+        assert add_category(app, NewCategory { name: "Wedding" })?.category.slug == "wedding-2"
         assert move_photo(app, "cars/b.jpg", .None, MoveTo { to: "dogs" })?.photo.id == "dogs/b.jpg"
         assert upload(app, "cars", .None, "a.jpg", JPEG)?.photo.id == "cars/a-2.jpg"
-        assert status_of(try drop_all(app, .None, Picked { category: "cars" })) == 409
         let site = state(app).site.clone()
         site.home.hero.heading = "Meanwhile"
         let _saved = save(app, "*", site)?

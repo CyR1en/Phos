@@ -16,10 +16,10 @@ priv fn photo(app: App, req: http.Request, key: str, file: str) -> http.Response
     let width = std.text.strip_suffix(file, ".jpg") ?? ""
     if !is_key(key) || !is_width(width) { return plain(404, "There is no such photo.") }
     let path = std.path.join(app.config.cache, "$key/$file")
-    let size = length_of(app, key, width)
-    if phos.develop.measure(path, size) == 0 {
+    let bytes: Vec<u8> = std.sys.Fs.read(path) ?? []
+    if !phos.develop.is_good(bytes, made_as(app, key, width)) {
         // Pages only name files that were there. If this is one of them, somebody emptied the cache, or the file
-        // was cut short.
+        // is damaged.
         phos.api.develop_lost(app, key, width)
         return plain(404, "There is no such photo.")
     }
@@ -27,23 +27,22 @@ priv fn photo(app: App, req: http.Request, key: str, file: str) -> http.Response
     if unchanged(req, etag) {
         return http.Response.empty(304).with_header("ETag", "\"$etag\"").with_header("Cache-Control", FOREVER)
     }
-    let bytes = std.sys.Fs.read(path) ?? return plain(404, "There is no such photo.")
     http.Response.bytes(200, move bytes)
         .with_content_type("image/jpeg")
         .with_header("ETag", "\"$etag\"")
         .with_header("Cache-Control", FOREVER)
 }
 
-/// How long a developed file was when it was made, or 0 when nobody knows: it was made by an earlier version, or
-/// its photo has another picture by now.
-priv fn length_of(app: App, key: str, width: str) -> u64 {
+/// A developed file as it was made. Nobody knows that when an earlier version made it, or when its photo has another
+/// picture by now.
+priv fn made_as(app: App, key: str, width: str) -> phos.develop.Made {
     let w = std.num.parse_u64(width) ?? 0
     Shared.with_mutex(app.state, { mut s => {
-        let size: u64 = 0
+        let out = phos.develop.Made {}
         for c in s.library.categories {
-            for p in c.photos { if size == 0 && p.key == key { size = phos.develop.size_of(p, w.to_u32()) } }
+            for p in c.photos { if out.size == 0 && p.key == key { out = phos.develop.made_as(p, w.to_u32()) } }
         }
-        size
+        out
     } })
 }
 

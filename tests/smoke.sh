@@ -221,6 +221,8 @@ if cmp -s "$here/smoke/upload.jpg" "$data/photos/coast/new.jpg"; then ok "the or
 if developed 1; then ok "the upload is developed"; else no "the upload is developed" "$done_ of $total after a minute"; fi
 ask "$url/photos/all/"
 body_has "and on the site" "coast/new.jpg"
+gets "sent again because the answer got lost" 200 -b "$tmp/jar" -X PUT -H 'X-Phos: 1' -H 'X-Phos-Again: 1' -T "$here/smoke/upload.jpg" "$url/api/photos/coast/new.jpg"
+if [ "$(find "$data/photos/coast" -name 'new*' | wc -l)" -eq 1 ]; then ok "it is stored once"; else no "it is stored once"; fi
 
 # --- Editing -------------------------------------------------------------------
 
@@ -267,6 +269,8 @@ body_has "its gallery follows" "studio/new.jpg"
 gets "another file in its place" 200 -b "$tmp/jar" -X PUT -H 'X-Phos: 1' -T "$here/smoke/wide.jpg" "$url/api/photos/studio/new.jpg?replace=1"
 if cmp -s "$here/smoke/wide.jpg" "$data/photos/studio/new.jpg"; then ok "that file is stored"; else no "that file is stored"; fi
 if developed 0; then ok "and developed"; else no "and developed" "$done_ of $total after a minute"; fi
+api PATCH photos/studio/new.jpg -H 'X-Phos-Print: 0123456789abcdef01234567' -H 'Content-Type: application/json' -d '{"title":"Another one"}'
+is "words for the picture that was there are not for this one" "$status" 412
 mkdir "$data/photos/old times "
 cp "$here/smoke/turned.jpg" "$data/photos/old times /turned.jpg"
 api POST library/rescan

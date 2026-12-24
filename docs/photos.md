@@ -13,9 +13,10 @@ Move, rename and delete photos in the admin area rather than in the folders. The
 undo and earlier versions all follow. A photo you move by hand is a new photo to them.
 
 When a photo is not there, because its disk is away or you took the file out by hand, its places on your site
-stay empty until it is back, or show another photo where Phos chooses. Its name and words are kept for it: a new
-photo with the same name gets a number, such as `harbour-2.jpg`. To put a newer file in the place of an old one,
-use "Replace the file".
+stay empty until it is back, or show another photo where Phos chooses. Its name and words are kept for it: another
+photo with the same name gets a number, such as `harbour-2.jpg`. When you upload the very same file again, it gets
+its name, its words and its places back. The name of a category that is away is kept in the same way. To put a newer
+file in the place of an old one, use "Replace the file".
 
 Your originals are never changed. Deleting photos or a category, or replacing a photo with another file, moves
 the old ones to a folder in `.trash/` in the photos folder, named after the moment. Their names and
@@ -25,6 +26,10 @@ site again. Empty `.trash/` yourself when you need the space.
 
 Phos can be stopped at any moment, even by a power cut. When it starts again it finishes a move or takes it
 back. If a folder is away in the middle of a move, it does that when the folder is back.
+
+Unfinished uploads are in `.phos/` in the photos folder, and Phos clears them away when it starts. It leaves every
+other hidden file alone, because that may be yours. So after a power cut you may find one such as
+`._meta.yaml.blood-tmp-12-3`. You can delete it.
 
 ## Words
 
@@ -56,8 +61,9 @@ photos:
 Keys that Phos does not know are kept. Comments are lost when the admin area writes the file.
 
 A file that is not valid YAML counts as empty. When you change words in the admin area, Phos keeps the damaged
-file as `_meta.damaged-1.yaml` and writes a new one. It does not move or delete photos of that category until you
-have repaired the file or taken it out, because they would leave their words behind.
+file as `_meta.damaged-1.yaml` and writes a new one. It does the same when a list or a line of text is where Phos
+keeps the words of a photo. Until you have repaired a damaged file or taken it out, Phos does not add, move, replace
+or delete photos of that category, because it cannot tell which words belong to which.
 
 ## Developing
 

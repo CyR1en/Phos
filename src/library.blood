@@ -121,7 +121,8 @@ priv fn say(mut c: phos.Category, meta: Node) {
     // unless it has one.
     if parse_focus(text_at(meta, "cover_focus")) is .Some(at) {
         for p in mut c.photos {
-            if c.cover != "" && p.id != c.cover { continue }
+            // A cover that is away has it as well, and no other photo gets it meanwhile.
+            if cover != "" && p.file != cover { continue }
             if !p.focus_own { aim(mut p, at) }
             break
         }
@@ -167,6 +168,7 @@ priv fn scan_photo(dir: str, folder: str, file: str, known: phos.Library, seen: 
     p.source_bytes = st.len
     p.source_mtime = st.modified.ns
     p.source_changed = std.num.max(st.changed.ns, 0i64)
+    p.print = phos.develop.stand_in(st.len, st.modified.ns)
     if st.len == 0 {
         p.problem = "This file is empty. Upload it again."
         return p
@@ -177,11 +179,56 @@ priv fn scan_photo(dir: str, folder: str, file: str, known: phos.Library, seen: 
     p
 }
 
+/// The photo `id`, whose file was stored just now and holds the picture `print`.
+pub fn stored(photos: str, id: str, print: str) -> phos.Photo needs { std.sys.Fs } {
+    let (dir, file) = split_path(std.path.join(photos, id))
+    let p = scan_photo(dir, split_path(id).0, file, phos.Library {}, Map.new())
+    p.print = print.clone()
+    p
+}
+
 /// Whether both were made from the same file, as far as its length and the time it was written tell. `b` is the
 /// older look at it, and may be one that only knows microseconds.
 pub fn same_file(a: phos.Photo, b: phos.Photo) -> bool {
     let written = a.source_mtime == b.source_mtime || (b.source_changed < 0 && a.source_mtime / 1_000 == b.source_mtime)
     a.source_bytes == b.source_bytes && written
+}
+
+/// Whether the file in the place of `p` is the picture that `print` stands for, right now. One that nothing has
+/// touched since Phos read it needs no second look. False as well when there is no file.
+pub fn is_print(photos: str, p: phos.Photo, print: str) -> bool needs { std.sys.Fs } fails { phos.Trouble } {
+    let path = std.path.join(photos, p.id)
+    let st: std.sys.Stat = std.sys.Fs.stat(path) catch {
+        e => {
+            if e.kind is .NotFound { return false }
+            fail phos.store.trouble(e, "open that photo")
+        }
+    }
+    if print == phos.develop.stand_in(st.len, st.modified.ns) { return true }
+    if is_untouched(p, st) && !p.print.starts_with("~") { return p.print == print }
+    if print.starts_with("~") { return false }
+    let .Some(now) = phos.develop.names_of_file(path) { false } else {
+        fail phos.Trouble { status: 500, message: "Phos could not read \"${p.id}\", so it does not know which photo that is. Check the permissions of the file." }
+    }
+    now.print == print
+}
+
+/// Whether nothing has touched the file of `p` since Phos found out what it knows about it.
+priv fn is_untouched(p: phos.Photo, st: std.sys.Stat) -> bool {
+    !p.touched && p.print != "" && p.source_bytes == st.len && p.source_mtime == st.modified.ns && p.source_changed == std.num.max(st.changed.ns, 0i64)
+}
+
+/// Stands for the file in the place of the photo `id` as it is right now, or for everything in a folder when `id` ends
+/// with `/`, but for hidden files.
+pub fn look_of(photos: str, id: str) -> str needs { std.sys.Fs } {
+    if !id.ends_with("/") {
+        let st: std.sys.Stat = std.sys.Fs.stat(std.path.join(photos, id)) catch { std.sys.IoError { .. } => return "$id ?" }
+        return "$id ${st.len} ${st.modified.ns} ${st.changed.ns}"
+    }
+    let files: Vec<std.sys.DirEntry> = std.sys.Fs.list(std.path.join(photos, id.trim_matches("/"))) catch { std.sys.IoError { .. } => return "$id ?" }
+    let all: Vec<str> = [look_of(photos, "$id${e.name}") for e in files if !e.name.starts_with(".")]
+    all.sort()
+    std.text.join(all, "\n")
 }
 
 /// Whether two looks at a category found the same words and the same photos, apart from those in `but`.
@@ -202,17 +249,21 @@ pub fn same_look(a: phos.Category, b: phos.Category, but: Vec<str>) -> bool {
 }
 
 /// Whether what is known about a photo on the pages still has to be compared with the files.
-pub fn unsure(p: phos.Photo) -> bool { p.key != "" && (p.touched || p.sizes.len() != p.widths.len()) }
+pub fn unsure(p: phos.Photo) -> bool {
+    p.key != "" && (p.touched || p.print == "" || p.sizes.len() != p.widths.len() || p.sums.len() != p.widths.len())
+}
 
 /// Gives `p` everything that developing found out about its file, and leaves its words alone. A file that was
 /// touched since keeps the time as of which `key` is known to be right, until somebody has compared them:
 /// moving it, a backup or `chmod` touch it as well, and are no reason to take it off the pages.
 pub fn take_over(mut p: phos.Photo, from: phos.Photo) {
+    p.print = from.print.clone()
     p.width = from.width
     p.height = from.height
     p.key = from.key.clone()
     p.widths = from.widths.clone()
     p.sizes = from.sizes.clone()
+    p.sums = from.sums.clone()
     p.tone = from.tone.clone()
     p.palette = from.palette.clone()
     p.luma = from.luma
@@ -409,14 +460,16 @@ pub fn create_category(photos: str, name: str, order: i64, kept: Set<str>) -> st
 
 /// Stores an upload and returns the photo's id. A name that is taken gets `-2`, `-3` and so on: by a file, by
 /// words that wait for their photo, or because it is one of `kept`, names in small letters that stand for
-/// another photo somewhere.
-pub fn add_photo(photos: str, category: str, file: str, bytes: [u8], kept: Set<str>) -> str needs { std.sys.Fs } fails { phos.Trouble } {
+/// another photo somewhere. `back` says that the name was this very photo's before it went away. Then it gets it
+/// back, with its words and all its places.
+pub fn add_photo(photos: str, category: str, file: str, bytes: [u8], kept: Set<str>, back: bool = false) -> str needs { std.sys.Fs } fails { phos.Trouble } {
     let name = file_name(file)
     if !has_photo_extension(name) { fail not_a_photo() }
     let dir = category_dir(photos, category)?
     let taken = claimed_in(dir, kept)?
-    let temp = put_aside(photos, category, bytes)?
-    settle_crop(dir)
+    if back && !names_in(dir)?.contains(name.lower()) { let _ = taken.remove(name.lower()) }
+    settle_crop(dir)?
+    let temp = put_aside(photos, bytes)?
     loop {
         let next = free_name(taken, name)
         let done: Result<(), std.sys.IoError> = try hand_over(std.path.join(photos, temp), std.path.join(dir, next))
@@ -436,51 +489,31 @@ priv fn not_a_photo() -> phos.Trouble {
     phos.Trouble { status: 415, message: "Phos takes JPEG, PNG and WebP photos. This file is something else." }
 }
 
-/// How the name of a file starts that is not a photo yet. Hidden, so a scan never meets half a photo.
-priv const ASIDE: str = ".phos-upload-"
+/// Where files wait, below the photos folder, that are not photos yet. This folder belongs to Phos. Whatever else
+/// is hidden anywhere is the owner's, whatever it is called.
+priv const WORK: str = ".phos"
 
-/// Stores `bytes` in a category under a hidden name, and returns where, below `photos`.
-pub fn put_aside(photos: str, category: str, bytes: [u8]) -> str needs { std.sys.Fs } fails { phos.Trouble } {
-    let dir = category_dir(photos, category)?
+/// Stores `bytes` where no scan looks, and returns where, below `photos`.
+pub fn put_aside(photos: str, bytes: [u8]) -> str needs { std.sys.Fs } fails { phos.Trouble } {
     if ending_of(bytes) == "" { fail not_a_photo() }
-    let (pid, nonce) = std.sys.Fs.temp_seed(category)
-    let name = "$ASIDE$pid-$nonce"
-    write_new(std.path.join(dir, name), bytes) catch {
-        e => {
-            drop_aside(photos, "$category/$name")
-            fail phos.store.trouble(e, "store the photo")
-        }
-    }
-    "$category/$name"
+    let (pid, nonce) = std.sys.Fs.temp_seed(WORK)
+    let temp = "$WORK/$pid-$nonce"
+    try {
+        std.sys.Fs.make_dir_all(std.path.join(photos, WORK))?
+        write_new(std.path.join(photos, temp), bytes)?
+    } catch { e => fail phos.store.trouble(e, "store the photo") }
+    temp
 }
 
 pub fn drop_aside(photos: str, temp: str) needs { std.sys.Fs } {
     std.sys.Fs.remove(std.path.join(photos, temp)) catch { std.sys.IoError { .. } => {} }
 }
 
-/// Removes uploads and other files that a stop left unfinished. Only at the start, when none can be under
-/// way, and only names that Phos gives and nobody else does: whatever else is hidden there is the owner's.
+/// Removes uploads that a stop left unfinished. Only at the start, when none can be under way.
 pub fn sweep(photos: str) needs { std.sys.Fs } {
-    let folders: Vec<std.sys.DirEntry> = std.sys.Fs.list(photos) catch { std.sys.IoError { .. } => return }
-    for f in folders {
-        if f.kind is .Dir && is_folder_name(f.name) { sweep_folder(std.path.join(photos, f.name)) { name => name == META || is_photo_name(name) } }
-    }
+    let left: Vec<std.sys.DirEntry> = std.sys.Fs.list(std.path.join(photos, WORK)) catch { std.sys.IoError { .. } => return }
+    for e in left { if e.kind is .File && is_pair(e.name) { drop_aside(photos, "$WORK/${e.name}") } }
 }
-
-/// The same for one folder in which Phos writes the files that `ours` knows.
-pub fn sweep_folder(dir: str, ours: |str| -> bool) needs { std.sys.Fs } {
-    let files: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
-    for e in files {
-        if !(e.kind is .File) { continue }
-        let unfinished = is_pair(e.name.strip_prefix(ASIDE) ?? "")
-        // The standard library calls a file `.name.blood-tmp-1234-5` until it is complete.
-        let at = std.text.rfind(e.name, UNFINISHED) ?? 0
-        if e.name.starts_with(".") && at > 1 && is_pair(e.name[at + UNFINISHED.len()..e.name.len()]) && ours(e.name[1..at].clone()) { unfinished = true }
-        if unfinished { std.sys.Fs.remove(std.path.join(dir, e.name)) catch { std.sys.IoError { .. } => {} } }
-    }
-}
-
-priv const UNFINISHED: str = ".blood-tmp-"
 
 /// Two numbers and a dash, as in `1234-5`.
 priv fn is_pair(s: str) -> bool {
@@ -494,6 +527,7 @@ priv fn is_pair(s: str) -> bool {
     true
 }
 
+/// Writes a file that must not be there yet. When that fails nothing is left of it, and one that was there stays.
 priv fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd: std.os.Fd = std.sys.Fs.open(path, .CreateNew)?
     let written: Result<(), std.sys.IoError> = try {
@@ -501,18 +535,28 @@ priv fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.I
         std.sys.Fs.sync(fd, .Ordered)?
     }
     let closed: Result<(), std.sys.IoError> = try std.sys.Fs.close(move fd)
-    written?
-    closed?
+    try {
+        written?
+        closed?
+    } catch {
+        e => {
+            std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} }
+            fail e
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Changes of place
 // ---------------------------------------------------------------------------
 //
-// First the plan, which only looks. Then the caller writes an entry to `moves.json`, and `carry_out` or
-// `exchange` does what it says: the words at the new place first, then the file, which is the moment it
-// counts, and at last the words at the old place. A failure before that moment leaves everything as it
-// was; `recover` does the same after a crash. After it nothing is taken back any more.
+// A photo gets its next name first and loses the old one last, so it has a name at every moment. First the plan,
+// which only looks, and which the caller writes to `moves.json`. Then `begin` gives the photo its next name beside
+// the old one. Once that is on disk too, the caller writes down that it is decided, and `finish` takes the old name
+// away. `recover` does the same after a crash: what was only planned is taken back, what was decided is finished.
+//
+// Somebody may have put other files there in between. So `recover` looks which picture each file is, not what it
+// is called, and no file ever goes away here that has not got its other name.
 
 /// The id that the photo `id` gets in the category `to`. `kept` as in `add_photo`.
 pub fn place_in(photos: str, id: str, to: str, kept: Set<str>) -> str needs { std.sys.Fs } fails { phos.Trouble } {
@@ -534,12 +578,6 @@ pub fn place_of_new(photos: str, id: str, bytes: [u8], kept: Set<str>) -> str ne
     readable(dir)?
     let dot = std.text.rfind(file, ".") ?? file.len()
     "$category/${free_name(claimed_in(dir, kept)?, "${file[0..dot]}$ending")}"
-}
-
-/// Size and time of a photo's file, to know it again.
-pub fn marks_of(photos: str, id: str) -> (u64, i64) needs { std.sys.Fs } {
-    let st = std.sys.Fs.stat(std.path.join(photos, id)) catch { std.sys.IoError { .. } => return (0, 0) }
-    (st.len, st.modified.ns)
 }
 
 /// Opens a folder in the trash for the photos `ids`, or for categories, whose ids end with `/`. Returns where each
@@ -570,9 +608,10 @@ pub fn place_in_trash(photos: str, id: str, leaves: bool) -> str needs { std.sys
     places_in_trash(photos, [id.clone()], leaves)?[0].clone()
 }
 
-/// Does what `m` says. When it fails, everything is as it was. Returns nothing when all of it is done, and
-/// otherwise what stands for the words that are still at the old place.
-pub fn carry_out(photos: str, m: phos.moves.Move) -> str needs { std.sys.Fs } fails { phos.Trouble } {
+/// Gives the photo of `m` its next name as well, in another category or in the trash, with a copy of its words. `temp`
+/// is the file that gets the next name when the photo is replaced by one of another format; then the photo itself
+/// goes to the trash. A category goes there at once. When this fails, everything is as it was.
+pub fn begin(photos: str, m: phos.moves.Move, temp: str) needs { std.sys.Fs } fails { phos.Trouble } {
     if m.from.ends_with("/") {
         let from = category_dir(photos, m.from.trim_matches("/"))?
         std.sys.Fs.rename(from, std.path.join(photos, m.bin)) catch {
@@ -582,101 +621,141 @@ pub fn carry_out(photos: str, m: phos.moves.Move) -> str needs { std.sys.Fs } fa
             }
         }
         sync_dir(photos)
-        return ""
+        return
     }
-    let (category, file) = photo_parts(photos, m.from)?
-    let dir = std.path.join(photos, category)
-    let place = std.path.join(photos, if m.to == "" { m.bin } else { m.to })
-    let (there, name) = split_path(place)
-    let written = false
-    let rest = Rest {}
+    let named: Vec<str> = []
+    let worded: Vec<str> = []
     try {
-        settle_crop(dir)
-        settle_crop(there)
+        let (category, file) = photo_parts(photos, m.from)?
+        let dir = std.path.join(photos, category)
+        settle_crop(dir)?
         // Worked out first, so that no photo leaves words behind that can never be taken out.
-        rest = without_words(dir, file, "")?
-        written = copy_words(dir, file, there, name)?
-        hand_over(std.path.join(dir, file), place) catch {
-            e => fail phos.store.trouble(e, if m.to == "" { "move the photo to the trash" } else { "move the photo" })
+        let _rest = without_words(dir, file, "")?
+        for place in [m.bin.clone(), m.to.clone()] {
+            if place == "" { continue }
+            let path = std.path.join(photos, place)
+            let (there, name) = split_path(path)
+            settle_crop(there)?
+            if copy_words(dir, file, there, name)? { worded.push(path.clone()) }
+            let source = std.path.join(photos, if temp != "" && place == m.to { temp } else { m.from })
+            second_name(source, path) catch { e => fail phos.store.trouble(e, doing(m)) }
+            named.push(move path)
         }
     } catch {
         why => {
-            if written { drop_words(there, name) }
-            if m.to == "" { close_trash(photos, m.bin) }
+            for path in named { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} } }
+            for path in worded {
+                let (there, name) = split_path(path)
+                drop_words(there, name)
+            }
+            if m.bin != "" { close_trash(photos, m.bin) }
             fail why
         }
     }
-    take_out(dir, rest)
+}
+
+/// What could not be done when `m` fails.
+priv fn doing(m: phos.moves.Move) -> str {
+    if m.fresh != "" { "replace the photo" } else if m.to != "" { "move the photo" } else { "move the photo to the trash" }
+}
+
+/// Takes the old name away, now that this is decided. Returns nothing when all of it is done, and otherwise what
+/// stands for the words that are still at the old place. When this fails, everything is as it was.
+pub fn finish(photos: str, m: phos.moves.Move, temp: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { phos.Trouble } {
+    if m.from.ends_with("/") { return "" }
+    let from = std.path.join(photos, m.from)
+    match twins(from, std.path.join(photos, if m.fresh == "" && m.to != "" { m.to } else { m.bin })) {
+        .Some(true) => {
+            std.sys.Fs.remove(from) catch {
+                e => {
+                    take_back(photos, m, temp)
+                    fail phos.store.trouble(e, doing(m))
+                }
+            }
+            sync_dir(split_path(from).0)
+        }
+        // Another file that somebody has put there a moment ago stays.
+        .Some(false) => {}
+        .None => {
+            take_back(photos, m, temp)
+            fail phos.Trouble { status: 500, message: "Phos could not ${doing(m)}, because it cannot read that file right now. Try again." }
+        }
+    }
+    leave_words(photos, m)
+}
+
+/// Takes back what `begin` did, as long as the photo has its old name. Only a file that is somewhere else as well goes
+/// away. One that was to replace the photo and is nowhere else goes to the trash.
+pub fn take_back(photos: str, m: phos.moves.Move, temp: str) needs { std.sys.Fs, std.sys.Clock } {
+    let from = std.path.join(photos, m.from.trim_matches("/"))
+    let bin = std.path.join(photos, m.bin)
+    if m.from.ends_with("/") {
+        if !(std.sys.Fs.exists(from) ?? true) { std.sys.Fs.rename(bin, from) catch { std.sys.IoError { .. } => {} } }
+        close_trash(photos, m.bin)
+        return
+    }
+    if m.to != "" {
+        let place = std.path.join(photos, m.to)
+        let (there, name) = split_path(place)
+        if is_twin(place, if m.fresh == "" { from } else { std.path.join(photos, temp) }) { std.sys.Fs.remove(place) catch { std.sys.IoError { .. } => {} } }
+        else if m.fresh != "" && picture_at(place, m.fresh) is .Some(true) { throw_away(photos, m.to) }
+        if m.left != "" && is_said(there, name, m.left) { drop_words(there, name) }
+    }
+    if m.bin != "" {
+        if is_twin(bin, from) { std.sys.Fs.remove(bin) catch { std.sys.IoError { .. } => {} } }
+        close_trash(photos, m.bin)
+    }
+}
+
+/// Moves the file `id` to the trash, as far as possible.
+priv fn throw_away(photos: str, id: str) needs { std.sys.Fs, std.sys.Clock } {
+    let (category, _file) = split_path(id)
+    try {
+        let bin = open_trash(photos)?
+        std.sys.Fs.create_dir(std.path.join(photos, "$bin/$category"))?
+        std.sys.Fs.rename(std.path.join(photos, id), std.path.join(photos, "$bin/$id"))?
+    } catch { _ => {} }
 }
 
 /// Puts the file `temp`, see `put_aside`, in the place of the photo `id`, which goes to `bin` with a copy of
 /// its words.
 pub fn swap_file(photos: str, id: str, temp: str, bin: str) needs { std.sys.Fs } fails { phos.Trouble } {
-    let (category, file) = photo_parts(photos, id)?
-    let dir = std.path.join(photos, category)
-    let path = std.path.join(dir, file)
-    let (folder, _name) = split_path(std.path.join(photos, bin))
+    let path = std.path.join(photos, id)
+    let kept = std.path.join(photos, bin)
+    let there = false
     try {
-        keep_with(dir, file, folder)
+        let (category, file) = photo_parts(photos, id)?
+        let dir = std.path.join(photos, category)
+        readable(dir)?
+        let _any = copy_words(dir, file, split_path(kept).0, file)?
         try {
             // A second name in the trash first, so that the photo is somewhere at every moment.
-            second_name(path, std.path.join(photos, bin))?
-            std.sys.Fs.rename(std.path.join(photos, temp), path)?
+            second_name(path, kept)?
+            there = true
+            put_over(std.path.join(photos, temp), path)?
         } catch {
             e => fail phos.store.trouble(e, "replace the photo")
         }
+        sync_dir(dir)
     } catch {
         why => {
+            if there && is_twin(kept, path) { std.sys.Fs.remove(kept) catch { std.sys.IoError { .. } => {} } }
             close_trash(photos, bin)
             fail why
         }
     }
-    sync_dir(dir)
+    drop_aside(photos, temp)
 }
 
-/// The same for a file of another format, which changes the name: does what `m` says, with `temp` as the
-/// file that gets the new one. Returns what `carry_out` does.
-pub fn exchange(photos: str, m: phos.moves.Move, temp: str) -> str needs { std.sys.Fs } fails { phos.Trouble } {
-    let (category, file) = photo_parts(photos, m.from)?
-    let dir = std.path.join(photos, category)
-    let place = std.path.join(photos, m.to)
-    let (_same, name) = split_path(place)
-    let (folder, _old) = split_path(std.path.join(photos, m.bin))
-    let written = false
-    let there = false
-    try {
-        settle_crop(dir)
-        // Whether they can be taken out, before anything is changed. What they are then is another matter.
-        let _rest = without_words(dir, file, name)?
-        keep_with(dir, file, folder)
-        written = copy_words(dir, file, dir, name)?
-        try {
-            hand_over(std.path.join(photos, temp), place)?
-            there = true
-            hand_over(std.path.join(dir, file), std.path.join(photos, m.bin))?
-        } catch {
-            e => fail phos.store.trouble(e, "replace the photo")
-        }
-    } catch {
-        why => {
-            if there { std.sys.Fs.remove(place) catch { std.sys.IoError { .. } => {} } }
-            if written { drop_words(dir, name) }
-            close_trash(photos, m.bin)
-            fail why
+/// Lets the file at `from` take the place of the one at `to`, in one step.
+priv fn put_over(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.rename(from, to) catch {
+        // Another disk: copy instead.
+        std.sys.IoError { .. } => {
+            let _size = std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions {})?
+            flush(to) catch { std.sys.IoError { .. } => {} }
         }
     }
-    try { take_out(dir, without_words(dir, file, name)?) } catch { phos.Trouble { .. } => mark_of(words_of(dir, file) ?? empty_map()) }
-}
-
-/// Moves `temp` to the category `to`, when the photo it is for has gone there meanwhile. Returns where it is.
-pub fn bring_aside(photos: str, temp: str, to: str) -> str needs { std.sys.Fs } fails { phos.Trouble } {
-    if temp.starts_with("$to/") { return temp.clone() }
-    let _there = category_dir(photos, to)?
-    let (_from, name) = split_path(temp)
-    hand_over(std.path.join(photos, temp), std.path.join(photos, "$to/$name")) catch {
-        e => fail phos.store.trouble(e, "replace the photo")
-    }
-    "$to/$name"
 }
 
 /// What a crash made of a change.
@@ -685,68 +764,84 @@ pub enum Outcome {
     Done
     /// It happened, but the old place still has the words. What stands for them.
     Moved(str)
-    /// It did not happen, and nothing of it is left.
+    /// The photo is in its old place.
     Undone
-    /// Somebody took the photo away since.
-    Gone
-    /// The photo is in neither place, perhaps because the photos folder is not there right now.
+    /// Nobody can say right now, because one of its places cannot be looked at. Perhaps the photos are away.
     Unclear
 }
 
-/// Finishes what `m` says, or takes it back when the photo is still in its old place. What has happened
-/// already stays as it is: then only the words are tidied up, and no photo is touched, whatever has the old
-/// name by now.
+/// Finishes what `m` says when it was decided, and takes it back when it was only planned. Somebody may have changed
+/// the files since. So when the picture is in one of the two places only, that is where the photo is by now. As long
+/// as one of them cannot be looked at, nothing happens.
 pub fn recover(photos: str, m: phos.moves.Move) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
     let from = std.path.join(photos, m.from.trim_matches("/"))
-    let place = std.path.join(photos, if m.to == "" { m.bin } else { m.to })
-    let (dir, file) = split_path(from)
-    let (there, name) = split_path(place)
-    if m.step == "planned" {
-        let taken = std.sys.Fs.exists(from) ?? return .Unclear
-        // Another file may have got the old name since. Then this photo has left.
-        let (size, time) = marks_of(photos, m.from.trim_matches("/"))
-        let stayed = taken && (m.size == 0 || m.from.ends_with("/") || (size == m.size && time == m.time))
-        if stayed { return if undo(photos, m, from, place) { .Undone } else { .Unclear } }
-        if !(std.sys.Fs.exists(place) ?? false) {
-            // With both folders there it is not coming back. An entry that waited for it for ever would one day
-            // mistake another photo for it.
-            let gone = (std.sys.Fs.exists(dir) ?? false) && (std.sys.Fs.exists(there) ?? false)
-            return if gone { .Gone } else { .Unclear }
+    let bin = std.path.join(photos, m.bin)
+    let planned = m.step == "planned"
+    if m.from.ends_with("/") {
+        // Nothing but this change gives a folder in the trash that name.
+        if !planned || (std.sys.Fs.exists(bin) ?? return .Unclear) { return .Done }
+        if !(std.sys.Fs.exists(from) ?? false) { return .Unclear }
+        close_trash(photos, m.bin)
+        return .Undone
+    }
+    if m.step != "moved" {
+        let place = if m.to == "" { bin.clone() } else { std.path.join(photos, m.to) }
+        let same = m.fresh == "" && one_file(from, place)
+        let here = same || (picture_at(from, m.print) ?? return .Unclear)
+        // Whoever has emptied the trash since has not taken the photos away.
+        let emptied = m.to == "" && !(std.sys.Fs.exists(place) ?? true)
+        let there = same || (!emptied && (picture_at(place, if m.fresh == "" { m.print } else { m.fresh }) ?? return .Unclear))
+        let stays = if here == there { planned } else { here }
+        if stays {
+            take_back(photos, m, "")
+            return .Undone
+        }
+        // One that was replaced leaves only when the trash has it.
+        if here && (twins(from, if m.fresh == "" { place } else { bin }) ?? return .Unclear) {
+            std.sys.Fs.remove(from) catch {
+                std.sys.IoError { .. } => {
+                    take_back(photos, m, "")
+                    return .Undone
+                }
+            }
+            sync_dir(split_path(from).0)
         }
     }
-    if m.from.ends_with("/") { return .Done }
-    if !(std.sys.Fs.exists(dir) ?? false) { return .Moved(m.left.clone()) }
-    let mark = m.left.clone()
-    try {
-        if mark == "" { mark = mark_of(words_of(there, name)?) }
-        // The cover keeps its name when another photo has it now.
-        let heir = if there == dir { name } else if std.sys.Fs.exists(from) ?? true { file.clone() } else { "" }
-        let rest = without_words(dir, file, heir)?
-        // Other words than the photo took along were written since, so they are not its own.
-        if rest.mark != mark { return .Done }
-        mark = take_out(dir, rest)
-    } catch { phos.Trouble { .. } => return .Moved(mark) }
-    if mark == "" { .Done } else { .Moved(mark) }
+    let left = leave_words(photos, m)
+    if left == "" { .Done } else { .Moved(left) }
 }
 
-/// Takes back what was done of `m` while the photo stayed at `from`.
-priv fn undo(photos: str, m: phos.moves.Move, from: str, place: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    if m.to != "" {
-        let (there, name) = split_path(place)
-        if std.sys.Fs.exists(place) ?? false {
-            try {
-                if one_file(from, place) { std.sys.Fs.remove(place)? } else {
-                    // A copy, or the new file of a replacement. Nothing here ever erases a photo.
-                    let bin = std.path.join(photos, "${open_trash(photos)?}/${split_path(there).1}")
-                    std.sys.Fs.create_dir(bin)?
-                    std.sys.Fs.rename(place, std.path.join(bin, name))?
-                }
-            } catch { _ => return false }
-        }
-        drop_words(there, name)
+/// Whether the file at `path` is the picture `print`, or whether there is one at all when nobody knows which it was.
+/// Nothing when that cannot be told right now: the file cannot be read, or its folder is away.
+priv fn picture_at(path: str, print: str) -> Option<bool> needs { std.sys.Fs } {
+    let _st: std.sys.Stat = std.sys.Fs.stat(path) catch {
+        e => return if e.kind is .NotFound && (std.sys.Fs.exists(split_path(path).0) ?? false) { .Some(false) } else { .None }
     }
-    if m.bin != "" { close_trash(photos, m.bin) }
-    true
+    if print == "" { return .Some(true) }
+    let now = phos.develop.names_of_file(path) { false }
+    if now is .Some(names) { .Some(names.print == print) } else { .None }
+}
+
+/// Whether the files at `a` and `b` are the same picture, so that one of them may go away. Nothing when that cannot be
+/// told right now.
+priv fn twins(a: str, b: str) -> Option<bool> needs { std.sys.Fs } {
+    if one_file(a, b) { return .Some(true) }
+    if !(std.sys.Fs.exists(a) ?? return .None) || !(std.sys.Fs.exists(b) ?? return .None) { return .Some(false) }
+    let x = phos.develop.names_of_file(a) { false }
+    let y = phos.develop.names_of_file(b) { false }
+    if x is .Some(p) && y is .Some(q) { .Some(p.print == q.print) } else { .None }
+}
+
+/// The same, and false as long as nobody can tell.
+priv fn is_twin(a: str, b: str) -> bool needs { std.sys.Fs } { twins(a, b) ?? false }
+
+/// Which picture the photo `p` is right now, or nothing when its file cannot be read.
+pub fn print_now(photos: str, p: phos.Photo) -> str needs { std.sys.Fs } {
+    let path = std.path.join(photos, p.id)
+    let st: std.sys.Stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return "" }
+    if is_untouched(p, st) && !p.print.starts_with("~") { return p.print.clone() }
+    let now = phos.develop.names_of_file(path) { false }
+    if now is .Some(names) { names.print.clone() } else { "" }
 }
 
 /// Whether both are names of one and the same file.
@@ -768,9 +863,16 @@ priv fn second_name(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoE
     std.sys.Fs.link_os(std.path.OsPath.from_str(from), std.path.OsPath.from_str(to)) catch {
         e => {
             if e.kind is .Exists { fail e }
-            // No hard links here, or another disk: copy instead. The copy appears when it is complete.
+            // No hard links here, or another disk: copy instead. The copy appears when it is complete, and has to
+            // last, because the first name goes away after this.
             let how = std.sys.CopyOptions { overwrite: .FailIfExists }
             let _size = std.sys.Fs.copy_file_with(from, to, how)?
+            flush(to) catch {
+                why => {
+                    std.sys.Fs.remove(to) catch { std.sys.IoError { .. } => {} }
+                    fail why
+                }
+            }
         }
     }
     let (dir, _name) = split_path(to)
@@ -792,6 +894,14 @@ priv fn hand_over(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoErr
     sync_dir(dir)
 }
 
+/// Makes what is in a file last through a power cut.
+priv fn flush(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    let done: Result<(), std.sys.IoError> = try std.sys.Fs.sync(fd, .Ordered)
+    std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => {} }
+    done?
+}
+
 /// Makes new and removed names in `dir` last through a power cut, where the system can.
 priv fn sync_dir(dir: str) needs { std.sys.Fs } {
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir)) catch { std.sys.IoError { .. } => {} }
@@ -806,16 +916,20 @@ priv fn names_in(dir: str) -> Set<str> needs { std.sys.Fs } fails { phos.Trouble
     out
 }
 
-/// The same with `kept` and with the names that only have words so far. Their photo is away and may come back.
+/// The same with `kept` and with the names that are only in the words so far. Their photo is away and may come
+/// back. Fails when nobody can tell which those are.
 priv fn claimed_in(dir: str, kept: Set<str>) -> Set<str> needs { std.sys.Fs } fails { phos.Trouble } {
     let out = names_in(dir)?
     for name in kept.items_view() { let _ = out.insert(name.clone()) }
     match read_meta(dir) {
         .Tree(t) => {
             if child(t, "photos") is .Some(words) { for pair in words.pairs { let _ = out.insert(pair.key.text.lower()) } }
+            let cover = text_at(t, "cover")
+            if cover != "" { let _ = out.insert(cover.lower()) }
         }
         .Locked(e) => fail phos.store.trouble(e, "read the _meta.yaml of that category"),
-        _ => {}
+        .Broken => fail phos.Trouble { status: 422, message: "The _meta.yaml in \"${split_path(dir).1}\" is damaged, so Phos cannot tell which names in there belong to a photo that is away. Repair that file, or take it out of the folder, and try again." },
+        .Missing => {}
     }
     out
 }
@@ -866,7 +980,7 @@ priv fn mark_of(words: Node) -> str {
 /// nothing.
 priv fn copy_words(from: str, file: str, to: str, name: str) -> bool needs { std.sys.Fs } fails { phos.Trouble } {
     let entry = words_of(from, file)?
-    if entry.kind is .Map && entry.pairs.is_empty() { return false }
+    if is_nothing(entry) { return false }
     edit_meta(to) { meta =>
         let words = take(mut meta, "photos") ?? empty_map()
         put(mut words, name, entry.clone())
@@ -875,9 +989,16 @@ priv fn copy_words(from: str, file: str, to: str, name: str) -> bool needs { std
     true
 }
 
-/// Gives a photo that goes to the trash a copy of its words, as far as possible: nothing depends on them.
-priv fn keep_with(dir: str, file: str, folder: str) needs { std.sys.Fs } {
-    let _any = try { copy_words(dir, file, folder, file)? } catch { phos.Trouble { .. } => false }
+/// Whether `_meta.yaml` in `dir` says about `name` what `mark` stands for, and that is something.
+priv fn is_said(dir: str, name: str, mark: str) -> bool needs { std.sys.Fs } {
+    let words = words_of(dir, name) catch { phos.Trouble { .. } => return false }
+    !is_nothing(words) && mark_of(words) == mark
+}
+
+/// Stands for what `_meta.yaml` says about the photo `id`, to know it again.
+pub fn mark_of_words(photos: str, id: str) -> str needs { std.sys.Fs } fails { phos.Trouble } {
+    let (dir, file) = split_path(std.path.join(photos, id))
+    mark_of(words_of(dir, file)?)
 }
 
 /// A `_meta.yaml` as it is to be once a photo has left.
@@ -918,6 +1039,23 @@ priv fn take_out(dir: str, rest: Rest) -> str needs { std.sys.Fs } {
     try { phos.store.put_file(dir, META, text, phos.store.PUBLIC)?; "" } catch { std.sys.IoError { .. } => rest.mark.clone() }
 }
 
+/// Takes the words of a photo that has left out of its old folder, unless they are others than it took along: then
+/// somebody has written them since, and they are not its own. Returns nothing, or what stands for them when they
+/// are still there.
+priv fn leave_words(photos: str, m: phos.moves.Move) -> str needs { std.sys.Fs } {
+    let from = std.path.join(photos, m.from)
+    let (dir, file) = split_path(from)
+    // The folder is away, and the words with it.
+    if !(std.sys.Fs.exists(dir) ?? false) { return m.left.clone() }
+    try {
+        // The cover keeps its name when another photo has it now.
+        let (there, name) = split_path(std.path.join(photos, m.to))
+        let heir = if m.to != "" && there == dir { name } else if std.sys.Fs.exists(from) ?? true { file.clone() } else { "" }
+        let rest = without_words(dir, file, heir)?
+        if rest.mark == m.left { take_out(dir, rest) } else { "" }
+    } catch { phos.Trouble { .. } => m.left.clone() }
+}
+
 /// Takes back what `copy_words` wrote, as far as possible.
 priv fn drop_words(dir: str, name: str) needs { std.sys.Fs } {
     let _left = try { take_out(dir, without_words(dir, name, "")?) } catch { phos.Trouble { .. } => "" }
@@ -925,27 +1063,33 @@ priv fn drop_words(dir: str, name: str) needs { std.sys.Fs } {
 
 /// 1.x could aim the cover on its own, with `cover_focus`. A photo has one focal point now, so the photo that
 /// is the cover gets it for good. Called before anything changes which one that is.
-priv fn settle_crop(dir: str) needs { std.sys.Fs } {
+priv fn settle_crop(dir: str) needs { std.sys.Fs } fails { phos.Trouble } {
     let .Tree(t) = read_meta(dir) else { return }
     if child(t, "cover_focus") is .None { return }
     let meta = t.clone()
     aim_for_good(mut meta, dir)
     let after = emit(meta)
-    // Without it, `say` goes on showing the crop as before.
-    if after != emit(t) && after.len() <= META_LIMIT { phos.store.put_file(dir, META, after, phos.store.PUBLIC) catch { std.sys.IoError { .. } => {} } }
+    if after == emit(t) { return }
+    fits(after)?
+    phos.store.put_file(dir, META, after, phos.store.PUBLIC) catch { e => fail phos.store.trouble(e, "save _meta.yaml") }
 }
 
 priv fn aim_for_good(mut meta: Node, dir: str) needs { std.sys.Fs } {
     if child(meta, "cover_focus") is .None { return }
-    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
-    let cover = ""
-    for e in entries {
-        if !(e.kind is .File && is_photo_name(e.name)) { continue }
-        if cover == "" || e.name == text_at(meta, "cover") { cover = e.name.clone() }
-    }
-    if cover == "" { return }
     let at = text_at(meta, "cover_focus")
     if parse_focus(at) is .Some(_) {
+        // One that is named has it, wherever it is right now. Without a name it is the first one.
+        let cover = text_at(meta, "cover")
+        if cover == "" {
+            let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+            for e in entries { if cover == "" && e.kind is .File && is_photo_name(e.name) { cover = e.name.clone() } }
+        }
+        if cover == "" { return }
+        // Something that Phos does not understand stays as it is, and this waits.
+        if child(meta, "photos") is .Some(all) {
+            if !(all.kind is .Map) && !is_nothing(all) { return }
+            if child(all, cover) is .Some(entry) && !(entry.kind is .Map) && !is_nothing(entry) { return }
+        }
         let all = take(mut meta, "photos") ?? empty_map()
         let entry = take(mut all, cover) ?? empty_map()
         if parse_focus(text_at(entry, "focus")) is .None { put(mut entry, "focus", plain(at)) }
@@ -1092,7 +1236,7 @@ priv fn ending_of(b: [u8]) -> str {
 }
 
 /// What a visitor's computer called a file, as a name that is safe on disk and in an address.
-priv fn file_name(given: str) -> str {
+pub fn file_name(given: str) -> str {
     let leaf = given.clone()
     for c in ["/", "\\"] {
         if (try std.text.rfind(leaf, c)).ok() is .Some(at) { leaf = "${leaf[at + 1..leaf.len()]}" }
@@ -1104,6 +1248,16 @@ priv fn file_name(given: str) -> str {
     let room = NAME_LIMIT - std.num.min(ending.len() + 1, 20)
     if stem.len() > room { stem = "${stem[0..stem.floor_char_boundary(room)]}".trim() }
     if ending == "" { stem } else { "$stem.$ending" }
+}
+
+/// Whether a file that was sent as `given` can have become `file`: its name, or that with a number.
+pub fn is_named_after(file: str, given: str) -> bool {
+    let name = file_name(given)
+    if file == name { return true }
+    let dot = std.text.rfind(name, ".") ?? name.len()
+    let rest = file.strip_prefix("${name[0..dot]}-") ?? return false
+    let number = rest.strip_suffix(name[dot..name.len()]) ?? return false
+    (std.num.parse_u64(number) ?? 0) > 1
 }
 
 /// Drops control characters and leading dots, and turns what a shell, an address or another file
@@ -1348,12 +1502,13 @@ priv fn shape_tag(doc: yaml.Doc, id: yaml.NodeId) -> str {
     if tag == "!" { "" } else { tag }
 }
 
-/// Reads `_meta.yaml` in `dir`, lets `change` edit it and writes it back if anything differs. A
-/// file that is not usable YAML is kept next to the new one.
+/// Reads `_meta.yaml` in `dir`, lets `change` edit it and writes it back if anything differs. A file that is not
+/// usable YAML is kept next to the new one, and so is one that has something in it which the new one cannot keep.
 priv fn edit_meta(dir: str, change: |mut Node| -> ()) needs { std.sys.Fs } fails { phos.Trouble } {
     let path = std.path.join(dir, META)
     let before = ""
     let meta = empty_map()
+    let was = empty_map()
     let usable = true
     match move read_meta(dir) {
         .Missing => {}
@@ -1361,8 +1516,7 @@ priv fn edit_meta(dir: str, change: |mut Node| -> ()) needs { std.sys.Fs } fails
             meta = move t
             aim_for_good(mut meta, dir)
             before = emit(meta)
-            // Phos has words for each file here. A list, or a line of text, is somebody else's.
-            if child(meta, "photos") is .Some(p) { usable = p.kind is .Map || p.text.trim() == "" && p.items.is_empty() }
+            was = meta.clone()
         }
         .Locked(e) => fail phos.store.trouble(e, "read the _meta.yaml of this category"),
         .Broken => { usable = false }
@@ -1371,7 +1525,7 @@ priv fn edit_meta(dir: str, change: |mut Node| -> ()) needs { std.sys.Fs } fails
     let after = emit(meta)
     if after == before { return }
     fits(after)?
-    if !usable {
+    if !usable || loses(was, meta) {
         let n: u64 = 1
         let aside = std.path.join(dir, "_meta.damaged-$n.yaml")
         while std.sys.Fs.exists(aside) ?? false {
@@ -1384,6 +1538,34 @@ priv fn edit_meta(dir: str, change: |mut Node| -> ()) needs { std.sys.Fs } fails
     }
     phos.store.put_file(dir, META, after, phos.store.PUBLIC) catch {
         e => fail phos.store.trouble(e, "save _meta.yaml"),
+    }
+}
+
+/// Whether something in `was` has no place in `now`: a list, a map or a line of text where Phos keeps something of
+/// another kind. A text that is replaced or taken out is no loss, that is what an edit is for.
+priv fn loses(was: Node, now: Node) -> bool {
+    if is_nothing(was) { return false }
+    match was.kind {
+        .Map => {
+            if !(now.kind is .Map) { return true }
+            for pair in was.pairs {
+                if child(now, pair.key.text) is .Some(v) { if loses(pair.value, v) { return true } }
+                else if pair.value.kind is .Map | .List && loses(pair.value, empty_map()) { return true }
+            }
+            false
+        }
+        .List => !(now.kind is .List),
+        _ => now.kind is .Map | .List,
+    }
+}
+
+/// Whether there is nothing in `n` but perhaps a tag.
+priv fn is_nothing(n: Node) -> bool {
+    match n.kind {
+        .Map => n.pairs.is_empty(),
+        .List => n.items.is_empty(),
+        .Plain => n.text.trim() == "" || n.text == "~" || n.text.lower() == "null",
+        _ => n.text == "",
     }
 }
 

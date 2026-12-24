@@ -29,7 +29,7 @@ priv const NOT_SAVED: str = "The developed photo could not be saved. Check that 
 pub fn develop(photos: str, cache: str, photo: phos.Photo) -> phos.Photo needs { std.sys.Fs } {
     develop_or_refuse(photos, cache, photo) catch {
         Refused { why } => phos.Photo {
-            width: 0, height: 0, key: "", widths: [], sizes: [], tone: "#808080", palette: [], luma: 0.5, luma_bottom: 0.5
+            width: 0, height: 0, key: "", widths: [], sizes: [], sums: [], tone: "#808080", palette: [], luma: 0.5, luma_bottom: 0.5
             blur: "", exposure: phos.Exposure {}, problem: why, ..photo.clone()
         },
     }
@@ -61,7 +61,7 @@ priv fn develop_or_refuse(photos: str, cache: str, photo: phos.Photo) -> phos.Ph
         plan.half = area > MAX_PIXELS || (area > 45_000_000 && half_w >= LADDER[5])
     }
     let widths = ladder(if plan.half { (w + 1) / 2 } else { w })
-    let key = key_of(bytes)
+    let Names { print, key } = names_of(bytes)
     let dir = std.path.join(cache, key)
 
     // Colours of a wide-gamut photo need its profile to look right; sRGB is what browsers assume.
@@ -69,13 +69,13 @@ priv fn develop_or_refuse(photos: str, cache: str, photo: phos.Photo) -> phos.Ph
     let srgb = if profile is .Some(p) { is_srgb(p) } else { false }
     let icc: Vec<u8> = if srgb || !is_rgb_profile(notes.icc) { [] } else { notes.icc.clone() }
 
-    let sizes: Vec<u64> = [measure(step_path(dir, x), size_of(photo, x)) for x in widths]
-    if sizes.contains(0) { make_steps(bytes, plan, w, h, widths, mut sizes, icc, dir)? }
+    let steps: Vec<Made> = [look_at(step_path(dir, x), made_as(photo, x)) for x in widths]
+    if !are_there(steps) { make_steps(bytes, plan, w, h, widths, mut steps, icc, dir)? }
     let small = read_step(dir, widths[0]) catch {
         // The cache holds something that is not a photo. Make the whole ladder afresh, once.
         Refused { .. } => {
-            sizes = Vec.filled(widths.len(), 0u64)
-            make_steps(bytes, plan, w, h, widths, mut sizes, icc, dir)?
+            steps = Vec.filled(widths.len(), Made {})
+            make_steps(bytes, plan, w, h, widths, mut steps, icc, dir)?
             read_step(dir, widths[0])?
         },
     }
@@ -88,7 +88,7 @@ priv fn develop_or_refuse(photos: str, cache: str, photo: phos.Photo) -> phos.Ph
     let (ax, ay) = focus_of(s)
     let (fx, fy) = if photo.focus_own { (photo.focus_x, photo.focus_y) } else { (ax, ay) }
     phos.Photo {
-        width: w, height: h, key, widths, sizes
+        print, width: w, height: h, key, widths, sizes: [s.size for s in steps], sums: [s.sum for s in steps]
         tone: tone_of(s), palette: palette_of(s)
         luma: rounded(mean(s.luma))
         luma_bottom: rounded(mean(s.luma[below * s.w..s.luma.len()]))
@@ -127,20 +127,32 @@ priv fn stamp(path: str) -> (u64, i64, i64) needs { std.sys.Fs } {
     (st.len, st.modified.ns, std.num.max(st.changed.ns, 0i64))
 }
 
-priv fn key_of(bytes: [u8]) -> str {
+/// Stands for the picture in a file that nobody has read yet.
+pub fn stand_in(bytes: u64, mtime: i64) -> str { "~$bytes-$mtime" }
+
+/// What a file is called for what is in it.
+pub struct Names {
+    /// Stands for the picture, whatever Phos makes of it. See `phos.Photo.print`.
+    pub print: str
+    /// Names what this recipe makes of it.
+    pub key: str
+}
+
+pub fn names_of(bytes: [u8]) -> Names {
     let h = std.crypto.Sha256.new()
     h.update(bytes)
-    named(move h)
+    named(h)
 }
 
-priv fn named(move h: std.crypto.Sha256) -> str {
-    h.update(std.bytes.of_str("recipe $RECIPE"))
-    std.enc.hex_str(h.finish()[0..8])
+priv fn named(h: std.crypto.Sha256) -> Names {
+    let (plain, cooked) = (h, h)
+    cooked.update(std.bytes.of_str("recipe $RECIPE"))
+    Names { print: std.enc.hex_str(plain.finish()[0..12]), key: std.enc.hex_str(cooked.finish()[0..8]) }
 }
 
-/// The key that the file at `path` would get today. Reads it in small parts, because the server does this
-/// itself and a photo may have 200 MB. Nothing when it cannot be read or `stop` says so.
-priv fn key_of_file(path: str, stop: || -> bool) -> Option<str> needs { std.sys.Fs } {
+/// What the file at `path` is called today. Reads it in small parts, because the server does this itself and a
+/// photo may have 200 MB. Nothing when it cannot be read or `stop` says so.
+pub fn names_of_file(path: str, stop: || -> bool) -> Option<Names> needs { std.sys.Fs } {
     let fd: std.os.Fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { _ => return .None }
     let h = std.crypto.Sha256.new()
     let part = std.bytes.Bytes.with_capacity(PART)
@@ -156,7 +168,7 @@ priv fn key_of_file(path: str, stop: || -> bool) -> Option<str> needs { std.sys.
         }
     } catch { std.sys.IoError { .. } => false }
     std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => {} }
-    if whole { .Some(named(move h)) } else { .None }
+    if whole { .Some(named(h)) } else { .None }
 }
 
 priv const PART: u64 = 1_048_576
@@ -166,29 +178,34 @@ priv const PART: u64 = 1_048_576
 /// empty `key` when it is to be developed again, or nothing when that cannot be said yet.
 pub fn compare(photos: str, cache: str, photo: phos.Photo, stop: || -> bool) -> Option<phos.Photo> needs { std.sys.Fs } {
     let out = photo.clone()
-    if photo.touched {
+    if photo.touched || photo.print == "" {
         let path = std.path.join(photos, photo.id)
         let seen = stamp(path)
-        let key = key_of_file(path, stop)
+        let names = names_of_file(path, stop)
         // Somebody is writing it right now.
         if stop() || stamp(path) != seen { return .None }
         out.touched = false
+        if photo.print == "" { out.print = stand_in(seen.0, seen.1) }
         // One that cannot be read keeps its old times, so the next look at the folder brings it up again.
-        if key is .Some(k) {
+        if names is .Some(now) {
+            out.print = now.print.clone()
             out.source_bytes = seen.0
             out.source_mtime = seen.1
             out.source_changed = seen.2
-            if k != photo.key {
+            if now.key != photo.key {
                 out.key = ""
                 out.widths = []
                 out.sizes = []
+                out.sums = []
                 return .Some(out)
             }
         }
     }
-    if out.sizes.len() != out.widths.len() {
-        out.sizes = [measure(step_path(std.path.join(cache, photo.key), w), 0) for w in photo.widths]
-        if out.sizes.contains(0) { out.key = "" }
+    if out.sizes.len() != out.widths.len() || out.sums.len() != out.widths.len() {
+        let steps: Vec<Made> = [look_at(step_path(std.path.join(cache, photo.key), w), made_as(photo, w)) for w in photo.widths]
+        out.sizes = [s.size for s in steps]
+        out.sums = [s.sum for s in steps]
+        if !are_there(steps) { out.key = "" }
     }
     .Some(out)
 }
@@ -232,32 +249,42 @@ priv fn ladder(w: u32) -> Vec<u32> {
 
 priv fn step_path(dir: str, w: u32) -> str { std.path.join(dir, "$w.jpg") }
 
-/// How long the file for one width was when it was made, or 0 when nobody knows.
-pub fn size_of(photo: phos.Photo, width: u32) -> u64 {
-    for i in 0..std.num.min(photo.widths.len(), photo.sizes.len()) { if photo.widths[i] == width { return photo.sizes[i] } }
-    0
+/// A developed file as it was made. No length means that there is none, or that nobody knows.
+@derive(Copy, std.Eq)
+pub struct Made {
+    pub size: u64 = 0
+    /// 0 when nobody knows.
+    pub sum: u32 = 0
 }
 
-/// The length of the developed file at `path`, or 0 when it is missing or cut short. `size` is the length it
-/// was made with. When that is 0, nobody knows, and the file has to begin and end as a JPEG does.
-pub fn measure(path: str, size: u64) -> u64 needs { std.sys.Fs } {
-    let st = std.sys.Fs.stat(path) catch { _ => return 0 }
-    if !(st.kind is std.sys.FileKind.File) || (size > 0 && st.len != size) { return 0 }
-    if size > 0 { return size }
-    if st.len < 4 { return 0 }
-    let fd: std.os.Fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { _ => return 0 }
-    let ends = std.bytes.Bytes.with_capacity(4)
-    let read = try {
-        let _first = std.sys.Fs.read_at(fd, 0, 2, mut ends)?
-        let _last = std.sys.Fs.read_at(fd, st.len - 2, 2, mut ends)?
-        true
-    } catch { std.sys.IoError { .. } => false }
-    std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => {} }
-    if read && is_whole(ends.view_of()) { st.len } else { 0 }
+/// What is known about the file for one width.
+pub fn made_as(photo: phos.Photo, width: u32) -> Made {
+    for i in 0..photo.widths.len() {
+        if photo.widths[i] == width { return Made { size: photo.sizes.get_cloned(i) ?? 0, sum: photo.sums.get_cloned(i) ?? 0 } }
+    }
+    Made {}
 }
 
-/// Whether bytes begin and end as a JPEG does. The end mark cannot come earlier in one that Phos made.
-pub fn is_whole(b: [u8]) -> bool { b.len() >= 4 && has_bytes(b, 0, [0xff, 0xd8]) && has_bytes(b, b.len() - 2, [0xff, 0xd9]) }
+priv fn made_of(b: [u8]) -> Made { Made { size: b.len(), sum: (std.hash.xxh64(b, 0) % 0x1_0000_0000).to_u32() } }
+
+priv fn are_there(steps: Vec<Made>) -> bool {
+    for s in steps { if s.size == 0 { return false } }
+    true
+}
+
+/// Whether `b` is a developed file that was made as `known`. When nobody knows that, it has to begin and end as a
+/// JPEG does. The end mark cannot come earlier in one that Phos made.
+pub fn is_good(b: [u8], known: Made) -> bool {
+    if known.size > 0 && b.len() != known.size { return false }
+    if known.sum != 0 { return made_of(b).sum == known.sum }
+    b.len() >= 4 && has_bytes(b, 0, [0xff, 0xd8]) && has_bytes(b, b.len() - 2, [0xff, 0xd9])
+}
+
+/// The developed file at `path`, or nothing of it when it is missing, cut short or damaged.
+pub fn look_at(path: str, known: Made) -> Made needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_BYTES) catch { _ => return Made {} }
+    if is_good(bytes, known) { made_of(bytes) } else { Made {} }
+}
 
 priv fn read_step(dir: str, w: u32) -> image.Image needs { std.sys.Fs } fails { Refused } {
     let bytes = std.sys.Fs.read(step_path(dir, w)) catch { _ => fail Refused { why: NOT_SAVED } }
@@ -282,8 +309,8 @@ priv fn finish_of(w: u32) -> Finish {
 /// How much crispness to give back after shrinking.
 priv fn crispness_of(w: u32) -> i32 { if w <= 480 { 5 } else if w <= 800 { 4 } else if w <= 1200 { 3 } else if w <= 1800 { 2 } else { 0 } }
 
-/// Makes the steps whose length in `sizes` is 0, and fills it in.
-priv fn make_steps(bytes: [u8], plan: Plan, w: u32, h: u32, widths: [u32], mut sizes: Vec<u64>, icc: [u8], dir: str) needs { std.sys.Fs } fails { Refused } {
+/// Makes those of the `steps` that have no length, and fills them in.
+priv fn make_steps(bytes: [u8], plan: Plan, w: u32, h: u32, widths: [u32], mut steps: Vec<Made>, icc: [u8], dir: str) needs { std.sys.Fs } fails { Refused } {
     std.sys.Fs.make_dir_all(dir) catch { _ => fail Refused { why: NOT_SAVED } }
     let count = widths.len()
     let top = widths[count - 1]
@@ -298,11 +325,11 @@ priv fn make_steps(bytes: [u8], plan: Plan, w: u32, h: u32, widths: [u32], mut s
             let next = image.resize_with_cap(made[from], width, scaled(h, width, w), MAX_PIXELS) catch { _ => fail Refused { why: DAMAGED } }
             made.push(move next)
         }
-        if sizes[count - 1 - i] > 0 { continue }
+        if steps[count - 1 - i].size > 0 { continue }
         let shrunk = w.to_u64() * 10 >= width.to_u64() * 13
         let jpg = encode_step(made[i], width, if shrunk { crispness_of(width) } else { 0 }, icc)?
         std.sys.Fs.write_atomic(step_path(dir, width), jpg) catch { _ => fail Refused { why: NOT_SAVED } }
-        sizes[count - 1 - i] = jpg.len()
+        steps[count - 1 - i] = made_of(jpg)
     }
 }
 
