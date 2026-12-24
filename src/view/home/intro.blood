@@ -1,0 +1,18 @@
+namespace phos.view
+
+/// One statement that develops like a print, word by word, as the visitor scrolls.
+pub fn intro_section(mut h: http.HtmlBuf, text: str) {
+    let words: Vec<str> = []
+    for w in text.trim().split(" ") { if w.trim() != "" { words.push(w.trim()) } }
+    if words.is_empty() { return }
+    let size = if text.len() <= 70 { "short" } else if text.len() <= 170 { "middle" } else { "long" }
+    h.raw("<section class=\"intro intro--$size\"><div class=\"intro__stage wrap\"><p class=\"intro__text display whole\" style=\"--n:${words.len()};${longest_word(text)}\">")
+    let i: u64 = 0
+    for w in words {
+        h.raw(if i == 0 { "<span style=\"--i:$i\">" } else { " <span style=\"--i:$i\">" })
+        h.text(w)
+        h.raw("</span>")
+        i += 1
+    }
+    h.raw("</p></div></section>\n")
+}

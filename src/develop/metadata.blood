@@ -1,0 +1,388 @@
+namespace phos.develop
+
+// What a photo file says about itself besides its pixels: the camera's notes (EXIF) and the
+// meaning of its colour numbers (an ICC profile). Every offset in here comes from the file, so
+// every read goes through `byte_at`, which answers 0 past the end.
+
+/// The two blocks worth reading, copied out of the container.
+priv struct Notes {
+    /// A TIFF structure: what EXIF is made of.
+    exif: Vec<u8> = []
+    icc: Vec<u8> = []
+}
+
+/// Sizes past which a block is not worth believing.
+priv const MAX_ICC: u64 = 1_048_576
+
+@inline
+priv fn byte_at(d: [u8], at: u64) -> u64 {
+    if at < d.len() { d[at].to_u64() } else { 0 }
+}
+
+@inline
+priv fn be16(d: [u8], at: u64) -> u64 { (byte_at(d, at) << 8) | byte_at(d, at + 1) }
+
+@inline
+priv fn be32(d: [u8], at: u64) -> u64 { (be16(d, at) << 16) | be16(d, at + 2) }
+
+@inline
+priv fn le32(d: [u8], at: u64) -> u64 {
+    byte_at(d, at) | (byte_at(d, at + 1) << 8) | (byte_at(d, at + 2) << 16) | (byte_at(d, at + 3) << 24)
+}
+
+priv fn has_bytes(d: [u8], at: u64, want: [u8]) -> bool {
+    if at > d.len() || want.len() > d.len() - at { return false }
+    for i in 0..want.len() {
+        if d[at + i] != want[i] { return false }
+    }
+    true
+}
+
+/// A copy of `d[from..to]`, or as much of it as exists.
+priv fn cut(d: [u8], from: u64, to: u64) -> Vec<u8> {
+    let end = if to > d.len() { d.len() } else { to }
+    if from >= end { return [] }
+    d[from..end].to_vec()
+}
+
+priv fn read_notes(d: [u8]) -> Notes {
+    if has_bytes(d, 0, [0xff, 0xd8]) { return jpeg_notes(d) }
+    if has_bytes(d, 1, b"PNG") { return png_notes(d) }
+    if has_bytes(d, 0, b"RIFF") { return webp_notes(d) }
+    Notes {}
+}
+
+@derive(Copy)
+priv struct IccPart { seq: u64, from: u64, to: u64 }
+
+priv fn jpeg_notes(d: [u8]) -> Notes {
+    let notes = Notes {}
+    let parts: Vec<IccPart> = []
+    let count: u64 = 0
+    let at: u64 = 2
+    while at + 4 <= d.len() {
+        if d[at] != 0xff { break }
+        let code = d[at + 1]
+        if code == 0xff { at += 1; continue }
+        if code == 0x01 || (code >= 0xd0 && code <= 0xd8) { at += 2; continue }
+        if code == 0xda || code == 0xd9 { break }
+        let size = be16(d, at + 2)
+        if size < 2 || size > d.len() - at - 2 { break }
+        let from = at + 4
+        let to = at + 2 + size
+        if code == 0xe1 && notes.exif.is_empty() && size > 8 && has_bytes(d, from, b"Exif\0\0") {
+            notes.exif = cut(d, from + 6, to)
+        }
+        if code == 0xe2 && size > 16 && has_bytes(d, from, b"ICC_PROFILE\0") && parts.len() < 255 {
+            count = byte_at(d, from + 13)
+            parts.push(IccPart { seq: byte_at(d, from + 12), from: from + 14, to })
+        }
+        at = to
+    }
+    // The parts carry their own order. A profile with a hole in it is worse than none.
+    for seq in 1..count + 1 {
+        let found = for p in parts {
+            if p.seq == seq { notes.icc.push_bytes(d[p.from..p.to]); break true }
+        } else { false }
+        if !found || notes.icc.len() > MAX_ICC { notes.icc = []; break }
+    }
+    notes
+}
+
+priv fn png_notes(d: [u8]) -> Notes {
+    let notes = Notes {}
+    let at: u64 = 8
+    while at + 12 <= d.len() {
+        let size = be32(d, at)
+        if size > d.len() - at - 12 { break }
+        let from = at + 8
+        if has_bytes(d, at + 4, b"eXIf") { notes.exif = cut(d, from, from + std.num.min<u64>(size, 1_048_576)) }
+        if has_bytes(d, at + 4, b"iCCP") {
+            let name: u64 = 0
+            while name < 80 && name < size && d[from + name] != 0 { name += 1 }
+            if name + 2 < size { notes.icc = unzip(d[from + name + 2..from + size]) }
+        }
+        at = from + size + 4
+    }
+    notes
+}
+
+priv fn webp_notes(d: [u8]) -> Notes {
+    let notes = Notes {}
+    let at: u64 = 12
+    while at + 8 <= d.len() {
+        let size = le32(d, at + 4)
+        if size > d.len() - at - 8 { break }
+        let from = at + 8
+        if has_bytes(d, at, b"EXIF") {
+            let skip: u64 = if has_bytes(d, from, b"Exif\0\0") { 6 } else { 0 }
+            notes.exif = cut(d, from + skip, from + std.num.min<u64>(size, 1_048_576))
+        }
+        if has_bytes(d, at, b"ICCP") && size <= MAX_ICC { notes.icc = cut(d, from, from + size) }
+        at = from + size + (size & 1)
+    }
+    notes
+}
+
+// ---------------------------------------------------------------------------
+// EXIF
+// ---------------------------------------------------------------------------
+
+/// A TIFF block and its byte order. `ok` is false when the header makes no sense.
+@derive(Copy)
+priv struct Order { ok: bool, little: bool }
+
+priv fn tiff_order(t: [u8]) -> Order {
+    if t.len() < 14 { return Order { ok: false, little: false } }
+    if has_bytes(t, 0, [0x49, 0x49, 0x2a, 0]) { return Order { ok: true, little: true } }
+    Order { ok: has_bytes(t, 0, [0x4d, 0x4d, 0, 0x2a]), little: false }
+}
+
+@inline
+priv fn tiff16(t: [u8], o: Order, at: u64) -> u64 {
+    if o.little { byte_at(t, at) | (byte_at(t, at + 1) << 8) } else { be16(t, at) }
+}
+
+@inline
+priv fn tiff32(t: [u8], o: Order, at: u64) -> u64 {
+    if o.little { le32(t, at) } else { be32(t, at) }
+}
+
+/// One tag whose value lies wholly inside the block.
+@derive(Copy)
+priv struct Tag { kind: u64, count: u64, at: u64 }
+
+/// Looks for `want` in the directory at `dir`. Only two directories are ever read, the first and
+/// the one it names for the camera's settings, so a file cannot send us round in circles.
+priv fn find_tag(t: [u8], o: Order, dir: u64, want: u64) -> Option<Tag> {
+    if !o.ok || dir < 8 || dir + 2 > t.len() { return .None }
+    let n = std.num.min<u64>(tiff16(t, o, dir), 1024)
+    for i in 0..n {
+        let at = dir + 2 + i * 12
+        if at + 12 > t.len() { return .None }
+        if tiff16(t, o, at) != want { continue }
+        let kind = tiff16(t, o, at + 2)
+        let count = tiff32(t, o, at + 4)
+        let unit: u64 = match kind { 1 => 1, 2 => 1, 3 => 2, 4 => 4, 5 => 8, 6 => 1, 7 => 1, 8 => 2, 9 => 4, 10 => 8, 13 => 4, _ => 0 }
+        if unit == 0 || count == 0 { return .None }
+        let size = unit * count
+        let value = if size <= 4 { at + 8 } else { tiff32(t, o, at + 8) }
+        if value > t.len() || size > t.len() - value { return .None }
+        return .Some(Tag { kind, count, at: value })
+    }
+    .None
+}
+
+/// A whole number stored as a byte, a short or a long.
+priv fn tag_int(t: [u8], o: Order, dir: u64, want: u64) -> u64 {
+    let .Some(tag) = find_tag(t, o, dir, want) else { return 0 }
+    match tag.kind {
+        1 => byte_at(t, tag.at),
+        3 => tiff16(t, o, tag.at),
+        4 => tiff32(t, o, tag.at),
+        13 => tiff32(t, o, tag.at),
+        _ => 0,
+    }
+}
+
+/// The `i`th unsigned fraction of a tag, or 0.
+priv fn tag_ratio(t: [u8], o: Order, dir: u64, want: u64, i: u64) -> f64 {
+    let .Some(tag) = find_tag(t, o, dir, want) else { return 0.0 }
+    if (tag.kind != 5 && tag.kind != 10) || i >= tag.count { return 0.0 }
+    let over = tiff32(t, o, tag.at + i * 8)
+    let under = tiff32(t, o, tag.at + i * 8 + 4)
+    if under == 0 || over > 0x7fff_ffff || under > 0x7fff_ffff { return 0.0 }
+    over.to_f64() / under.to_f64()
+}
+
+/// Text up to its first NUL: printable, single-spaced and short.
+priv fn tag_text(t: [u8], o: Order, dir: u64, want: u64) -> str {
+    let .Some(tag) = find_tag(t, o, dir, want) else { return "" }
+    if tag.kind != 2 && tag.kind != 7 && tag.kind != 1 { return "" }
+    let raw = cut(t, tag.at, tag.at + std.num.min<u64>(tag.count, 256))
+    clean_text(raw, 64)
+}
+
+priv fn clean_text(raw: [u8], most: u64) -> str {
+    let end: u64 = 0
+    while end < raw.len() && raw[end] != 0 { end += 1 }
+    let whole = std.text.from_utf8_lossy(raw[0..end])
+    let out: str = ""
+    let used: u64 = 0
+    let gap = false
+    let at: u64 = 0
+    while at < whole.len() && used < most {
+        let c = std.text.decode_char_bounded(whole, at, whole.len())
+        let next = at + (if c.len == 0 { 1 } else { c.len })
+        let code: u32 = c.c
+        if code <= 0x20 || code == 0xa0 { gap = used > 0 }
+        else if printable(code) {
+            if gap { out.push(" "); used += 1; gap = false }
+            out.push(whole[at..next])
+            used += 1
+        }
+        at = next
+    }
+    out
+}
+
+/// Leaves out controls, direction overrides, private use and the replacement character.
+priv fn printable(c: u32) -> bool {
+    c > 0x20 && !(c >= 0x7f && c <= 0x9f) && c != 0xad && !(c >= 0x200b && c <= 0x200f) && !(c >= 0x2028 && c <= 0x202e)
+        && !(c >= 0x2060 && c <= 0x206f) && !(c >= 0xe000 && c <= 0xf8ff) && c != 0xfeff && c < 0xfff0
+}
+
+/// 1 to 8: how to turn the picture upright.
+priv fn orientation(t: [u8]) -> u64 {
+    let o = tiff_order(t)
+    let turn = tag_int(t, o, tiff32(t, o, 4), 0x0112)
+    if turn >= 1 && turn <= 8 { turn } else { 1 }
+}
+
+priv fn read_exposure(t: [u8]) -> phos.Exposure {
+    let o = tiff_order(t)
+    if !o.ok { return phos.Exposure {} }
+    let first = tiff32(t, o, 4)
+    let dir = tag_int(t, o, first, 0x8769)
+    let lens = tag_text(t, o, dir, 0xa434)
+    let taken = date_text(tag_text(t, o, dir, 0x9003))
+    phos.Exposure {
+        camera: camera_name(tag_text(t, o, first, 0x010f), tag_text(t, o, first, 0x0110))
+        lens: if has_letter(lens) { lens } else { lens_from_range(t, o, dir) }
+        focal: focal_text(tag_ratio(t, o, dir, 0x920a, 0))
+        aperture: aperture_text(tag_ratio(t, o, dir, 0x829d, 0), tag_ratio(t, o, dir, 0x9202, 0))
+        shutter: shutter_text(tag_ratio(t, o, dir, 0x829a, 0))
+        iso: iso_text(t, o, dir)
+        taken: if taken.is_empty() { date_text(tag_text(t, o, dir, 0x9004)) } else { taken }
+    }
+}
+
+priv fn has_letter(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128 { return true }
+    }
+    false
+}
+
+/// `1.80` as `1.8`, `85.0` as `85`.
+priv fn short_number(x: f64, decimals: u8) -> str {
+    let s: str = ""
+    std.text.push_f64_trimmed(mut s, x, decimals)
+    s
+}
+
+priv fn focal_text(mm: f64) -> str {
+    if mm < 0.5 || mm > 5000.0 { return "" }
+    "${short_number(mm, if mm < 10.0 { 1 } else { 0 })} mm"
+}
+
+priv fn aperture_text(number: f64, apex: f64) -> str {
+    let f = if number > 0.0 { number } else if apex > 0.0 && apex < 14.0 { std.f64.pow(2.0, apex / 2.0) } else { 0.0 }
+    if f < 0.5 || f > 128.0 { return "" }
+    "f/${short_number(f, if f < 10.0 { 1 } else { 0 })}"
+}
+
+/// Cameras show a third of a second and longer as a decimal, and anything shorter as a fraction.
+priv fn shutter_text(s: f64) -> str {
+    if s < 0.000005 || s > 86400.0 { return "" }
+    if s >= 0.3 { return "${short_number(s, if s < 30.0 { 1 } else { 0 })} s" }
+    "1/${(1.0 / s).round().to_u64()} s"
+}
+
+priv fn iso_text(t: [u8], o: Order, dir: u64) -> str {
+    let iso = tag_int(t, o, dir, 0x8827)
+    // The old field stops at 65535. Cameras that go further put the real value here.
+    if iso == 0 || iso == 65535 {
+        let real = tag_int(t, o, dir, 0x8832)
+        if real > 0 { iso = real }
+    }
+    if iso == 0 || iso > 10_000_000 { "" } else { "ISO $iso" }
+}
+
+/// Builds `24-70 mm f/2.8` from the numbers when the lens has no name.
+priv fn lens_from_range(t: [u8], o: Order, dir: u64) -> str {
+    let near = tag_ratio(t, o, dir, 0xa432, 0)
+    let far = tag_ratio(t, o, dir, 0xa432, 1)
+    let wide = tag_ratio(t, o, dir, 0xa432, 2)
+    let tele = tag_ratio(t, o, dir, 0xa432, 3)
+    if near < 1.0 || far < near || far > 5000.0 { return "" }
+    let mm = if far > near { "${short_number(near, 0)}-${short_number(far, 0)} mm" } else { "${short_number(near, 0)} mm" }
+    if wide < 0.5 || wide > 64.0 { return mm }
+    if tele > wide && tele <= 64.0 { return "$mm f/${short_number(wide, 1)}-${short_number(tele, 1)}" }
+    "$mm f/${short_number(wide, 1)}"
+}
+
+/// `2026:10:24 18:03:11` as `2026-10-24`. Cameras with a dead clock battery write zeros.
+priv fn date_text(s: str) -> str {
+    if s.len() < 10 { return "" }
+    let digits = [0u64; 3]
+    let starts = [0u64, 5, 8]
+    let sizes = [4u64, 2, 2]
+    for part in 0..3u64 {
+        for i in 0..sizes[part] {
+            let c = s.byte(starts[part] + i)
+            if c < '0' || c > '9' { return "" }
+            digits[part] = digits[part] * 10 + (c - '0').to_u64()
+        }
+    }
+    let (year, month, day) = (digits[0], digits[1], digits[2])
+    if year < 1826 || year > 2200 || month < 1 || month > 12 || day < 1 { return "" }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let days: u64 = match month { 2 => if leap { 29 } else { 28 }, 4 => 30, 6 => 30, 9 => 30, 11 => 30, _ => 31 }
+    if day > days { return "" }
+    "${s[0..4]}-${s[5..7]}-${s[8..10]}"
+}
+
+// -- Camera names -------------------------------------------------------------
+
+/// Makers' legal names, and how photographers say them.
+priv const MAKERS: [(str, str); 22] = [
+    ("nikon", "Nikon"), ("canon", "Canon"), ("sony", "Sony"), ("fujifilm", "Fujifilm"), ("fuji", "Fujifilm"),
+    ("olympus", "Olympus"), ("om digital", "OM System"), ("om system", "OM System"), ("panasonic", "Panasonic"),
+    ("leica", "Leica"), ("hasselblad", "Hasselblad"), ("pentax", "Pentax"), ("ricoh", "Ricoh"), ("sigma", "Sigma"),
+    ("phase one", "Phase One"), ("apple", "Apple"), ("samsung", "Samsung"), ("google", "Google"), ("dji", "DJI"),
+    ("gopro", "GoPro"), ("eastman kodak", "Kodak"), ("kodak", "Kodak"),
+]
+
+/// The maker at the start of `s`: its usual name, and how much of `s` it takes up.
+priv fn maker_of(s: str) -> Option<(str, u64)> {
+    let low = std.text.ascii_lower_str(s)
+    for i in 0..22u64 {
+        let (key, name) = MAKERS[i]
+        if low.starts_with(key) && (low.len() == key.len() || low.byte(key.len()) == ' ') { return .Some((name.clone(), key.len())) }
+    }
+    .None
+}
+
+priv fn camera_name(make: str, model: str) -> str {
+    if model.is_empty() {
+        return if maker_of(make) is .Some((name, _)) { name } else { make }
+    }
+    // Some models already begin with a brand, and not always the one that owns it now.
+    if maker_of(model) is .Some((name, used)) {
+        let rest = model[used..model.len()].trim()
+        return if rest.is_empty() { name } else { "$name $rest" }
+    }
+    if make.is_empty() { return sony_name(model) }
+    let brand = if maker_of(make) is .Some((name, _)) { name } else { make }
+    if std.text.ascii_lower_str(model).starts_with(std.text.ascii_lower_str(brand)) { return model.clone() }
+    let full = "$brand ${sony_name(model)}"
+    clean_text(std.bytes.of_str(full), 64)
+}
+
+/// Sony writes `ILCE-7RM5` into its files and `A7R V` on the camera.
+priv fn sony_name(model: str) -> str {
+    if !model.starts_with("ILCE-") { return model.clone() }
+    let rest = model[5..model.len()]
+    let n = rest.len()
+    if n > 2 && rest.byte(n - 2) == 'M' {
+        let mark = match rest.byte(n - 1) { '2' => "II", '3' => "III", '4' => "IV", '5' => "V", '6' => "VI", '7' => "VII", _ => "" }
+        if !mark.is_empty() { return "A${rest[0..n - 2]} $mark" }
+    }
+    "A$rest"
+}
+
+priv fn unzip(z: [u8]) -> Vec<u8> {
+    std.compress.deflate.inflate_zlib(z, std.compress.deflate.Options { max_out: MAX_ICC }) catch { _ => [] }
+}

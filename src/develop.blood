@@ -1,0 +1,367 @@
+namespace phos.develop
+
+// Turns one camera JPEG into what a page needs: a ladder of sizes, the colours of its light, a
+// focal point, a blurred stand-in and the exposure data.
+//
+// Nothing in here may trap, whatever the file holds: a photo that cannot be read comes back with
+// a `problem` the owner can act on.
+
+/// Raise this when the output changes, so photos developed by an older version are redone.
+pub const RECIPE: u64 = 3
+
+/// Widths to make. A photo narrower than a step ends the ladder at its own width.
+pub const LADDER: [u32; 6] = [480, 800, 1200, 1800, 2560, 3840]
+
+/// The largest file that is read, and the most pixels that are decoded: for a JPEG, and for the
+/// formats that cannot be read at half size.
+priv const MAX_BYTES: u64 = 200_000_000
+priv const MAX_JPEG_PIXELS: u64 = 160_000_000
+priv const MAX_PIXELS: u64 = 67_108_864
+
+/// Why a photo was not developed, in the owner's words.
+priv struct Refused { why: str }
+
+priv const DAMAGED: str = "This file is damaged or incomplete. Export the photo again and replace it."
+priv const NOT_SAVED: str = "The developed photo could not be saved. Check that the server has free space, then rescan."
+
+/// Develops `photo` from `<photos>/<id>` into `<cache>/<key>/<width>.jpg` and returns it with every
+/// field filled in. A file that cannot be read as a photo comes back with `problem` set.
+pub fn develop(photos: str, cache: str, photo: phos.Photo) -> phos.Photo needs { std.sys.Fs } {
+    develop_or_refuse(photos, cache, photo) catch {
+        Refused { why } => phos.Photo {
+            width: 0, height: 0, key: "", widths: [], tone: "#808080", palette: [], luma: 0.5, luma_bottom: 0.5
+            blur: "", exposure: phos.Exposure {}, problem: why, ..photo.clone()
+        },
+    }
+}
+
+/// How the source is to be read: its size on file, how to turn it, and whether half of that size
+/// is all we need.
+@derive(Copy)
+priv struct Plan { w: u32, h: u32, turn: u64, jpeg: bool, alpha: bool, half: bool }
+
+priv fn develop_or_refuse(photos: str, cache: str, photo: phos.Photo) -> phos.Photo needs { std.sys.Fs } fails { Refused } {
+    if photo.id.split("/").contains("..") || photo.id.starts_with("/") || photo.id.is_empty() {
+        fail Refused { why: "This photo has a name that cannot be used. Rename the file." }
+    }
+    let path = std.path.join(photos, photo.id)
+    // Before reading, so that a file that changes meanwhile looks older than it is and is read again.
+    let (seen_bytes, seen_at) = if photo.source_bytes == 0 { stamp(path) } else { (photo.source_bytes, photo.source_mtime) }
+    let bytes = read_source(path)?
+    let plan = inspect(bytes)?
+    let notes = read_notes(bytes)
+    plan.turn = orientation(notes.exif)
+    let turned = plan.turn >= 5
+    let (w, h) = if turned { (plan.h, plan.w) } else { (plan.w, plan.h) }
+    if plan.jpeg {
+        // Half size is enough once half the width still fills the widest step. Past what one
+        // buffer can hold there is no choice.
+        let half_w = (w + 1) / 2
+        let area = w.to_u64() * h.to_u64()
+        plan.half = area > MAX_PIXELS || (area > 45_000_000 && half_w >= LADDER[5])
+    }
+    let widths = ladder(if plan.half { (w + 1) / 2 } else { w })
+    let key = key_of(bytes)
+    let dir = std.path.join(cache, key)
+
+    // Colours of a wide-gamut photo need its profile to look right; sRGB is what browsers assume.
+    let profile = read_profile(notes.icc)
+    let srgb = if profile is .Some(p) { is_srgb(p) } else { false }
+    let icc: Vec<u8> = if srgb || !is_rgb_profile(notes.icc) { [] } else { notes.icc.clone() }
+
+    let missing: Vec<u32> = [x for x in widths if !on_disk(step_path(dir, x))]
+    if !missing.is_empty() { make_steps(bytes, plan, w, h, widths, missing, icc, dir)? }
+    let small = read_step(dir, widths[0]) catch {
+        // The cache holds something that is not a photo. Make the whole ladder afresh, once.
+        Refused { .. } => {
+            make_steps(bytes, plan, w, h, widths, widths, icc, dir)?
+            read_step(dir, widths[0])?
+        },
+    }
+
+    let long = std.num.max<u32>(small.w, small.h)
+    let thumb = fit_within(small, std.num.min<u32>(long, 120))?
+    if !icc.is_empty() && profile is .Some(p) { to_srgb(mut thumb, p) }
+    let s = swatch(thumb)
+    let below = s.h * 2 / 3
+    let (ax, ay) = focus_of(s)
+    let (fx, fy) = if photo.focus_own { (photo.focus_x, photo.focus_y) } else { (ax, ay) }
+    phos.Photo {
+        width: w, height: h, key, widths
+        tone: tone_of(s), palette: palette_of(s)
+        luma: rounded(mean(s.luma))
+        luma_bottom: rounded(mean(s.luma[below * s.w..s.luma.len()]))
+        luma_top: rounded(corner(s))
+        blur: blur_uri(thumb)?
+        focus_x: fx, focus_y: fy, auto_x: ax, auto_y: ay
+        exposure: read_exposure(notes.exif)
+        source_bytes: seen_bytes, source_mtime: seen_at
+        problem: ""
+        ..photo.clone()
+    }
+}
+
+/// The brightness of the top fifth of the left half, where a page puts the site's name.
+priv fn corner(s: Swatch) -> f64 {
+    let (w, h) = ((s.w + 1) / 2, (s.h + 4) / 5)
+    if w * h == 0 { return 0.5 }
+    let sum: f64 = 0.0
+    for y in 0..h { sum += mean(s.luma[y * s.w..y * s.w + w]) }
+    sum / h.to_f64()
+}
+
+priv fn read_source(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+    let st = std.sys.Fs.stat(path) catch { _ => fail Refused { why: "The file could not be found. It may have been moved or deleted." } }
+    if !(st.kind is std.sys.FileKind.File) { fail Refused { why: "This is not a file." } }
+    if st.len == 0 { fail Refused { why: "This file is empty. Export the photo again and replace it." } }
+    if st.len > MAX_BYTES { fail Refused { why: "This file is larger than 200 MB. Export a smaller JPEG and replace it." } }
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_BYTES) catch {
+        _ => fail Refused { why: "The file could not be read. Check its permissions, then rescan." },
+    }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn stamp(path: str) -> (u64, i64) needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { _ => return (0, 0) }
+    (st.len, st.modified.ns / 1_000)
+}
+
+priv fn key_of(bytes: [u8]) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(bytes)
+    h.update(std.bytes.of_str("recipe $RECIPE"))
+    std.enc.hex_str(h.finish()[0..8])
+}
+
+priv fn inspect(bytes: [u8]) -> Plan fails { Refused } {
+    let jpeg = has_bytes(bytes, 0, [0xff, 0xd8])
+    let png = has_bytes(bytes, 0, [0x89, 0x50, 0x4e, 0x47])
+    let webp = has_bytes(bytes, 0, b"RIFF") && has_bytes(bytes, 8, b"WEBP")
+    if !jpeg && !png && !webp { fail Refused { why: other_format(bytes) } }
+    let caps = image.Caps { max_pixels: 0xffff_ffff_ffff, max_chunks: 200_000 }
+    let head = image.inspect(bytes, caps) catch { _ => fail Refused { why: DAMAGED } }
+    let area = head.w.to_u64() * head.h.to_u64()
+    if area > (if jpeg { MAX_JPEG_PIXELS } else { MAX_PIXELS }) {
+        fail Refused { why: "This photo is ${head.w} × ${head.h}, which is more than can be developed. Export a ${if jpeg { "smaller" } else { "" }} JPEG and replace it.".replace("  ", " ") }
+    }
+    Plan { w: head.w, h: head.h, turn: 1, jpeg, alpha: head.has_alpha, half: false }
+}
+
+priv fn other_format(b: [u8]) -> str {
+    if has_bytes(b, 4, b"ftyphei") || has_bytes(b, 4, b"ftyphev") || has_bytes(b, 4, b"ftypmif") { return "This is a HEIC photo. Export it as a JPEG and replace it." }
+    if has_bytes(b, 4, b"ftypavi") { return "This is an AVIF photo. Export it as a JPEG and replace it." }
+    if has_bytes(b, 0, [0x49, 0x49, 0x2a, 0]) || has_bytes(b, 0, [0x4d, 0x4d, 0, 0x2a]) || has_bytes(b, 0, b"FUJIFILM") || has_bytes(b, 4, b"ftypcrx") {
+        return "This is a raw or TIFF file. Export it as a JPEG and replace it."
+    }
+    "This file is not a JPEG, PNG or WebP photo."
+}
+
+/// The widths to make for a picture `w` wide. A step within a tenth of the full width is left out:
+/// two nearly equal files help nobody.
+priv fn ladder(w: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for step in LADDER {
+        if step >= w { break }
+        out.push(step)
+    }
+    if w >= LADDER[5] { if out.len() < 6 { out.push(LADDER[5]) }; return out }
+    if out.len() > 0 && w.to_u64() * 10 < out[out.len() - 1].to_u64() * 11 { out.truncate(out.len() - 1) }
+    out.push(w)
+    out
+}
+
+priv fn has_width(xs: [u32], w: u32) -> bool {
+    for x in xs { if x == w { return true } }
+    false
+}
+
+priv fn step_path(dir: str, w: u32) -> str { std.path.join(dir, "$w.jpg") }
+
+priv fn on_disk(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { _ => return false }
+    st.kind is std.sys.FileKind.File && st.len > 0
+}
+
+priv fn read_step(dir: str, w: u32) -> image.Image needs { std.sys.Fs } fails { Refused } {
+    let bytes = std.sys.Fs.read(step_path(dir, w)) catch { _ => fail Refused { why: NOT_SAVED } }
+    image.decode(bytes, image.Caps.default()) catch { _ => fail Refused { why: NOT_SAVED } }
+}
+
+/// How each step is finished: the JPEG quality it starts from, the lowest it may drop to, and the
+/// kilobytes a 3:2 landscape should stay under. Grain and foliage cost the most bytes and hide
+/// compression the best, so only they ever get near the lower figure.
+@derive(Copy)
+priv struct Finish { quality: u32, least: u32, budget: u64 }
+
+priv fn finish_of(w: u32) -> Finish {
+    if w <= 480 { return Finish { quality: 82, least: 70, budget: 50 } }
+    if w <= 800 { return Finish { quality: 81, least: 66, budget: 110 } }
+    if w <= 1200 { return Finish { quality: 80, least: 62, budget: 205 } }
+    if w <= 1800 { return Finish { quality: 79, least: 56, budget: 350 } }
+    if w <= 2560 { return Finish { quality: 76, least: 52, budget: 640 } }
+    Finish { quality: 72, least: 48, budget: 1200 }
+}
+
+/// How much crispness to give back after shrinking.
+priv fn crispness_of(w: u32) -> i32 { if w <= 480 { 5 } else if w <= 800 { 4 } else if w <= 1200 { 3 } else if w <= 1800 { 2 } else { 0 } }
+
+priv fn make_steps(bytes: [u8], plan: Plan, w: u32, h: u32, widths: [u32], missing: [u32], icc: [u8], dir: str) needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.make_dir_all(dir) catch { _ => fail Refused { why: NOT_SAVED } }
+    let count = widths.len()
+    let top = widths[count - 1]
+    let made: Vec<image.Image> = [top_step(bytes, plan, top, scaled(h, top, w))?]
+    for i in 0..count {
+        let width = widths[count - 1 - i]
+        if i > 0 {
+            // From the smallest step at least twice as wide, or else the widest: small enough to be
+            // quick, large enough to keep Lanczos honest.
+            let from: u64 = 0
+            for j in 0..made.len() { if made[j].w >= width * 2 { from = j } }
+            let next = image.resize_with_cap(made[from], width, scaled(h, width, w), MAX_PIXELS) catch { _ => fail Refused { why: DAMAGED } }
+            made.push(move next)
+        }
+        if !has_width(missing, width) { continue }
+        let shrunk = w.to_u64() * 10 >= width.to_u64() * 13
+        let jpg = encode_step(made[i], width, if shrunk { crispness_of(width) } else { 0 }, icc)?
+        std.sys.Fs.write_atomic(step_path(dir, width), jpg) catch { _ => fail Refused { why: NOT_SAVED } }
+    }
+}
+
+priv fn encode_step(img: view image.Image, width: u32, crisp: i32, icc: [u8]) -> Vec<u8> fails { Refused } {
+    if crisp > 0 { encode_within(sharpen(img, crisp), finish_of(width), icc)? } else { encode_within(img, finish_of(width), icc)? }
+}
+
+priv fn encode_within(img: view image.Image, f: Finish, icc: [u8]) -> Vec<u8> fails { Refused } {
+    // A tall picture has more of everything at the same width, and may weigh more for it.
+    let area = img.w.to_f64() * img.h.to_f64()
+    let shape = std.f64.sqrt(area * 1.5) / img.w.to_f64()
+    let budget = f.budget.to_f64() * 1024.0 * std.f64.min(1.6, std.f64.max(0.8, shape))
+    let q = f.quality
+    for _ in 0..2u64 {
+        let jpg = image.jpeg_encode_420(img, q) catch { _ => fail Refused { why: DAMAGED } }
+        // Fitted Huffman tables take off a further 6 % or so.
+        let over = jpg.len().to_f64() * 0.94 / budget
+        if over <= 1.05 || q <= f.least { return finish_jpeg(jpg, icc, true) }
+        // Around these qualities a file halves for every 22 points.
+        let down = (22.0 * std.f64.log2(over)).ceil().to_u32()
+        q = if q > f.least + down { q - down } else { f.least }
+    }
+    let jpg = image.jpeg_encode_420(img, q) catch { _ => fail Refused { why: DAMAGED } }
+    finish_jpeg(jpg, icc, true)
+}
+
+/// `of * to / from`, rounded and never 0.
+priv fn scaled(of: u32, to: u32, from: u32) -> u32 {
+    let (a, b, c) = (of.to_u64(), to.to_u64(), std.num.max<u64>(1, from.to_u64()))
+    std.num.max<u64>(1, (a * b + c / 2) / c).to_u32()
+}
+
+/// The widest step, upright. The decoded source is let go on return, before the rest is made.
+priv fn top_step(bytes: [u8], plan: Plan, w: u32, h: u32) -> image.Image fails { Refused } {
+    let src = decode_source(bytes, plan)?
+    let (tw, th) = if plan.turn >= 5 { (h, w) } else { (w, h) }
+    if src.w == tw && src.h == th { return turn_upright(move src, plan.turn) }
+    let out = image.resize_with_cap(src, tw, th, MAX_PIXELS) catch { _ => fail Refused { why: DAMAGED } }
+    turn_upright(move out, plan.turn)
+}
+
+priv fn decode_source(bytes: [u8], plan: Plan) -> image.Image fails { Refused } {
+    let caps = image.Caps { max_pixels: MAX_PIXELS, max_chunks: 200_000 }
+    if plan.half { return decode_half(bytes, MAX_JPEG_PIXELS) catch { _ => fail Refused { why: DAMAGED } } }
+    let img = try {
+        if plan.jpeg { image.jpeg_decode_with(bytes, caps, image.JpegOptions {})? } else { image.decode(bytes, caps)? }
+    } catch {
+        image.Error.Unsupported => fail Refused { why: "This photo uses a rare variant of its format. Export it as a standard JPEG and replace it." },
+        image.Error.PixelLimit { .. } => fail Refused { why: "This photo is too large to develop. Export a smaller JPEG and replace it." },
+        _ => fail Refused { why: DAMAGED },
+    }
+    if !plan.alpha { return img }
+    // See-through parts are printed on white paper.
+    image.flatten_rgba(img, 0x00ff_ffff) catch { _ => fail Refused { why: DAMAGED } }
+}
+
+/// Applies a camera's orientation, 1 to 8.
+priv fn turn_upright(move src: image.Image, turn: u64) -> image.Image {
+    if turn < 2 || turn > 8 { return src }
+    let (sw, sh) = (src.w.to_u64(), src.h.to_u64())
+    let (w, h) = if turn >= 5 { (sh, sw) } else { (sw, sh) }
+    let out: Vec<u8> = Vec.filled(w * h * 4, 255)
+    for y in 0..h {
+        for x in 0..w {
+            let (sx, sy) = match turn {
+                2 => (sw - 1 - x, y),
+                3 => (sw - 1 - x, sh - 1 - y),
+                4 => (x, sh - 1 - y),
+                5 => (y, x),
+                6 => (y, sh - 1 - x),
+                7 => (sw - 1 - y, sh - 1 - x),
+                _ => (sw - 1 - y, x),
+            }
+            let from = (sy * sw + sx) * 4
+            let to = (y * w + x) * 4
+            out[to] = src.pixels[from]
+            out[to + 1] = src.pixels[from + 1]
+            out[to + 2] = src.pixels[from + 2]
+        }
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move out }
+}
+
+/// Gives back the bite that shrinking takes away. Works on brightness only, ignores differences
+/// small enough to be noise or sky, and never goes far past the brightest or darkest neighbour,
+/// so edges get no halo.
+priv fn sharpen(img: view image.Image, amount: i32) -> image.Image {
+    let (w, h) = (img.w.to_u64(), img.h.to_u64())
+    let out = image.Image { w: img.w, h: img.h, pixels: img.pixels.clone() }
+    if w < 3 || h < 3 { return out }
+    let luma: Vec<i32> = Vec.with_capacity(w * h)
+    for i in 0..w * h {
+        let p = i * 4
+        luma.push((img.pixels[p].to_i32() * 77 + img.pixels[p + 1].to_i32() * 150 + img.pixels[p + 2].to_i32() * 29 + 128) >> 8)
+    }
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let i = y * w + x
+            let (a, b, c) = (luma[i - w - 1], luma[i - w], luma[i - w + 1])
+            let (d, e, f) = (luma[i - 1], luma[i], luma[i + 1])
+            let (g, j, k) = (luma[i + w - 1], luma[i + w], luma[i + w + 1])
+            let diff = e * 12 - (a + c + g + k) - 2 * (b + d + f + j)
+            let size = if diff < 0 { -diff } else { diff }
+            if size <= 32 { continue }
+            let push = ((size - 32) * amount) >> 7
+            let low = least(least(least(b, d), least(f, j)), e) - 3
+            let high = most(most(most(b, d), most(f, j)), e) + 3
+            let want = if diff < 0 { most(e - push, low) } else { least(e + push, high) }
+            let by = want - e
+            if by == 0 { continue }
+            let p = i * 4
+            for n in 0..3u64 { out.pixels[p + n] = least(255, most(0, img.pixels[p + n].to_i32() + by)).to_u8() }
+        }
+    }
+    out
+}
+
+@inline
+priv fn least(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+@inline
+priv fn most(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+/// Shrinks so that the longer side is `long`, by plain averaging.
+priv fn fit_within(img: view image.Image, long: u32) -> image.Image fails { Refused } {
+    let (w, h) = if img.w >= img.h { (long, scaled(img.h, long, img.w)) } else { (scaled(img.w, long, img.h), long) }
+    image.resample(img, w, h, .Box) catch { _ => fail Refused { why: DAMAGED } }
+}
+
+/// A stand-in small enough to live in the page.
+priv fn blur_uri(img: view image.Image) -> str fails { Refused } {
+    let tiny = fit_within(img, std.num.min<u32>(24, std.num.max<u32>(img.w, img.h)))?
+    for q in [60u32, 45, 30, 15] {
+        let jpg = image.jpeg_encode_420(tiny, q) catch { _ => fail Refused { why: DAMAGED } }
+        let small = finish_jpeg(jpg, [], false)
+        if small.len() > 640 && q > 15 { continue }
+        let out: str = "data:image/jpeg;base64,"
+        std.enc.push_base64(mut out, small, small.len(), .Standard)
+        return out
+    }
+    ""
+}

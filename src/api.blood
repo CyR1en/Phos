@@ -1,0 +1,1054 @@
+namespace phos.api
+
+// The admin area's API. Runs on worker threads. The shapes are written down in docs and in
+// `web/admin/js/lib/api.js`; every document on the wire is a struct from `model.blood`.
+
+pub const COOKIE: str = "phos_session"
+/// Stands in for a stored password. Sending it back keeps the password.
+pub const HIDDEN: str = "••••••••"
+
+@derive(std.Json)
+priv struct SessionBody { signed_in: bool, configured: bool, name: str }
+@derive(std.Json)
+priv struct SignedIn { signed_in: bool }
+@derive(std.Json)
+priv struct Done { ok: bool = true }
+@derive(std.Json)
+priv struct Sent { sent: bool = true }
+@derive(std.Json)
+pub struct Developing { pub done: u64 = 0, pub total: u64 = 0 }
+@derive(std.Json)
+priv struct StateBody {
+    site: phos.Site
+    /// What visitors see. Nothing when that is `site` as well.
+    live: Option<phos.Site> = .None
+    has_draft: bool
+    revision: str
+    edited: str
+    published_at: i64
+    library: phos.Library
+    settings: phos.Settings
+    unread: u64
+    developing: Developing
+    name: str
+    /// After going back to an earlier version: how many of its photos are gone.
+    lost: u64 = 0
+}
+@derive(std.Json)
+priv struct DraftBody { revision: str, has_draft: bool, site: phos.Site }
+@derive(std.Json)
+priv struct PublishBody { revision: str, published_at: i64, version: phos.Version, site: phos.Site }
+@derive(std.Json)
+priv struct VersionsBody { versions: Vec<phos.Version> }
+@derive(std.Json)
+priv struct LibraryBody { library: phos.Library, developing: Developing, moved: i64 }
+/// A category after a change, without its photos. The owner's window has the library already, and all of it may
+/// be megabytes long.
+@derive(std.Json)
+priv struct CategoryBody { category: phos.Category, moved: i64 }
+/// A photo after a change, and its place in its category.
+@derive(std.Json)
+priv struct PhotoBody { photo: phos.Photo, at: u64, moved: i64 }
+@derive(std.Json)
+priv struct SettingsBody { settings: phos.Settings }
+/// The same without its wrapper. Has no default, so that an empty body cannot erase the settings.
+@derive(std.Json)
+priv struct BareSettings { smtp: phos.Smtp }
+@derive(std.Json)
+priv struct InboxBody {
+    messages: Vec<phos.Message>
+    unread: u64
+    /// There are older ones. Ask again with `?before=` and the id of the last.
+    more: bool
+    /// No new message comes in until some are deleted.
+    full: bool
+}
+@derive(std.Json)
+priv struct MessageBody { message: phos.Message, unread: u64 }
+@derive(std.Json)
+priv struct UnreadBody { unread: u64 }
+@derive(std.Json)
+priv struct BrandBody { ok: bool = true, look: str }
+
+/// How many messages one answer carries, and how much text. JSON at most doubles that.
+priv const INBOX_PAGE: u64 = 100
+priv const INBOX_BYTES: u64 = 6000000
+
+/// What a document must at least have to be taken for a site.
+@derive(std.Json)
+priv struct WholeSite { identity: phos.Identity, home: phos.Home }
+
+@derive(std.Json)
+priv struct Login { password: str = "" }
+@derive(std.Json)
+priv struct NewCategory { name: str = "" }
+@derive(std.Json)
+priv struct Order { slugs: Vec<str> = [] }
+@derive(std.Json)
+priv struct MoveTo { to: str = "" }
+@derive(std.Json)
+priv struct ReadMark { read: bool = true }
+@derive(std.Json)
+priv struct CategoryPatch {
+    name: Option<str> = .None
+    description: Option<str> = .None
+    cover: Option<str> = .None
+    offer_service: Option<bool> = .None
+}
+@derive(std.Json)
+priv struct PhotoPatch {
+    title: Option<str> = .None
+    description: Option<str> = .None
+    priority: Option<i64> = .None
+    focus_x: Option<f64> = .None
+    focus_y: Option<f64> = .None
+    /// Goes back to the point that developing found.
+    focus_auto: bool = false
+}
+
+priv fn trouble(status: u64, message: str) -> phos.Trouble { phos.Trouble { status, message: message.clone() } }
+priv fn not_found() -> phos.Trouble { trouble(404, "There is no such thing here.") }
+
+// -- Who is asking -----------------------------------------------------------
+
+/// Whether the request carries the cookie of a live session.
+pub fn signed_in(app: phos.server.App, req: http.Request) -> bool needs { std.sys.Clock } {
+    let cookie = http.Cookie.get(req.header("cookie") ?? "", COOKIE) ?? ""
+    if cookie == "" { return false }
+    let now = phos.server.unix()
+    Shared.with_mutex(app.state, { mut s => s.door.knows(cookie, now) })
+}
+
+/// Whether another website made the browser send this.
+pub fn foreign(app: phos.server.App, req: http.Request) -> bool {
+    if req.header("sec-fetch-site") is .Some(from) {
+        if from != "same-origin" && from != "none" { return true }
+    }
+    let .Some(origin) = req.header("origin") else { return false }
+    if app.config.origin != "" && origin.lower() == app.config.origin { return false }
+    let at = origin.find("://") ?? return true
+    let host = origin[at + 3..].lower()
+    host == "" || host != (req.header("host") ?? "").lower()
+}
+
+/// Refuses a request that changes something unless it comes from a signed-in owner in our own
+/// admin area. Signing in is open to strangers. Runs before the body is read.
+pub fn gate(app: phos.server.App, req: http.Request, signing_in: bool) -> Option<http.Response> needs { std.sys.Clock } {
+    if (req.header("x-phos") ?? "") != "1" {
+        return .Some(phos.server.problem(403, "This request is missing its X-Phos header."))
+    }
+    if foreign(app, req) { return .Some(phos.server.problem(403, "This request came from another website.")) }
+    if signing_in { return .None }
+    if !signed_in(app, req) { return .Some(phos.server.problem(401, "Sign in first.")) }
+    .None
+}
+
+/// The visitor's network as the proxy reports it, or empty when nobody vouches for it.
+pub fn client(app: phos.server.App, req: http.Request) -> str {
+    if !app.config.trust_proxy { return "" }
+    // The last entry is the one our own proxy added. Everything before it is up to the visitor.
+    let hops = last_value(req, "x-forwarded-for").split(",")
+    network(hops.pop() ?? "")
+}
+
+/// The value of the last header line called `name`. Some proxies add a line of their own and leave
+/// the one the visitor sent.
+pub fn last_value(req: http.Request, name: str) -> str {
+    let bytes = req.rx.view_of()
+    let at = req.head.headers.off.to_u64()
+    let end = std.num.min(at + req.head.headers.len.to_u64(), bytes.len())
+    let found = ""
+    while at < end {
+        let rest = std.bytes.Span { off: at.to_u32(), len: (end - at).to_u32() }
+        let value = http.header_in(bytes, rest, name) catch { std.NotFound {} => break }
+        let start = value.off.to_u64()
+        let stop = start + value.len.to_u64()
+        if start < at || stop > end { break }
+        found = std.text.from_utf8_lossy(bytes[start..stop])
+        at = stop
+        while at < end && bytes[at] != '\n' { at += 1 }
+        at += 1
+    }
+    found
+}
+
+/// What counts as one visitor: an IPv4 address, or the first half of an IPv6 address, because one
+/// household is given all of the second half.
+pub fn network(hop: str) -> str {
+    let a = hop.trim().lower()
+    if a.len() > 64 { return "" }
+    if a.starts_with("[") { a = a.replace("[", "").split("]").get_cloned(0) ?? "" }
+    let parts = a.split(":")
+    if parts.len() <= 2 { return parts.get_cloned(0) ?? "" }
+    if a.contains(".") { return parts.pop() ?? "" }
+    let halves = a.split("::")
+    let groups = (halves.get_cloned(0) ?? "").split(":")
+    let after = (halves.get_cloned(1) ?? "").split(":")
+    groups.retain({ g => g != "" })
+    after.retain({ g => g != "" })
+    if halves.len() > 1 { while groups.len() + after.len() < 8 { groups.push("0") } }
+    for g in after { groups.push(g.clone()) }
+    while groups.len() > 4 { let _host = groups.pop() ?? break }
+    "${std.text.join(groups, ":")}::"
+}
+
+// -- Routing -----------------------------------------------------------------
+
+/// Answers one API request. Changes arrive here only after `gate` let them through.
+pub fn handle(app: phos.server.App, req: http.Request) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process }
+{
+    try { route(app, req)? } catch {
+        phos.Trouble { status, message } => phos.server.problem(status, message),
+    }
+}
+
+priv fn route(app: phos.server.App, req: http.Request) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { phos.Trouble }
+{
+    let parts: Vec<str> = []
+    let raw: str = std.text.from_utf8_lossy(req.path())
+    for piece in raw.split("/") {
+        let text = phos.server.decoded(piece)
+        if text == "" && piece != "" { fail not_found() }
+        // No part of an address may end in a space or a dot, but the name of a folder may. The admin area adds a bar then.
+        if text.ends_with("|") { text = text[0..text.len() - 1].clone() }
+        if text != "" { parts.push(move text) }
+    }
+    let n = parts.len()
+    let a = parts.get_cloned(1) ?? ""
+    let b = parts.get_cloned(2) ?? ""
+    let c = parts.get_cloned(3) ?? ""
+    let d = parts.get_cloned(4) ?? ""
+    let read = req.method() is .Get | .Head
+    if a == "session" && n == 2 && read { return session(app, req) }
+    if a == "login" && n == 2 && req.method() is .Post { return login(app, req)? }
+    if !signed_in(app, req) { fail trouble(401, "Sign in first.") }
+    match req.method() {
+        .Get | .Head => {
+            if n == 2 && a == "state" { return phos.server.json(200, state(app)) }
+            if n == 2 && a == "versions" { return phos.server.json(200, VersionsBody { versions: phos.store.versions(app.config.dir) }) }
+            if n == 2 && a == "library" { return phos.server.json(200, library(app)) }
+            if n == 2 && a == "settings" { return phos.server.json(200, SettingsBody { settings: settings(app) }) }
+            if n == 2 && a == "messages" { return phos.server.json(200, inbox(app, phos.server.query(req, "before"))) }
+        }
+        .Post => {
+            if n == 2 && a == "logout" { return logout(app, req) }
+            if n == 2 && a == "publish" { return phos.server.json(200, publish(app, seen(req)?)?) }
+            if n == 4 && a == "versions" && c == "restore" { return phos.server.json(200, restore(app, seen(req)?, b)?) }
+            if n == 3 && a == "library" && b == "rescan" { return phos.server.json(200, rescan(app)?) }
+            if n == 2 && a == "categories" { return phos.server.json(200, add_category(app, body<NewCategory>(req)?)?) }
+            if n == 5 && a == "photos" && d == "move" { return phos.server.json(200, move_photo(app, "$b/$c", body<MoveTo>(req)?)?) }
+            if n == 5 && a == "photos" && d == "develop" { return phos.server.json(200, develop_again(app, "$b/$c")?) }
+            if n == 3 && a == "scene" && b == "preview" { return scene(app, body<phos.Scene>(req)?) }
+            if n == 3 && a == "settings" && b == "test-mail" { return test_mail(app)? }
+        }
+        .Put => {
+            if n == 2 && a == "draft" {
+                // Every part of a site has a default, so `{}` would pass for an empty site.
+                let _whole = body<WholeSite>(req)?
+                return phos.server.json(200, save(app, seen(req)?, body<phos.Site>(req)?)?)
+            }
+            if n == 3 && a == "categories" && b == "order" { return phos.server.json(200, order(app, body<Order>(req)?)?) }
+            if n == 4 && a == "photos" {
+                if phos.server.query(req, "replace") == "1" { return phos.server.json(200, replace(app, "$b/$c", req.body_bytes())?) }
+                return phos.server.json(201, upload(app, b, c, req.body_bytes())?)
+            }
+            if n == 2 && a == "settings" {
+                return phos.server.json(200, save_settings(app, sent_settings(req)?)?)
+            }
+            if n == 3 && a == "brand" { return brand(app, b, req.body_bytes())? }
+        }
+        .Patch => {
+            if n == 3 && a == "categories" { return phos.server.json(200, edit_category(app, b, body<CategoryPatch>(req)?)?) }
+            if n == 4 && a == "photos" { return phos.server.json(200, edit_photo(app, "$b/$c", body<PhotoPatch>(req)?)?) }
+            if n == 3 && a == "messages" { return phos.server.json(200, mark(app, b, body<ReadMark>(req)?.read)?) }
+        }
+        .Delete => {
+            if n == 2 && a == "draft" { return phos.server.json(200, discard(app, seen(req)?)?) }
+            if n == 3 && a == "categories" { return phos.server.json(200, drop_category(app, b)?) }
+            if n == 4 && a == "photos" { return phos.server.json(200, drop_photo(app, "$b/$c")?) }
+            if n == 3 && a == "messages" { return phos.server.json(200, forget(app, b)?) }
+            if n == 3 && a == "brand" { return unbrand(app, b)? }
+        }
+        _ => {}
+    }
+    fail not_found()
+}
+
+priv fn body<T: std.Json>(req: http.Request) -> T fails { phos.Trouble } {
+    std.json.decode_bytes<T>(req.body_bytes()) catch {
+        std.json.Bad => fail trouble(400, "That request was not understood. Reload the page and try again."),
+    }
+}
+
+/// Settings arrive as `{settings:{smtp}}` or as `{smtp}`.
+priv fn sent_settings(req: http.Request) -> phos.Settings fails { phos.Trouble } {
+    let wrapped = body<SettingsBody>(req) catch {
+        phos.Trouble { .. } => {
+            let bare = body<BareSettings>(req)?
+            SettingsBody { settings: phos.Settings { smtp: bare.smtp.clone() } }
+        }
+    }
+    wrapped.settings.clone()
+}
+
+// -- Signing in --------------------------------------------------------------
+
+priv fn session(app: phos.server.App, req: http.Request) -> http.Response needs { std.sys.Clock } {
+    let inside = signed_in(app, req)
+    phos.server.json(200, Shared.with_mutex(app.state, { mut s =>
+        SessionBody { signed_in: inside, configured: s.door.is_open(), name: s.live.identity.name.clone() }
+    }))
+}
+
+priv fn login(app: phos.server.App, req: http.Request) -> http.Response
+    needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { phos.Trouble }
+{
+    let given = body<Login>(req)?
+    if given.password.len() > 1024 { fail trouble(400, "That password is too long.") }
+    let from = client(app, req)
+    let now = phos.server.unix()
+    match Shared.with_mutex(app.state, { mut s => s.door.attempt(given.password, from, now) }) {
+        .Welcome => {
+            let random = std.sys.Random.bytes(32) catch { std.os.Errno { .. } => fail trouble(500, "The server has no randomness to make a session from. Try again.") }
+            let cookie = std.enc.hex_str(random)
+            Shared.with_mutex(app.state, { mut s => s.door.admit(cookie, now) })
+            phos.server.log("signed in")
+            phos.server.json(200, SignedIn { signed_in: true }).with_header("Set-Cookie", set_cookie(app, cookie, phos.auth.SESSION_SECONDS.to_u64()))
+        }
+        .Wrong => {
+            phos.server.log("wrong password")
+            let failed = Shared.with_mutex(app.state, { mut s => s.door.failures() })
+            if from == "" && failed == 10 {
+                phos.server.log("many attempts to sign in are failing, so everyone has to wait between attempts. Behind a reverse proxy, set TRUST_PROXY=1 to slow down only the sender.")
+            }
+            fail trouble(401, "That password is not right.")
+        }
+        .Later(seconds) => {
+            let unit = if seconds == 1 { "second" } else { "seconds" }
+            phos.server.problem(429, "Too many attempts. Wait $seconds $unit and try again.").with_header("Retry-After", "$seconds")
+        }
+        .Off => {
+            fail trouble(503, app.config.admin_off)
+        }
+    }
+}
+
+priv fn set_cookie(app: phos.server.App, value: str, age: u64) -> str {
+    http.Cookie.format(COOKIE, value, http.CookieOptions { http_only: true, secure: app.config.https, same_site: .Strict, path: "/", max_age: .Some(age) }) ?? ""
+}
+
+priv fn logout(app: phos.server.App, req: http.Request) -> http.Response {
+    let cookie = http.Cookie.get(req.header("cookie") ?? "", COOKIE) ?? ""
+    Shared.with_mutex(app.state, { mut s => s.door.dismiss(cookie) })
+    phos.server.json(200, SignedIn { signed_in: false }).with_header("Set-Cookie", set_cookie(app, "", 0))
+}
+
+// -- The site ----------------------------------------------------------------
+
+priv fn progress(s: phos.server.State) -> Developing { Developing { done: s.developed, total: s.developed + s.waiting() } }
+
+priv fn hidden(settings: phos.Settings) -> phos.Settings {
+    let out = settings.clone()
+    if out.smtp.pass != "" { out.smtp.pass = HIDDEN.clone() }
+    out
+}
+
+priv fn unread(s: phos.server.State) -> u64 {
+    let n: u64 = 0
+    for m in s.messages { if !m.read { n += 1 } }
+    n
+}
+
+priv fn state(app: phos.server.App) -> StateBody {
+    Shared.with_mutex(app.state, { mut s => StateBody {
+        site: s.desk_site(),
+        live: if s.draft is .Some(_) { .Some(s.live.clone()) } else { .None },
+        has_draft: s.draft.is_some(),
+        revision: "${s.revision}",
+        edited: "${s.edited}",
+        published_at: s.published_at,
+        library: s.library.clone(),
+        settings: hidden(s.settings),
+        unread: unread(s),
+        developing: progress(s),
+        name: s.live.identity.name.clone(),
+    } })
+}
+
+/// The revision that the sender has in front of them.
+priv fn seen(req: http.Request) -> str fails { phos.Trouble } {
+    let mark = (req.header("if-match") ?? "").trim_matches("\"")
+    if mark == "" { fail trouble(428, "This request does not say which version it changes. Reload the page and try again.") }
+    mark
+}
+
+/// Refuses to change, publish or drop a draft that somebody edited since the sender has seen it. Photos that
+/// moved since do not count, because every document that arrives here follows them. Call with the desk held.
+priv fn agree(app: phos.server.App, seen: str) fails { phos.Trouble } {
+    if seen == "*" { return }
+    let n = std.num.parse_u64(seen) ?? 0
+    let (edited, now) = Shared.with_mutex(app.state, { mut s => (s.edited, s.revision) })
+    if n < edited || n > now { fail trouble(409, "This site was changed in another window. Nothing was saved or published here.") }
+}
+
+/// Makes `next` the draft, or drops the draft when that is what visitors see already. Call with the desk
+/// held.
+priv fn keep_draft(app: phos.server.App, move next: phos.Site) -> DraftBody needs { std.sys.Fs } fails { phos.Trouble } {
+    let live = Shared.with_mutex(app.state, { mut s => s.live.clone() })
+    let news = !phos.store.same(next, live)
+    if news { phos.store.save_draft(app.config.dir, next)? } else { phos.store.discard_draft(app.config.dir)? }
+    Shared.with_mutex(app.state, { mut s => {
+        s.draft = if news { .Some(next.clone()) } else { .None }
+        s.was_edited()
+        DraftBody { revision: "${s.revision}", has_draft: news, site: next.clone() }
+    } })
+}
+
+/// Brings a document from outside up to date: a step of undo, or an old version. Returns how many of its
+/// photos are gone. Call with the desk held.
+priv fn bring_up(app: phos.server.App, mut site: phos.Site) -> u64 needs { std.sys.Stdio } {
+    let (moves, lib) = Shared.with_mutex(app.state, { mut s => (s.moves.clone(), s.library.clone()) })
+    let _named = phos.server.find_folders(mut site, lib)
+    let gone = phos.moves.lost(site, moves, lib)
+    let _any = phos.moves.catch_up(mut site, moves)
+    gone
+}
+
+/// Lets the documents of a site from 1.x find their folders as soon as there are photos to go by. Call with
+/// the desk held.
+priv fn settle_names(app: phos.server.App) needs { std.sys.Fs, std.sys.Stdio } fails { phos.Trouble } {
+    let (live, draft, lib) = Shared.with_mutex(app.state, { mut s => (s.live.clone(), s.draft.clone(), s.library.clone()) })
+    if !phos.server.find_folders(mut live, lib) { return }
+    if draft is .Some(d) {
+        let copy = d.clone()
+        let _named = phos.server.find_folders(mut copy, lib)
+        phos.store.save_draft(app.config.dir, copy)?
+        draft = .Some(move copy)
+    }
+    phos.store.save_live(app.config.dir, live)?
+    Shared.with_mutex(app.state, { mut s => {
+        s.live = live.clone()
+        s.draft = draft.clone()
+        s.revision += 1
+        s.changed()
+    } })
+}
+
+priv fn save(app: phos.server.App, seen: str, move site: phos.Site) -> DraftBody needs { std.sys.Fs, std.sys.Stdio } fails { phos.Trouble } {
+    let cuts: Vec<str> = []
+    let neat = phos.store.tidied(move site, mut cuts)
+    if cuts.get_view(0) is .Some(why) { fail trouble(422, "$why Nothing is saved until that fits.") }
+    Shared.with_mutex(app.desk, { mut _d => {
+        agree(app, seen)?
+        let _gone = bring_up(app, mut neat)
+        keep_draft(app, neat.clone())?
+    } })
+}
+
+priv fn discard(app: phos.server.App, seen: str) -> StateBody needs { std.sys.Fs } fails { phos.Trouble } {
+    Shared.with_mutex(app.desk, { mut _d => {
+        agree(app, seen)?
+        phos.store.discard_draft(app.config.dir)?
+        Shared.with_mutex(app.state, { mut s => {
+            s.draft = .None
+            s.was_edited()
+        } })
+    } })
+    state(app)
+}
+
+priv fn publish(app: phos.server.App, seen: str) -> PublishBody needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    let done = Shared.with_mutex(app.desk, { mut _d => {
+        agree(app, seen)?
+        let site = Shared.with_mutex(app.state, { mut s => s.desk_site() })
+        let version = phos.store.publish(app.config.dir, mut site)?
+        Shared.with_mutex(app.state, { mut s => {
+            s.live = site.clone()
+            s.draft = .None
+            s.was_edited()
+            s.published_at = version.at
+            s.changed()
+            PublishBody { revision: "${s.revision}", published_at: version.at, version: version.clone(), site: site.clone() }
+        } })
+    } })
+    phos.server.log("published")
+    done
+}
+
+priv fn restore(app: phos.server.App, seen: str, id: str) -> StateBody needs { std.sys.Fs, std.sys.Stdio } fails { phos.Trouble } {
+    let lost = Shared.with_mutex(app.desk, { mut _d => {
+        agree(app, seen)?
+        let site = phos.store.version(app.config.dir, id)?
+        let gone = bring_up(app, mut site)
+        let _draft = keep_draft(app, move site)?
+        gone
+    } })
+    let now = state(app)
+    now.lost = lost
+    now
+}
+
+priv fn scene(app: phos.server.App, one: phos.Scene) -> http.Response {
+    let (site, lib) = Shared.with_mutex(app.state, { mut s => (s.desk_site(), s.library.clone()) })
+    // `clean` works on whole sites, so the scene travels in one.
+    let carrier = phos.Site { home: phos.Home { scenes: [one.clone()] } }
+    let neat = phos.store.clean(move carrier)
+    let h = http.HtmlBuf.new()
+    if neat.home.scenes.get_view(0) is .Some(s) { phos.view.scene(mut h, s, lib, site.look) }
+    http.Response.text(200, (move h).finish().into_str()).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", phos.server.PRIVATE)
+}
+
+// -- Photos ------------------------------------------------------------------
+
+priv fn library(app: phos.server.App) -> LibraryBody {
+    Shared.with_mutex(app.state, { mut s => LibraryBody { library: s.library.clone(), developing: progress(s), moved: phos.moves.last(s.moves) } })
+}
+
+priv fn photo_body(app: phos.server.App, id: str) -> PhotoBody fails { phos.Trouble } {
+    let found: Option<PhotoBody> = Shared.with_mutex(app.state, { mut s => {
+        let out: Option<PhotoBody> = .None
+        for c in s.library.categories {
+            for i in 0..c.photos.len() {
+                if c.photos.get_view(i) is .Some(p) && p.id == id { out = .Some(PhotoBody { photo: p.to_owned(), at: i, moved: phos.moves.last(s.moves) }) }
+            }
+        }
+        out
+    } })
+    let .Some(body) = move found else { fail trouble(404, "That photo no longer exists.") }
+    body
+}
+
+priv fn category_body(app: phos.server.App, slug: str) -> CategoryBody fails { phos.Trouble } {
+    let c = known_category(app, slug)?
+    c.photos = []
+    CategoryBody { category: move c, moved: Shared.with_mutex(app.state, { mut s => phos.moves.last(s.moves) }) }
+}
+
+/// Writes the library if it has news. It is only a memory of what developing found out, and everything
+/// in it can be found out again, so it does not have to be on disk before the owner gets an answer.
+pub fn save_dirty_library(app: phos.server.App) needs { std.sys.Fs, std.sys.Stdio } {
+    if !Shared.with_mutex(app.state, { mut s => s.library_dirty }) { return }
+    Shared.with_mutex(app.desk, { mut _d => {
+        let lib = Shared.with_mutex(app.state, { mut s => {
+            s.library_dirty = false
+            s.library.clone()
+        } })
+        try { phos.store.save_library(app.config.dir, lib)? } catch {
+            phos.Trouble { message, .. } => phos.server.log("the photo library was not saved: $message"),
+        }
+    } })
+}
+
+/// Reads all photo folders again, and gives photos that could not be developed another chance. Call with
+/// the desk held.
+priv fn look_again(app: phos.server.App) needs { std.sys.Fs, std.sys.Stdio } fails { phos.Trouble } {
+    let known = Shared.with_mutex(app.state, { mut s => s.library.clone() })
+    let gone = phos.server.lost(app.config.cache, known)
+    phos.server.forget(mut known, gone)
+    phos.server.forgive(mut known)
+    // Here as well, so that from now on a photo with a key is one that has its files.
+    Shared.with_mutex(app.state, { mut s => phos.server.forget(mut s.library, gone) })
+    let fresh = phos.library.scan(app.config.photos, known)?
+    Shared.with_mutex(app.state, { mut s => {
+        if s.waiting() == 0 { s.developed = 0 }
+        for c in mut fresh.categories { catch_developed(mut c, s.library) }
+        s.library = fresh.clone()
+        s.library_dirty = true
+        s.changed()
+    } })
+    settle_names(app)?
+}
+
+/// Reads some folders again, for example after a photo came or went. Call with the desk held.
+priv fn look_into(app: phos.server.App, slugs: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } {
+    let known = Shared.with_mutex(app.state, { mut s => s.library.clone() })
+    for slug in slugs {
+        try {
+            let fresh = phos.library.scan_category(app.config.photos, slug, known)?
+            Shared.with_mutex(app.state, { mut s => {
+                if s.waiting() == 0 { s.developed = 0 }
+                catch_developed(mut fresh, s.library)
+                let _there = s.put_category(fresh)
+                s.library_dirty = true
+                s.changed()
+            } })
+        } catch { phos.Trouble { message, .. } => phos.server.log(message) }
+    }
+}
+
+/// Photos may have finished developing while their folder was read. `c` takes over what is known by now
+/// about the same files.
+priv fn catch_developed(mut c: phos.Category, now: phos.Library) {
+    let done: Map<str, phos.Photo> = Map.new()
+    for one in now.categories {
+        if one.slug != c.slug { continue }
+        for p in one.photos { if p.key != "" || p.problem != "" { done.insert(p.id.clone(), p.clone()) } }
+    }
+    for p in mut c.photos {
+        if p.key != "" || p.problem != "" { continue }
+        if done.get_view(p.id) is .Some(was) && was.key != "" && phos.library.same_file(p, was) { phos.library.take_over(mut p, was) }
+    }
+}
+
+/// Takes the words of a category from its `_meta.yaml` as it is now. Call with the desk held.
+priv fn take_words(app: phos.server.App, slug: str) needs { std.sys.Fs } fails { phos.Trouble } {
+    let c = known_category(app, slug)?
+    phos.library.read_words(app.config.photos, mut c)?
+    Shared.with_mutex(app.state, { mut s => {
+        catch_developed(mut c, s.library)
+        let _there = s.put_category(c)
+        s.library_dirty = true
+        s.changed()
+    } })
+}
+
+priv fn rescan(app: phos.server.App) -> LibraryBody needs { std.sys.Fs, std.sys.Stdio } fails { phos.Trouble } {
+    Shared.with_mutex(app.desk, { mut _d => look_again(app)? })
+    library(app)
+}
+
+/// `category/file` as a photo that exists.
+priv fn known_photo(app: phos.server.App, id: str) -> phos.Photo fails { phos.Trouble } {
+    let found: Option<phos.Photo> = Shared.with_mutex(app.state, { mut s => s.photo(id) })
+    let .Some(p) = move found else { fail trouble(404, "That photo no longer exists.") }
+    p
+}
+
+priv fn known_category(app: phos.server.App, slug: str) -> phos.Category fails { phos.Trouble } {
+    let found: Option<phos.Category> = Shared.with_mutex(app.state, { mut s => s.category(slug) })
+    let .Some(c) = move found else { fail trouble(404, "That category no longer exists.") }
+    c
+}
+
+/// What the owner wrote, without space around it. Refused rather than cut when it is too long.
+priv fn fitting(text: Option<str>, most: u64, what: str) -> Option<str> fails { phos.Trouble } {
+    let .Some(t) = text else { return .None }
+    let flat = t.trim()
+    if phos.store.is_longer(flat, most) { fail trouble(422, "$what is longer than ${phos.store.thousands(most)} characters. Nothing is saved until that fits.") }
+    .Some(flat)
+}
+
+priv fn named(text: Option<str>) -> Option<str> fails { phos.Trouble } {
+    let name = fitting(text, 200, "The name of the category")?
+    if name is .Some(n) && n == "" { fail trouble(400, "Give the category a name.") }
+    name
+}
+
+priv fn add_category(app: phos.server.App, wish: NewCategory) -> CategoryBody needs { std.sys.Fs } fails { phos.Trouble } {
+    let name = named(.Some(wish.name.clone()))? ?? ""
+    Shared.with_mutex(app.desk, { mut _d => {
+        // New categories go last.
+        let last: i64 = 0
+        Shared.with_mutex(app.state, { mut s => { for c in s.library.categories { if c.order < 100000 { last = std.num.max(last, c.order) } } } })
+        let slug = phos.library.create_category(app.config.photos, name, last + 1)?
+        let made = phos.library.scan_category(app.config.photos, slug, phos.Library {})?
+        Shared.with_mutex(app.state, { mut s => {
+            s.library.categories.push(made.clone())
+            s.library_dirty = true
+            s.changed()
+        } })
+        category_body(app, slug)?
+    } })
+}
+
+priv fn order(app: phos.server.App, wish: Order) -> LibraryBody needs { std.sys.Fs, std.sys.Stdio } fails { phos.Trouble } {
+    Shared.with_mutex(app.desk, { mut _d => {
+        let lib = Shared.with_mutex(app.state, { mut s => s.library.clone() })
+        let sorted: Vec<phos.Category> = []
+        for slug in wish.slugs {
+            for c in lib.categories { if c.slug == slug && !holds(sorted, slug) { sorted.push(c.clone()) } }
+        }
+        for c in lib.categories { if !holds(sorted, c.slug) { sorted.push(c.clone()) } }
+        let written: Vec<phos.Category> = []
+        let place: i64 = 0
+        for c in sorted {
+            place += 1
+            if c.order == place { continue }
+            phos.library.edit_category(app.config.photos, c.slug, phos.library.CategoryWords { order: .Some(place) }) catch {
+                why => {
+                    // Half an order is no order. Go back to the one before.
+                    for one in written {
+                        phos.library.edit_category(app.config.photos, one.slug, phos.library.CategoryWords { order: .Some(one.order) }) catch {
+                            phos.Trouble { message, .. } => phos.server.log(message),
+                        }
+                    }
+                    fail why
+                }
+            }
+            written.push(c.clone())
+        }
+        Shared.with_mutex(app.state, { mut s => {
+            // Only the order: photos may have finished developing since `lib` was read.
+            for c in mut s.library.categories {
+                for i in 0..sorted.len() { if sorted.get_view(i) is .Some(one) && one.slug == c.slug { c.order = i.to_i64() + 1 } }
+            }
+            s.library.categories.sort_by { a, b => a.order.cmp(b.order) }
+            s.library_dirty = true
+            s.changed()
+        } })
+    } })
+    library(app)
+}
+
+priv fn holds(list: Vec<phos.Category>, slug: str) -> bool {
+    for c in list { if c.slug == slug { return true } }
+    false
+}
+
+priv fn edit_category(app: phos.server.App, slug: str, wish: CategoryPatch) -> CategoryBody needs { std.sys.Fs } fails { phos.Trouble } {
+    let words = phos.library.CategoryWords {
+        name: named(wish.name)?,
+        description: fitting(wish.description, phos.store.PARAGRAPH, "The description of the category")?,
+        offer_service: wish.offer_service,
+    }
+    Shared.with_mutex(app.desk, { mut _d => {
+        let c = known_category(app, slug)?
+        if wish.cover is .Some(id) {
+            let file = ""
+            for p in c.photos { if p.id == id { file = p.file.clone() } }
+            if file == "" && id != "" { fail trouble(400, "The cover has to be a photo of this category.") }
+            words.cover = .Some(move file)
+        }
+        phos.library.edit_category(app.config.photos, slug, words)?
+        take_words(app, slug)?
+        category_body(app, slug)?
+    } })
+}
+
+priv fn upload(app: phos.server.App, category: str, file: str, bytes: [u8]) -> PhotoBody needs { std.sys.Fs, std.sys.Stdio } fails { phos.Trouble } {
+    if !safe_name(file) { fail trouble(400, "That file name cannot be used. Rename the file and try again.") }
+    Shared.with_mutex(app.desk, { mut _d => {
+        let _there = known_category(app, category)?
+        let id = phos.library.add_photo(app.config.photos, category, file, bytes)?
+        // Listed even when its folder cannot be read right now. Developing finds out the rest.
+        put_known(app, phos.Photo { id: id.clone(), category: category.clone(), file: id[category.len() + 1..].clone() })
+        look_into(app, [category.clone()])
+        photo_body(app, id)?
+    } })
+}
+
+pub fn safe_name(file: str) -> bool {
+    if file == "" || file.len() > 1000 || file.starts_with(".") { return false }
+    let bytes: [u8] = file
+    for b in bytes { if b < 32 || b == '/' || b == '\\' || b == 127 { return false } }
+    true
+}
+
+priv fn edit_photo(app: phos.server.App, id: str, wish: PhotoPatch) -> PhotoBody needs { std.sys.Fs } fails { phos.Trouble } {
+    let words = phos.library.PhotoWords {
+        title: fitting(wish.title, phos.store.LINE, "The title of the photo")?,
+        description: fitting(wish.description, phos.store.PARAGRAPH, "The description of the photo")?,
+    }
+    if wish.priority is .Some(n) { words.priority = .Some(std.num.clamp(n, 0i64, 1000i64)) }
+    Shared.with_mutex(app.desk, { mut _d => {
+        let now = known_photo(app, id)?
+        if wish.focus_auto { words.focus = .Some(.Found) }
+        else if wish.focus_x is .Some(_) || wish.focus_y is .Some(_) {
+            words.focus = .Some(.Own(percent(wish.focus_x ?? now.focus_x), percent(wish.focus_y ?? now.focus_y)))
+        }
+        phos.library.edit_photo(app.config.photos, id, words)?
+        take_words(app, now.category)?
+        photo_body(app, id)?
+    } })
+}
+
+priv fn percent(x: f64) -> f64 { if x.is_nan() { 50.0 } else if x < 0.0 { 0.0 } else if x > 100.0 { 100.0 } else { x } }
+
+/// Tries a photo again that could not be developed.
+priv fn develop_again(app: phos.server.App, id: str) -> PhotoBody fails { phos.Trouble } {
+    let now = known_photo(app, id)?
+    if now.problem != "" {
+        Shared.with_mutex(app.state, { mut s => {
+            if s.waiting() == 0 { s.developed = 0 }
+            now.problem = ""
+            now.key = ""
+            let _there = s.put_photo(now)
+            s.library_dirty = true
+        } })
+    }
+    photo_body(app, id)?
+}
+
+priv fn drop_photo(app: phos.server.App, id: str) -> LibraryBody needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    Shared.with_mutex(app.desk, { mut _d => {
+        let gone = known_photo(app, id)?
+        relocate(app, id, "", phos.library.place_in_trash(app.config.photos, id)?, "")?
+        look_into(app, [gone.category.clone()])
+    } })
+    library(app)
+}
+
+priv fn drop_category(app: phos.server.App, slug: str) -> LibraryBody needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    Shared.with_mutex(app.desk, { mut _d => {
+        let _there = known_category(app, slug)?
+        relocate(app, "$slug/", "", phos.library.place_in_trash(app.config.photos, "$slug/")?, "")?
+    } })
+    library(app)
+}
+
+priv fn move_photo(app: phos.server.App, id: str, wish: MoveTo) -> PhotoBody needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    Shared.with_mutex(app.desk, { mut _d => {
+        let old = known_photo(app, id)?
+        let _there = known_category(app, wish.to)?
+        if old.category == wish.to { return photo_body(app, id)? }
+        let next = phos.library.place_in(app.config.photos, id, wish.to)?
+        relocate(app, id, next, "", "")?
+        look_into(app, [old.category.clone(), wish.to.clone()])
+        photo_body(app, next)?
+    } })
+}
+
+/// Adds `p` to the library, or puts it in the place of the one with the same id.
+priv fn put_known(app: phos.server.App, p: phos.Photo) {
+    Shared.with_mutex(app.state, { mut s => {
+        if !s.put_photo(p) { for c in mut s.library.categories { if c.slug == p.category { c.photos.push(p.clone()) } } }
+        s.library_dirty = true
+        s.changed()
+    } })
+}
+
+/// Puts another file in the place of a photo, which keeps its words and every place that shows it.
+priv fn replace(app: phos.server.App, id: str, bytes: [u8]) -> PhotoBody
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { phos.Trouble }
+{
+    let photos = app.config.photos.clone()
+    let category = known_photo(app, id)?.category
+    let temp = phos.library.put_aside(photos, category, bytes)?
+    try {
+        // Developed first, so that a file that is no good never takes the place of one that is. One at a
+        // time, because it takes a lot of memory. The desk stays free meanwhile.
+        let trial = phos.Photo { id: "$category/$temp", category: category.clone(), file: temp.clone() }
+        let made: Option<phos.Photo> = Shared.with_mutex(app.darkroom, { mut _d => phos.server.develop_apart(app, trial) })
+        let .Some(done) = move made else { fail trouble(503, "Phos is stopping. Try again in a minute.") }
+        if done.problem != "" || done.key == "" { fail trouble(422, "The photo was not replaced. ${done.problem}") }
+        Shared.with_mutex(app.desk, { mut _d => {
+            let next = put_in_place(app, id, temp, done, bytes)?
+            photo_body(app, next)?
+        } })
+    } catch {
+        why => {
+            phos.library.drop_aside(photos, category, temp)
+            fail why
+        }
+    }
+}
+
+/// Lets the file `temp`, which was developed as `done`, take the place of a photo. Returns the id it has
+/// now. Call with the desk held.
+priv fn put_in_place(app: phos.server.App, id: str, temp: str, done: phos.Photo, bytes: [u8]) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble }
+{
+    let photos = app.config.photos.clone()
+    let old = known_photo(app, id)?
+    let next = phos.library.place_of_new(photos, id, bytes)?
+    let bin = phos.library.place_in_trash(photos, id)?
+    if next == id { phos.library.swap_file(photos, id, temp, bin)? } else { relocate(app, id, next, bin, temp)? }
+    let now = known_photo(app, next)?
+    phos.library.take_over(mut now, done)
+    put_known(app, now)
+    look_into(app, [old.category.clone()])
+    next
+}
+
+/// Moves, renames or deletes a photo, and lets every document follow it. Either all of that happens or
+/// nothing does, whatever goes wrong; see `phos.moves`. `temp` is the file that takes its place when it is
+/// replaced. Call with the desk held.
+priv fn relocate(app: phos.server.App, from: str, to: str, bin: str, temp: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    settle_names(app)?
+    let list = Shared.with_mutex(app.state, { mut s => s.moves.clone() })
+    let m = phos.moves.plan(list, from, to, bin, std.sys.Clock.wall().ns / 1000000)
+    phos.store.save_moves(app.config.dir, phos.moves.with(list, m))?
+    let clean = false
+    try {
+        clean = if temp == "" { phos.library.carry_out(app.config.photos, m)? } else { phos.library.exchange(app.config.photos, m, temp)? }
+    } catch {
+        why => {
+            // Nothing has changed. If this cannot be written down now, the next start sees it.
+            phos.store.save_moves(app.config.dir, list) catch { phos.Trouble { .. } => {} }
+            fail why
+        }
+    }
+    // It has happened, and from here on nothing may fail. Whatever cannot be saved now is made up for at
+    // the next start, because every document says how far it has followed.
+    m.step = if clean { "done" } else { "moved" }
+    let next = phos.moves.with(list, m)
+    let (live, draft) = Shared.with_mutex(app.state, { mut s => (s.live.clone(), s.draft.clone()) })
+    let live_changed = phos.moves.catch_up(mut live, next)
+    let draft_changed = false
+    if draft is .Some(d) {
+        let copy = d.clone()
+        draft_changed = phos.moves.catch_up(mut copy, next)
+        draft = .Some(move copy)
+    }
+    Shared.with_mutex(app.state, { mut s => {
+        s.moves = next.clone()
+        phos.moves.follow(mut s.library, m)
+        s.live = live.clone()
+        s.draft = draft.clone()
+        if live_changed || draft_changed { s.revision += 1 }
+        s.library_dirty = true
+        s.changed()
+    } })
+    try {
+        phos.store.save_moves(app.config.dir, next)?
+        if live_changed { phos.store.save_live(app.config.dir, live)? }
+        if draft_changed && draft is .Some(d) { phos.store.save_draft(app.config.dir, d)? }
+    } catch {
+        phos.Trouble { message, .. } => phos.server.log("$message Phos will try again at the next start."),
+    }
+}
+
+/// Starts developing a photo again whose developed files are gone, for example because the cache folder
+/// was emptied. `width` is the one that somebody asked for in vain.
+pub fn develop_lost(app: phos.server.App, key: str, width: str) {
+    Shared.with_mutex(app.state, { mut s => {
+        let any = false
+        for c in mut s.library.categories {
+            for p in mut c.photos {
+                if p.key != key { continue }
+                let real = false
+                for w in p.widths { if "$w" == width { real = true } }
+                if real {
+                    p.key = ""
+                    any = true
+                }
+            }
+        }
+        if any {
+            s.library_dirty = true
+            s.changed()
+        }
+    } })
+}
+
+// -- Settings and messages ---------------------------------------------------
+
+priv fn settings(app: phos.server.App) -> phos.Settings { Shared.with_mutex(app.state, { mut s => hidden(s.settings) }) }
+
+priv fn save_settings(app: phos.server.App, move wish: phos.Settings) -> SettingsBody needs { std.sys.Fs } fails { phos.Trouble } {
+    if phos.contact.settings_problem(wish.smtp) is .Some(why) { fail trouble(400, why) }
+    Shared.with_mutex(app.desk, { mut _d => {
+        let next = wish.clone()
+        if next.smtp.pass == HIDDEN { next.smtp.pass = Shared.with_mutex(app.state, { mut s => s.settings.smtp.pass.clone() }) }
+        phos.store.save_settings(app.config.dir, next)?
+        Shared.with_mutex(app.state, { mut s => { s.settings = next.clone() } })
+    } })
+    SettingsBody { settings: settings(app) }
+}
+
+priv fn test_mail(app: phos.server.App) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio } fails { phos.Trouble }
+{
+    let (smtp, name) = Shared.with_mutex(app.state, { mut s => (s.settings.smtp.clone(), s.live.identity.name.clone()) })
+    if smtp.host == "" { fail trouble(400, "Add your mail server first.") }
+    let letter = phos.Message { at: phos.server.unix(), name: "Phos", text: "This is a test message from $name. If you can read it, mail works." }
+    if phos.contact.send(app, smtp, letter) is .Some(why) { fail trouble(400, why) }
+    phos.server.json(200, Sent {})
+}
+
+/// The newest messages, or those after the one called `before`.
+priv fn inbox(app: phos.server.App, before: str) -> InboxBody {
+    Shared.with_mutex(app.state, { mut s => {
+        let from: u64 = 0
+        if before != "" {
+            // One that was deleted meanwhile leads to the end, never to the same page again.
+            from = s.messages.len()
+            for i in 0..s.messages.len() { if s.messages.get_view(i) is .Some(m) && m.id == before { from = i + 1 } }
+        }
+        let messages = page_of(s.messages, from, INBOX_PAGE, INBOX_BYTES)
+        InboxBody { more: from + messages.len() < s.messages.len(), messages, unread: unread(s), full: phos.contact.is_full(s.messages) }
+    } })
+}
+
+/// Up to `count` messages from `from` on that fit into `most` bytes of text, and always at least one. A
+/// flood of long letters must not make the inbox too large to open.
+pub fn page_of(all: Vec<phos.Message>, from: u64, count: u64, most: u64) -> Vec<phos.Message> {
+    let out: Vec<phos.Message> = []
+    let size: u64 = 0
+    for i in from..std.num.max(from, all.len()) {
+        let .Some(m) = all.get_view(i) else { break }
+        size += m.text.len() + m.name.len() + m.email.len()
+        if !out.is_empty() && (size > most || out.len() == count) { break }
+        out.push(m.to_owned())
+    }
+    out
+}
+
+/// Writes the messages. Call with the desk held.
+pub fn keep_messages(app: phos.server.App) needs { std.sys.Fs } fails { phos.Trouble } {
+    phos.store.save_messages(app.config.dir, Shared.with_mutex(app.state, { mut s => s.messages.clone() }))?
+}
+
+priv fn mark(app: phos.server.App, id: str, read: bool) -> MessageBody needs { std.sys.Fs } fails { phos.Trouble } {
+    Shared.with_mutex(app.desk, { mut _d => {
+        let next = Shared.with_mutex(app.state, { mut s => s.messages.clone() })
+        let found: Option<phos.Message> = .None
+        for m in mut next {
+            if m.id == id {
+                m.read = read
+                found = .Some(m.clone())
+            }
+        }
+        let .Some(message) = move found else { fail trouble(404, "That message no longer exists.") }
+        phos.store.save_messages(app.config.dir, next)?
+        Shared.with_mutex(app.state, { mut s => {
+            s.messages = next.clone()
+            MessageBody { message: message.clone(), unread: unread(s) }
+        } })
+    } })
+}
+
+priv fn forget(app: phos.server.App, id: str) -> UnreadBody needs { std.sys.Fs } fails { phos.Trouble } {
+    Shared.with_mutex(app.desk, { mut _d => {
+        let next = Shared.with_mutex(app.state, { mut s => s.messages.clone() })
+        next.retain({ m => m.id != id })
+        phos.store.save_messages(app.config.dir, next)?
+        Shared.with_mutex(app.state, { mut s => {
+            s.messages = next.clone()
+            UnreadBody { unread: unread(s) }
+        } })
+    } })
+}
+
+// -- Logo and icon -----------------------------------------------------------
+
+/// Stores the owner's logo or icon.
+priv fn brand(app: phos.server.App, which: str, bytes: [u8]) -> http.Response needs { std.sys.Fs, std.sys.Stdio } fails { phos.Trouble } {
+    if which != "logo" && which != "favicon" { fail not_found() }
+    if bytes.is_empty() { fail trouble(400, "That file is empty.") }
+    if bytes.len() > 2097152 { fail trouble(413, "That file is larger than 2 MB.") }
+    let kind = phos.server.brand_kind(bytes)
+    if kind == "" { fail trouble(415, "Use an SVG or PNG file.") }
+    if phos.server.brand_problem(bytes) is .Some(why) { fail trouble(415, why) }
+    Shared.with_mutex(app.desk, { mut _d => {
+        let dir = std.path.join(app.config.dir, "brand")
+        let other = std.path.join(dir, if kind == "svg" { "$which.png" } else { "$which.svg" })
+        try {
+            std.sys.Fs.make_dir_all(dir)?
+            // The new one first: when it cannot be written, the old one stays.
+            phos.store.put_file(dir, "$which.$kind", bytes, phos.store.PUBLIC)?
+            if std.sys.Fs.exists(other)? { std.sys.Fs.remove(other)? }
+        } catch {
+            e => fail phos.store.trouble(e, "save that file"),
+        }
+    } })
+    phos.server.load_brand(app)
+    phos.server.json(200, BrandBody { look: phos.server.brand_look(app, which) })
+}
+
+/// Goes back to the logo or icon of Phos.
+priv fn unbrand(app: phos.server.App, which: str) -> http.Response needs { std.sys.Fs, std.sys.Stdio } fails { phos.Trouble } {
+    if which != "logo" && which != "favicon" { fail not_found() }
+    Shared.with_mutex(app.desk, { mut _d => {
+        for ext in ["svg", "png"] {
+            let path = std.path.join(app.config.dir, "brand/$which.$ext")
+            try { if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? } } catch {
+                e => fail phos.store.trouble(e, "remove that file"),
+            }
+        }
+    } })
+    phos.server.load_brand(app)
+    phos.server.json(200, BrandBody { look: phos.server.brand_look(app, which) })
+}

@@ -1,0 +1,89 @@
+namespace phos.hero_tests
+
+priv fn photo(id: str, category: str, priority: i64) -> phos.Photo {
+    phos.Photo { id: id.clone(), category: category.clone(), key: id.replace("/", "-"), widths: [480, 1200], width: 3000, height: 2000, priority }
+}
+
+priv fn library() -> phos.Library {
+    phos.Library {
+        categories: [
+            phos.Category { slug: "a", photos: [photo("a/1.jpg", "a", 0), photo("a/2.jpg", "a", 0), photo("a/3.jpg", "a", 0)] },
+            phos.Category { slug: "b", photos: [photo("b/1.jpg", "b", 5), phos.Photo { id: "b/new.jpg", category: "b" }, photo("b/2.jpg", "b", 0)] },
+        ],
+    }
+}
+
+priv fn page(site: phos.Site, lib: phos.Library, logo: str) -> str {
+    phos.view.home(site, lib, phos.view.Ask { path: "/", logo: logo.clone() })
+}
+
+test "the owner's first photo fills the screen, then the highest priority does" {
+    let site = phos.Site {}
+    assert phos.view.hero_photo(site, library()) == "b/1.jpg"
+    site.home.hero.photos = ["gone/x.jpg", "a/2.jpg"]
+    assert phos.view.hero_photo(site, library()) == "a/2.jpg"
+    assert phos.view.hero_photo(phos.Site {}, phos.Library {}) == ""
+}
+
+test "the prints around it: the owner's own, then every category in turn, never one twice" {
+    let site = phos.Site {}
+    site.home.hero.photos = ["a/1.jpg", "b/2.jpg", "b/2.jpg", "b/new.jpg"]
+    let round = phos.view.hero_company(site, library(), "a/1.jpg")
+    assert std.text.join(round, " ") == "b/2.jpg b/1.jpg a/2.jpg a/3.jpg"
+}
+
+test "photos that a scene is about to show come last" {
+    let site = phos.Site {}
+    site.home.scenes = [phos.Scene { id: "s", desktop: [phos.Layer { photo: "a/1.jpg", w: 10.0, h: 10.0 }] }]
+    let round = phos.view.hero_company(site, library(), "b/1.jpg")
+    assert std.text.join(round, " ") == "a/2.jpg a/3.jpg b/2.jpg a/1.jpg"
+}
+
+test "a hero that stays still has no other prints" {
+    let site = phos.Site {}
+    let html = page(site, library(), "")
+    assert html.contains("data-effect=\"step-back\"")
+    assert html.count("class=\"hero__other\"") == 4
+    site.home.hero.effect = "still"
+    assert page(site, library(), "").count("class=\"hero__other\"") == 0
+    site.home.hero.effect = "step-back"
+    site.look.motion = "calm"
+    assert page(site, library(), "").contains("data-effect=\"still\"")
+}
+
+test "without photos there are still words and a way on" {
+    let html = page(phos.Site {}, phos.Library {}, "")
+    assert html.contains("class=\"hero__title\"><span class=\"display\" style=\"--m:")
+    assert html.contains("href=\"/galleries/\"")
+    assert !html.contains("class=\"hero__print\"")
+    assert html.contains("data-effect=\"still\"") && !html.contains("on-photo")
+}
+
+test "the logo and the name stand at the top, or the one of them the owner wants" {
+    let site = phos.Site {}
+    site.identity.name = "Ada & Co"
+    let mark = "<svg class=\"sign__mark\""
+    let own = "<span class=\"sign__logo sign__logo--ink\" style=\"--logo:url(/logo.svg)\"><img src=\"/logo.svg\" alt=\"\"></span>"
+    // The mark of Phos, until the owner has a logo.
+    assert page(site, library(), "").contains("<a class=\"mast__name sign sign--both\" style=\"--wide:")
+    assert page(site, library(), "").contains("\" href=\"/\" aria-current=\"page\">$mark")
+    assert page(site, library(), "").contains("<span class=\"sign__name\">Ada &amp; Co</span></a>")
+    assert page(site, library(), "ink").contains("$own<span class=\"sign__name\">Ada &amp; Co</span></a>")
+    assert !page(site, library(), "ink").contains(mark)
+    // A logo alone still says the name to a screen reader.
+    site.identity.sign = "logo"
+    assert page(site, library(), "ink").contains("$own<span class=\"vh\">Ada &amp; Co</span></a>")
+    assert !page(site, library(), "ink").contains("fonts/name.woff2")
+    site.identity.sign = "name"
+    let html = page(site, library(), "ink")
+    assert html.contains("<span class=\"sign__name\">Ada &amp; Co</span></a>") && html.contains("fonts/name.woff2")
+    assert !html.contains("sign__logo") && !html.contains(mark)
+}
+
+test "a name cannot end or hide the page's structured data" {
+    let site = phos.Site {}
+    site.about.name = "<!--<script></script>"
+    let html = phos.view.about(site, library(), phos.view.Ask { path: "/about/" })
+    assert html.contains("application/ld+json")
+    assert html.contains("\\u003c!--\\u003cscript>") && !html.contains("<!--<script")
+}

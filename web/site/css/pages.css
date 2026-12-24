@@ -1,0 +1,292 @@
+/* About, contact and the "not found" page. */
+
+:is([data-page="contact"], [data-page="missing"]) > main { padding-top: 0; }
+
+/* The line that `.whole` fits the longest word into is the column these stand in. */
+.about__name, .write__heading, .room__heading {
+  --room-w: 100cqi;
+  text-wrap: balance;
+  margin: 0;
+}
+
+/* -- About --------------------------------------------------------------- */
+
+.about {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  display: grid;
+}
+.about__photo { margin: 0; }
+.about__print { display: block; width: 100%; height: auto; background-size: cover; }
+.about__words {
+  container-type: inline-size;
+  min-width: 0;
+  padding: clamp(2rem, 6vw, 4rem) var(--gutter, 1.25rem) var(--section, 6rem);
+}
+.about__name { --size: clamp(4rem, 9.5vw, 10rem); }
+.about__intro { max-width: 26em; margin: clamp(1.25rem, 2.5vw, 2.25rem) 0 0; }
+.about__intro::first-letter { text-transform: uppercase; }
+.about__bio { margin-top: clamp(1.75rem, 3vw, 2.75rem); }
+.about__mail {
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-top: 1.5rem;
+  overflow-wrap: anywhere;
+  text-underline-offset: .25em;
+}
+
+/* The light of the photo, thrown on a dark page. On white paper it would only look like a stain. */
+.about__light {
+  --fall: light-dark(transparent, var(--tone, #888));
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(38% 34% at 58% 36%, light-dark(transparent, color-mix(in srgb, var(--bright, #888) 40%, transparent)), transparent),
+    radial-gradient(closest-side, color-mix(in srgb, var(--fall) 58%, transparent), color-mix(in srgb, var(--fall) 30%, transparent) 42%, color-mix(in srgb, var(--fall) 9%, transparent) 74%, transparent);
+  opacity: .62;
+}
+.about__light { inset: 20% -30% -10%; }
+
+@media (min-width: 60em) {
+  /* The print hangs from the top right corner of the window, as tall as the window, uncropped. */
+  [data-page="about"] > main:has(> .about--tall, > .about--wide) { padding-top: 0; }
+  .about--tall { grid-template-columns: minmax(0, 1fr) auto; }
+  .about--tall .about__photo {
+    grid-area: 1 / 2;
+    position: sticky;
+    top: 0;
+    align-self: start;
+    width: min(56vw, calc(100svh * var(--ratio)));
+  }
+  .about--tall .about__words {
+    grid-area: 1 / 1;
+    align-self: end;
+    padding-block: 9rem clamp(5rem, 14svh, 8rem);
+    padding-right: clamp(2rem, 5vw, 6rem);
+  }
+  .about--tall .about__light { inset: -30% -5% -10% -5%; }
+
+  .about--wide .about__photo { justify-self: end; width: min(100% - 14rem, calc(64svh * var(--ratio))); }
+  .about--wide .about__words {
+    display: grid;
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    column-gap: clamp(2rem, 6vw, 7rem);
+    padding-top: clamp(1.75rem, 4vh, 3rem);
+    align-items: start;
+  }
+  .about--wide .about__name { --room-w: calc((100cqi - clamp(2rem, 6vw, 7rem)) * 7 / 12); grid-row: 1 / span 4; }
+  .about--wide .about__intro { margin-top: .6rem; }
+  .about--wide .about__light { inset: 0 -20% 0 -20%; }
+}
+.about--none .about__words { padding-top: clamp(8rem, 24svh, 16rem); }
+
+/* The light crosses from the photo to the words as the page scrolls. */
+@supports (animation-timeline: scroll()) {
+  @media screen and (prefers-reduced-motion: no-preference) {
+    :root:not([data-motion="still"], [data-motion="calm"]) .about__light {
+      animation: about-light linear both;
+      animation-timeline: scroll(root);
+      animation-range: 0 100svh;
+    }
+  }
+}
+@keyframes about-light {
+  from { transform: translateX(9%) scale(.86); }
+  to { transform: translateX(-9%) scale(1.1); }
+}
+
+/* Gear: a plain list, set large. */
+.gear { display: grid; gap: 1.25rem clamp(2rem, 6vw, 6rem); padding-block: clamp(3rem, 9vh, 7rem); }
+.gear__title { color: var(--ink-2); }
+.gear__list { --size: var(--step-head); font-weight: 300; line-height: 1.25; letter-spacing: -.022em; }
+@media (min-width: 60em) { .gear { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); column-gap: clamp(2rem, 6vw, 7rem); align-items: baseline; }
+  .gear__list { --room-w: calc((100vw - 2 * var(--gutter) - clamp(2rem, 6vw, 7rem)) * 5 / 12); } }
+
+.about__invite {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 2rem clamp(2rem, 6vw, 6rem);
+  padding-block: var(--section, 8rem);
+}
+.about__ask { --size: var(--step-title); flex: 1 1 8em; min-width: min(100%, var(--word, 1) * 1em); max-width: max(11em, var(--word, 1) * 1em); margin: 0; text-wrap: balance; }
+
+/* -- Contact ------------------------------------------------------------- */
+
+.write { position: relative; isolation: isolate; display: grid; color: var(--ink, #fff); }
+.write > * { grid-area: 1 / 1; min-width: 0; }
+.write__stage {
+  position: sticky;
+  top: 0;
+  z-index: -1;
+  height: 100lvh;
+  overflow: clip;
+  background: var(--shade, #000);
+}
+.write__photo { display: block; width: 100%; height: 100%; object-fit: cover; object-position: var(--focus, 50% 50%); background-size: cover; }
+.write__stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  --deep: color-mix(in srgb, var(--shade, #000) 45%, #000);
+  background: linear-gradient(color-mix(in srgb, var(--deep) 82%, transparent), transparent 62%), rgb(0 0 0 / var(--dim, 0));
+}
+.write__body {
+  display: grid;
+  align-content: end;
+  gap: clamp(2rem, 5svh, 3.5rem);
+  box-sizing: border-box;
+  min-height: 100svh;
+  padding: 7rem var(--gutter, 1.25rem) 8rem;
+}
+.write__intro { container-type: inline-size; min-width: 0; }
+.write__heading { --size: clamp(3.25rem, 8vw, 8.5rem); }
+.write__text { max-width: 36rem; margin: 1.25rem 0 0; }
+.write__ways { max-width: 36rem; display: flex; flex-wrap: wrap; gap: 0 1.75rem; list-style: none; margin: 1rem 0 0; padding: 0; }
+.write__way { display: inline-flex; align-items: center; min-height: 44px; color: inherit; overflow-wrap: anywhere; text-underline-offset: .25em; }
+
+/* The lift keeps white words readable even where the photo behind is pure white. */
+.write__pane { --g-lift: .9; box-sizing: border-box; min-width: 0; width: 100%; max-width: 36rem; padding: clamp(1.25rem, 4vw, 2.5rem); }
+.write__form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.4rem; margin: 0; }
+.write__form[hidden], .write__sent[hidden] { display: none; }
+.write__trap { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.field { display: grid; }
+.field__label { font-size: var(--step-small, .9375rem); color: var(--ink, #fff); }
+.field__input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  padding: .35rem 0 .55rem;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--ink, #fff) 62%, transparent);
+  border-radius: 0;
+  background: none;
+  color: var(--ink, #fff);
+  font: inherit;
+  font-size: max(16px, var(--step-lede, 1.25rem));
+  outline: 0;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.field__input--long { min-height: 6.5rem; max-height: 40svh; resize: vertical; field-sizing: content; line-height: 1.4; }
+.field__input:hover { border-bottom-color: var(--ink, #fff); }
+.field__input:focus-visible { border-bottom-color: var(--ink, #fff); box-shadow: 0 2px var(--ink, #fff); }
+.field__input[aria-invalid="true"] { border-bottom: 2px dashed var(--ink, #fff); }
+.field__input:-webkit-autofill { -webkit-text-fill-color: var(--ink, #fff); transition: background-color 1e6s; }
+.field__help { margin: .5rem 0 0; font-size: var(--step-small, .9375rem); }
+
+.write__send { justify-self: start; background: var(--ink, #fff); color: var(--paper, #000); }
+.write__send[aria-disabled="true"] { cursor: progress; opacity: 1; }
+/* Light crosses the button while the message is on its way. */
+.write__send[data-state="sending"] { position: relative; overflow: clip; }
+.write__send[data-state="sending"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(106deg, transparent 30%, color-mix(in srgb, var(--paper, #000) 34%, transparent) 50%, transparent 70%);
+  transform: translateX(-100%);
+  animation: write-pass 1.3s var(--ease-in-out, ease-in-out) infinite;
+}
+[data-motion="still"] .write__send::after { display: none; }
+@keyframes write-pass { to { transform: translateX(100%); } }
+.write__trouble { margin: 0; }
+.write__trouble:empty { display: none; }
+.write__sent { display: grid; gap: 1rem; outline: 0; }
+.write__sent p { margin: 0; }
+.write__thanks { text-wrap: balance; }
+.write__again { display: inline-flex; align-items: center; min-height: 44px; color: inherit; text-underline-offset: .25em; }
+
+/* A sent message comes into focus where the form was. */
+@media screen and (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="still"]) .write__sent[data-fresh] { animation: write-focus var(--slow, 700ms) var(--ease-out, ease-out); }
+}
+@keyframes write-focus { from { opacity: 0; filter: blur(10px); } }
+
+@media (min-width: 60em) {
+  /* The photo reaches past the right edge, so its subject stands clear of the form. */
+  .write__photo { width: 120%; max-width: none; }
+  .write__stage::after { background: linear-gradient(90deg, color-mix(in srgb, var(--deep) 80%, transparent), transparent 68%), rgb(0 0 0 / var(--dim, 0)); }
+  .write__body { padding-top: 8rem; }
+}
+@media (min-width: 60em) and (max-height: 62em) {
+  .write__body { gap: 1.75rem; padding-block: 6.5rem 6.5rem; }
+  .write__heading { --size: clamp(3rem, 5.5vw, 5.5rem); }
+  .write__form { gap: 1rem; }
+  .field__input--long { min-height: 4.5rem; }
+}
+.write--bare .write__pane { padding-inline: 0; }
+
+/* -- Not found ----------------------------------------------------------- */
+
+.room { position: relative; isolation: isolate; display: grid; min-height: 100svh; overflow: clip; background: #000; color: var(--ink, #fff); }
+.room__stage { position: absolute; inset: 0; z-index: -1; container-type: size; overflow: clip; }
+.room__photo { position: absolute; inset: 0; width: 100%; max-width: none; height: 100%; object-fit: cover; object-position: var(--focus, 50% 50%); background-size: cover; }
+.room__light { display: none; }
+/* Shade for the site's name. */
+.room__stage::after { content: ""; position: absolute; inset: 0 0 auto; height: 13rem; background: linear-gradient(rgb(0 0 0 / .64) 5.5rem, transparent); }
+.room__words {
+  container-type: inline-size;
+  align-self: end;
+  width: 100%;
+  min-width: 0;
+  padding-block: 11rem max(8rem, 15svh);
+  /* Words stay readable wherever the light goes. */
+  background: linear-gradient(to top, color-mix(in srgb, var(--shade, #000) 22%, #000) 3rem, rgb(0 0 0 / .74) 45%, rgb(0 0 0 / .56) calc(100% - 10rem), transparent);
+}
+.room__heading { --size: clamp(3.25rem, 9vw, 9.5rem); max-width: max(9em, var(--word, 1) * 1em); }
+.room__text { max-width: 30em; margin: 1.25rem 0 0; }
+.room__out { margin-top: 2rem; }
+
+@media screen and (scripting: enabled) and (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="still"]) .room__stage > .room__photo { opacity: .1; }
+  /* Light from a high window, raking across the photo: a wide slanted band with soft edges, and
+     the shadow of one glazing bar. The band moves sideways by --x and the photo inside it moves
+     back by as much, so the photo stands still. Only transforms change. */
+  :root:not([data-motion="still"]) .room__light {
+    --half: clamp(10rem, 23vw, 34rem);
+    --w: calc(2.2 * var(--half) + 30cqh);
+    display: block;
+    position: absolute;
+    top: 0;
+    left: calc(var(--w) / -2);
+    width: var(--w);
+    height: 100%;
+    overflow: clip;
+    transform: translate3d(var(--x, 60cqw), 0, 0);
+    will-change: transform;
+    --rake: linear-gradient(106deg,
+      transparent calc(50% - var(--half)),
+      rgb(0 0 0 / .12) calc(50% - .84 * var(--half)),
+      rgb(0 0 0 / .5) calc(50% - .62 * var(--half)),
+      rgb(0 0 0 / .9) calc(50% - .42 * var(--half)),
+      #000 calc(50% - .3 * var(--half)),
+      #000 calc(50% + .1 * var(--half)),
+      rgb(0 0 0 / .5) calc(50% + .165 * var(--half)),
+      rgb(0 0 0 / .5) calc(50% + .195 * var(--half)),
+      rgb(0 0 0 / .95) calc(50% + .26 * var(--half)),
+      rgb(0 0 0 / .84) calc(50% + .46 * var(--half)),
+      rgb(0 0 0 / .4) calc(50% + .68 * var(--half)),
+      rgb(0 0 0 / .1) calc(50% + .87 * var(--half)),
+      transparent calc(50% + var(--half)));
+    -webkit-mask: var(--rake) no-repeat;
+    mask: var(--rake) no-repeat;
+    /* Safari lets a hairline of photo through at the mask's fractional edge. */
+    clip-path: inset(0 2px);
+  }
+  .room__seen {
+    inset: 0 auto auto calc(var(--w) / 2);
+    width: 100cqw;
+    height: 100cqh;
+    transform: translate3d(calc(var(--x, 60cqw) * -1), 0, 0);
+    will-change: transform;
+  }
+}

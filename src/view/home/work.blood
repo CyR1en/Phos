@@ -1,0 +1,114 @@
+namespace phos.view
+
+/// Selected photographs hung from one line, like prints drying in a darkroom.
+pub fn work_section(mut h: http.HtmlBuf, home: phos.Home, lib: phos.Library) {
+    let ids = if home.work.photos.is_empty() { home_mixed(lib, home.hero.photos, 8) } else { home.work.photos.clone() }
+    let total: u64 = 0
+    let shown: u64 = 0
+    // Lengths are in hundredths of the viewport height. A 16:10 window stands in for the parts
+    // that depend on its width, which only sets how far a photo drifts inside its frame.
+    let lead = 62.0
+    let gap = 9.0
+    let sum = 0.0
+    let run = lead
+    let photos = photos_in(lib, ids)
+    for p in photos {
+        let w = home_hang(p, shown) * home_ratio(p)
+        sum = sum + w
+        run = run + w + gap
+        shown += 1
+    }
+    for c in lib.categories { for p in c.photos { if p.key != "" { total += 1 } } }
+    if shown == 0 { return }
+    run = run + 60.0
+
+    h.raw("<section class=\"work\" aria-labelledby=\"work-heading\" style=\"--sum:${num(sum)};--count:$shown\"><div class=\"work__stage\"><div class=\"work__scroller\" tabindex=\"0\" role=\"group\" aria-labelledby=\"work-heading\"><div class=\"work__strip\">")
+    let heading = if home.work.heading == "" { "Selected work" } else { home.work.heading.clone() }
+    // About how high the text stands: what is left is for the heading.
+    let lines = home.work.text.len() / 58 + 1
+    let say = if home.work.text == "" { "" } else { " style=\"--say:${num(lines.to_f64() * 2.15 + 1.25)}rem\"" }
+    h.raw("<div class=\"work__lead\"$say><h2 class=\"work__heading display\" id=\"work-heading\"${fitted_name(heading)}>")
+    h.text(heading)
+    h.raw("</h2>")
+    if home.work.text != "" { h.elem("p", [("class", "work__text lede quiet")], home.work.text) }
+    h.raw("</div><ul class=\"work__frames\" data-view-set=\"work\">")
+    let at = lead
+    let i: u64 = 0
+    for p in photos {
+        let tall = home_hang(p, i)
+        let w = tall * home_ratio(p)
+        let middle = (at + w / 2.0) * 100.0 / run
+        at = at + w + gap
+        home_frame(mut h, p, tall, middle)
+        i += 1
+    }
+    h.raw("</ul>")
+    if total > shown {
+        h.raw("<a class=\"work__all\" href=\"/photos/all/\">All&nbsp;${home_photographs(total)}</a>")
+    }
+    h.raw("</div></div></div></section>\n")
+}
+
+priv fn home_frame(mut h: http.HtmlBuf, p: phos.Photo, tall: f64, middle: f64) {
+    let r = home_ratio(p)
+    h.raw("<li class=\"work__frame\" style=\"--h:${num(tall)};--r:${num(r)};--at:${pct(middle)}\"><figure><a class=\"work__photo\"${view_attrs(p, "")}>")
+    img(mut h, p, Img { sizes: "(min-width: 60rem) ${num(tall * r * 1.12)}vh, 80vw", class: "work__img" })
+    h.raw("</a>")
+    let e = p.exposure
+    let engraved = [e.focal.clone(), e.aperture.clone(), e.shutter.clone(), e.iso.clone()]
+    let any = false
+    for part in engraved { if part != "" { any = true } }
+    if any || p.title != "" {
+        h.raw("<figcaption class=\"work__caption\">")
+        if p.title != "" { h.elem("span", [("class", "work__title")], p.title) }
+        if any {
+            h.raw("<span class=\"work__record mark\">")
+            for part in engraved { if part != "" { h.elem("span", [], part); h.raw(" ") } }
+            h.raw("</span>")
+        }
+        h.raw("</figcaption>")
+    }
+    h.raw("</figure></li>")
+}
+
+priv fn home_ratio(p: phos.Photo) -> f64 {
+    if p.width == 0 || p.height == 0 { return 1.0 }
+    let r = p.width.to_f64() / p.height.to_f64()
+    if r < 0.4 { 0.4 } else if r > 3.0 { 3.0 } else { r }
+}
+
+/// How far a photo hangs down, in hundredths of the viewport height. Neighbours differ.
+priv fn home_hang(p: phos.Photo, i: u64) -> f64 {
+    let r = home_ratio(p)
+    let step = i % 4
+    if r < 0.95 { return if step == 0 { 66.0 } else if step == 1 { 53.0 } else if step == 2 { 62.0 } else { 47.0 } }
+    let tall = if step == 0 { 58.0 } else if step == 1 { 47.0 } else if step == 2 { 61.0 } else { 52.0 }
+    if tall * r > 88.0 { 88.0 / r } else { tall }
+}
+
+/// Up to `want` photo ids taken from the categories in turn, upright and wide by turns, leaving
+/// out the ones the hero already shows as long as there are others.
+pub fn home_mixed(lib: phos.Library, used: Vec<str>, want: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for pass in 0..2 {
+        loop {
+            let before = out.len()
+            for c in lib.categories {
+                if out.len() >= want { return out }
+                let upright = out.len() % 2 == 0
+                let pick = ""
+                let second = ""
+                for p in c.photos {
+                    if p.key == "" || out.contains(p.id) { continue }
+                    if pass == 0 && used.contains(p.id) { continue }
+                    if (p.height > p.width) == upright { if pick == "" { pick = p.id.clone() } }
+                    else if second == "" { second = p.id.clone() }
+                }
+                if pick == "" { pick = second }
+                if pick != "" { out.push(pick) }
+            }
+            if out.len() == before { break }
+        }
+    }
+    out
+}

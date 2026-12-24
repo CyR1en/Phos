@@ -1,0 +1,43 @@
+namespace phos.view
+
+/// The end of the page: the last photograph fills the window in the dark, and light crosses it as
+/// the visitor scrolls. First a narrow slit passes, the way a shutter's curtains scan the film,
+/// then the light comes and stays, and the words follow in plain ink.
+pub fn invite_section(mut h: http.HtmlBuf, home: phos.Home, lib: phos.Library) {
+    let words = home.invite
+    let id = words.photo.clone()
+    if find(lib, id).is_none() {
+        id = ""
+        for one in home.hero.photos { if find(lib, one).is_some() { id = one.clone() } }
+        if id == "" { for one in home_mixed(lib, [], 1) { id = one.clone() } }
+    }
+    if words.heading == "" && words.text == "" && words.button == "" { return }
+    let .Some(p) = find(lib, id) else {
+        h.raw("<section class=\"invite invite--plain\">")
+        home_invite_words(mut h, words)
+        h.raw("</section>\n")
+        return
+    }
+    h.raw("<section class=\"invite invite--lit on-photo\" style=\"--tone:${p.tone};--shade:${home_shade(p)};--bright:${num(luma_words(p))}\"><div class=\"invite__stage\">")
+    img(mut h, p, Img { sizes: covering(p, 45.0), class: "invite__photo", alt: .Some("") })
+    h.raw("<div class=\"invite__shade\"></div><canvas class=\"invite__night\" aria-hidden=\"true\"></canvas><canvas class=\"invite__flare\" aria-hidden=\"true\"></canvas>")
+    home_invite_words(mut h, words)
+    h.raw("</div></section>\n")
+}
+
+priv fn home_invite_words(mut h: http.HtmlBuf, words: phos.Invite) {
+    let size = if words.heading.len() <= 26 { "short" } else if words.heading.len() <= 60 { "middle" } else { "long" }
+    h.raw("<div class=\"invite__words wrap\">")
+    if words.heading != "" {
+        h.raw("<h2 class=\"invite__heading invite__heading--$size display whole\" style=\"${longest_word(words.heading)}\">")
+        h.text(words.heading)
+        h.raw("</h2>")
+    }
+    if words.text != "" || words.button != "" {
+        h.raw("<div class=\"invite__act\">")
+        if words.text != "" { h.elem("p", [("class", "invite__text lede")], words.text) }
+        button(mut h, "/contact/", words.button, "invite__button")
+        h.raw("</div>")
+    }
+    h.raw("</div>")
+}

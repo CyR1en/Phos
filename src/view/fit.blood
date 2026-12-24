@@ -1,0 +1,138 @@
+namespace phos.view
+
+// How large words can be in the room they have. The server knows how wide every letter runs, so it can say how wide a line
+// must be, in parts of the size of the type, for a text to take one line, or two, or three. The style sheet divides the room
+// by these numbers, and the best of the results is the largest size that fits. No script measures anything.
+
+/// What stands between two places where a line may break: how wide it is, and how wide the space after it.
+@derive(Copy)
+priv struct Piece {
+    ink: f64
+    gap: f64
+}
+
+/// A little more than the letters need, for the ones that come from another typeface.
+priv const SPARE: f64 = 1.03
+/// A longer word may break anywhere, or it alone would make the others tiny.
+priv const LONG: f64 = 11.0
+priv const MOST_LINES: u64 = 20
+
+/// The `style` of a headline, starting with a space. The style sheet says how much room there is: `--room-w` by `--room-h`,
+/// with lines `--lh` high. `--fit` is the largest size at which `text` stays inside. `--m` is how wide a line may become, in
+/// the size of the type, so that a short headline keeps its shape and a long one takes about three lines; `--fit` counts on
+/// that and `--free` does not. `--calm` makes a long text smaller before it has to be.
+pub fn fitted(text: str) -> str {
+    let pieces = pieces_of(text)
+    let measure = std.num.max(9.0, least(pieces, 3) * SPARE)
+    " style=\"--m:${num(measure)};--calm:${num(calm(text, 14.0, 0.5))};--fit:${best_size(pieces, measure)};--free:${best_size(pieces, 1.0e9)}\""
+}
+
+/// The same for a name that may take as many lines as it needs: only `--free`.
+pub fn fitted_name(text: str) -> str { " style=\"--free:${best_size(pieces_of(text), 1.0e9)}\"" }
+
+/// The largest size for the room there is, among all numbers of lines that are no wider than `most`.
+priv fn best_size(pieces: Vec<Piece>, most: f64) -> str {
+    let sizes: Vec<str> = []
+    let before: f64 = 1.0e9
+    for n in 1..MOST_LINES + 1 {
+        let width = std.num.max(least(pieces, n) * SPARE, 0.5)
+        // More lines do not make the longest word any shorter.
+        if width > before - 0.01 { break }
+        before = width
+        if width <= most { sizes.push("min(var(--room-w)/${num(width)},var(--room-h)/${n}/var(--lh))") }
+    }
+    "max(${std.text.join(sizes, ",")})"
+}
+
+/// For the `style` of a heading: `--word` is how wide its longest word runs, in the size of the type. `.whole` in base.css
+/// makes the type no larger than what lets that word stay on one line. Some headings are set a little wider than `.display`.
+pub fn longest_word(text: str) -> str { "--word:${num(std.num.max(least(pieces_of(text), 1000) * 1.07, 1.0))}" }
+
+/// How wide `text` runs on one line, in the size of the type.
+pub fn run_length(text: str) -> f64 { std.num.max(least(pieces_of(text), 1) * SPARE, 1.0) }
+
+/// 1 for a text no longer than `from`, and less the longer it is, so that it covers about as much of a photo. `from` is
+/// measured in the size of the type.
+pub fn calm(text: str, from: f64, least_of_all: f64) -> f64 {
+    let run: f64 = 0.0
+    for p in pieces_of(text) { run += p.ink + p.gap }
+    if run <= from { 1.0 } else { std.num.max((from / run).sqrt(), least_of_all) }
+}
+
+priv fn pieces_of(text: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let word: f64 = 0.0
+    for c in text.chars() {
+        let code = c.to_u64()
+        if code <= 32 {
+            if word > 0.0 { out.push(Piece { ink: word, gap: run_of(32) }) }
+            word = 0.0
+            continue
+        }
+        // These end a line and never begin one, so they belong to what is before them.
+        let closes = code == 0x3001 || code == 0x3002 || code == 0x300d || code == 0x300f || code == 0xff01 || code == 0xff09 || code == 0xff0c || code == 0xff1a || code == 0xff1b || code == 0xff1f
+        if closes && word == 0.0 && (try out.pop()).ok() is .Some(last) {
+            out.push(Piece { ink: last.ink + run_of(code), gap: 0.0 })
+            continue
+        }
+        // Chinese and Japanese break between any two characters.
+        let alone = code >= 0x2e80 && !closes
+        if word > 0.0 && (alone || word > LONG) {
+            out.push(Piece { ink: word, gap: 0.0 })
+            word = 0.0
+        }
+        word += run_of(code)
+        if alone || code == 45 || code == 0x2013 || code == 0x2014 {
+            out.push(Piece { ink: word, gap: 0.0 })
+            word = 0.0
+        }
+    }
+    if word > 0.0 { out.push(Piece { ink: word, gap: 0.0 }) }
+    out
+}
+
+/// The least width in which the pieces take no more than `lines` lines.
+priv fn least(pieces: Vec<Piece>, lines: u64) -> f64 {
+    let low: f64 = 0.0
+    let high: f64 = 0.0
+    for p in pieces {
+        low = std.num.max(low, p.ink)
+        high += p.ink + p.gap
+    }
+    if lines_at(pieces, low) <= lines { return low }
+    for _step in 0..18 {
+        let middle = (low + high) / 2.0
+        if lines_at(pieces, middle) <= lines { high = middle } else { low = middle }
+    }
+    high
+}
+
+priv fn lines_at(pieces: Vec<Piece>, room: f64) -> u64 {
+    let lines: u64 = 1
+    let at: f64 = 0.0
+    for p in pieces {
+        if at > 0.0 && at + p.ink > room + 0.0001 {
+            lines += 1
+            at = 0.0
+        }
+        at += p.ink + p.gap
+    }
+    lines
+}
+
+/// How wide a letter runs in the type of `.display`, at a size of 1.
+priv fn run_of(code: u64) -> f64 {
+    if code >= 0x20 && code <= 0x7e { return HEADLINE[code - 0x20].to_f64() / 1000.0 }
+    let capital = (code >= 0xc0 && code <= 0xde) || (code >= 0x391 && code <= 0x3a9) || (code >= 0x410 && code <= 0x42f)
+    if capital { 0.68 } else if code < 0x2e80 { 0.56 } else if code < 0x1f000 { 0.97 } else { 1.35 }
+}
+
+/// From the space to the tilde, in thousandths, measured in web/fonts/commissioner.woff2 with the spacing of `.display`.
+priv const HEADLINE: [u64; 95] = [
+    154, 191, 316, 641, 521, 827, 689, 158, 338, 338, 430, 548, 187, 384, 191, 257,
+    611, 385, 513, 528, 558, 535, 566, 483, 566, 566, 191, 191, 528, 528, 528, 383,
+    842, 645, 604, 648, 701, 556, 536, 697, 714, 235, 249, 627, 533, 916, 720, 780,
+    585, 780, 631, 545, 599, 693, 641, 974, 639, 605, 629, 325, 256, 325, 564, 357,
+    562, 485, 554, 459, 538, 490, 336, 503, 535, 214, 213, 496, 212, 842, 541, 559,
+    559, 549, 364, 414, 369, 520, 473, 761, 491, 476, 454, 347, 221, 347, 528,
+]

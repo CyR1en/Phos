@@ -1,0 +1,77 @@
+namespace phos
+
+/// `phos render SITE.json LIBRARY.json PATH [CAT] [--sent] [--preview]` prints one page. It exits
+/// with 4 when the page is the "not found" page.
+priv fn render_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let site: Site = std.json.decode_bytes<Site>(std.sys.Fs.read(args.get_cloned(1) ?? "")?)?
+        let lib: Library = std.json.decode_bytes<Library>(std.sys.Fs.read(args.get_cloned(2) ?? "")?)?
+        let sent = false
+        let preview = false
+        for a in args {
+            if a == "--sent" { sent = true }
+            if a == "--preview" { preview = true }
+        }
+        let cat = args.get_cloned(4) ?? ""
+        let ask = phos.view.Ask {
+            path: args.get_cloned(3) ?? "/",
+            cat: if cat.starts_with("--") { "" } else { cat },
+            origin: "https://example.com",
+            sent,
+            preview,
+        }
+        let page = phos.view.render(phos.store.clean(move site), lib, ask)
+        std.sys.Stdio.write_out(page.html)?
+        if page.status == 200 { 0 } else { 4 }
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("render: $kind"); 1 },
+        std.json.Bad => { std.sys.Stdio.eprintln("render: a document is not valid JSON for this version"); 1 },
+    }
+}
+
+/// `phos scene SCENE.json LIBRARY.json` prints the markup and CSS of one scene, as the page has it.
+priv fn scene_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let one: Scene = std.json.decode_bytes<Scene>(std.sys.Fs.read(args.get_cloned(1) ?? "")?)?
+        let lib: Library = std.json.decode_bytes<Library>(std.sys.Fs.read(args.get_cloned(2) ?? "")?)?
+        let h = http.HtmlBuf.new()
+        phos.view.scene(mut h, one, lib, Look {})
+        std.sys.Stdio.write_out((move h).finish().into_str())?
+        0
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("scene: $kind"); 1 },
+        std.json.Bad => { std.sys.Stdio.eprintln("scene: a document is not valid JSON for this version"); 1 },
+    }
+}
+
+/// `phos develop PHOTOS CACHE` develops the photo whose JSON is on stdin and prints it with what
+/// it found out. The server runs this for every new photo, see `phos.server`.
+priv fn develop_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let asked = std.sys.Stdio.read_all_bytes(16777216)?
+        let photo: Photo = std.json.decode_bytes<Photo>(asked.view_of())?
+        let done = phos.develop.develop(args.get_cloned(1) ?? "photos", args.get_cloned(2) ?? "cache", photo)
+        std.sys.Stdio.write_out(std.json.encode(done))?
+        0
+    } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("develop: $kind"); 1 },
+        std.json.Bad => { std.sys.Stdio.eprintln("develop: stdin is not the JSON of a photo"); 1 },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    let command = args.get_cloned(0) ?? "serve"
+    if command == "serve" {
+        provide { std.tasks.PoolTasks } {
+            return try { phos.server.serve(phos.config.load()?)? } catch {
+                Trouble { message, .. } => { std.sys.Stdio.eprintln("phos: $message"); 1 },
+            }
+        }
+    }
+    if command == "render" { return render_command(args) }
+    if command == "scene" { return scene_command(args) }
+    if command == "develop" { return develop_command(args) }
+    std.sys.Stdio.eprintln("usage: phos [serve]\n       phos render SITE.json LIBRARY.json PATH [CAT] [--sent] [--preview]\n       phos scene SCENE.json LIBRARY.json\n       phos develop PHOTOS CACHE < PHOTO.json")
+    2
+}

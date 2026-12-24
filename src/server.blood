@@ -1,0 +1,255 @@
+namespace phos.server
+
+// Starting, running and stopping.
+
+bundle Machine = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process }
+
+priv const REQUEST_WORKERS: u64 = 12
+/// Above this an answer is dropped. The admin area is sent the whole library at once, at about
+/// 1 KB for each photo.
+priv const MAX_ANSWER: u64 = 67108864
+
+/// Reads everything the server needs before it can answer.
+pub fn prepare(move config: phos.config.Config) -> App
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { phos.Trouble }
+{
+    ensure_dir(config.dir, "CONFIG_DIR")?
+    ensure_dir(config.cache, "CACHE_DIR")?
+    ensure_dir(config.photos, "PHOTOS_PATH")?
+    let assets = load_assets(config.web)
+    if assets.files.lookup_str("admin/index.html") is .None {
+        log("no admin area in \"${config.web}\": check WEB_DIR")
+    }
+    let opened = phos.store.open(config.dir)?
+    // What a crash interrupted is finished or taken back before anything looks at the photos.
+    let moves = settled(config, opened.moves)?
+    phos.library.sweep(config.photos)
+    for part in ["", "versions", "brand"] { phos.library.sweep_folder(std.path.join(config.dir, part)) }
+    let known = opened.library.clone()
+    forget(mut known, lost(config.cache, known))
+    forgive(mut known)
+    let library = try { phos.library.scan(config.photos, known)? } catch {
+        phos.Trouble { message, .. } => {
+            log(message)
+            known.clone()
+        }
+    }
+    let live = opened.live.clone()
+    let live_changed = bring_up(mut live, moves, library)
+    // Now that its photos have their right names, a site from 1.x becomes the first version here.
+    if opened.imported { let _first = phos.store.publish(config.dir, mut live)? }
+    else if live_changed { phos.store.save_live(config.dir, live)? }
+    phos.store.file_if_missing(config.dir, live)
+    let draft = opened.draft.clone()
+    if draft is .Some(d) {
+        let mine = d.clone()
+        let draft_changed = bring_up(mut mine, moves, library)
+        if phos.store.same(mine, live) {
+            // It was published, and a crash came before it could be removed.
+            phos.store.discard_draft(config.dir) catch { phos.Trouble { message, .. } => log(message) }
+            draft = .None
+        } else {
+            if draft_changed { phos.store.save_draft(config.dir, mine)? }
+            draft = .Some(move mine)
+        }
+    }
+    let (secret, number) = try { (std.sys.Random.bytes(32)?, std.sys.Random.bytes(6)?) } catch {
+        std.os.Errno { .. } => fail phos.Trouble { status: 500, message: "The system has no source of randomness." },
+    }
+    let published_at = phos.store.published_at(live)
+    if published_at == 0 && phos.store.versions(config.dir).get_view(0) is .Some(v) { published_at = v.at }
+    let revision = first_revision(number)
+    let state = State {
+        live: move live,
+        draft: move draft,
+        revision,
+        edited: revision,
+        published_at,
+        settings: opened.settings.clone(),
+        outbox: phos.contact.unsent(opened.messages),
+        messages: opened.messages.clone(),
+        moves: move moves,
+        library: move library,
+        library_dirty: true,
+        door: phos.auth.Door.new(config.password, secret),
+        assets: move assets,
+    }
+    let app = App.new(move config, move state)
+    load_brand(app)
+    load_snippets(app)
+    turn_year(app)
+    app
+}
+
+priv fn ensure_dir(path: str, name: str) needs { std.sys.Fs } fails { phos.Trouble } {
+    std.sys.Fs.make_dir_all(path) catch {
+        std.sys.IoError { .. } => fail phos.Trouble { status: 500, message: "The folder \"$path\" ($name) cannot be used. Check that it exists and that this user may write to it." },
+    }
+}
+
+/// Finishes or takes back every change of place that a crash interrupted, and returns the list as it is
+/// after that.
+priv fn settled(config: phos.config.Config, moves: Vec<phos.moves.Move>) -> Vec<phos.moves.Move>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble }
+{
+    let out: Vec<phos.moves.Move> = []
+    let news = false
+    for m in moves {
+        let one = m.clone()
+        if m.step != "done" {
+            match phos.library.recover(config.photos, m) {
+                .Done => { one.step = "done" }
+                .Moved => { one.step = "moved" }
+                .Undone => {
+                    news = true
+                    log("moving ${m.from} was interrupted, so it is back where it was")
+                    continue
+                }
+                .Gone => {
+                    news = true
+                    log("${m.from} was removed while Phos was moving it")
+                    continue
+                }
+                .Unclear => log("${m.from} is neither in its old place nor in its new one. Phos looks again at the next start.")
+            }
+            if one.step != m.step { news = true }
+        }
+        out.push(move one)
+    }
+    if news { phos.store.save_moves(config.dir, out)? }
+    out
+}
+
+/// Lets a document follow its photos: from the names that 1.x had for their folders, once, and then through
+/// every move since. True when it changed.
+priv fn bring_up(mut site: phos.Site, moves: Vec<phos.moves.Move>, lib: phos.Library) -> bool needs { std.sys.Stdio } {
+    let named = find_folders(mut site, lib)
+    phos.moves.catch_up(mut site, moves) || named
+}
+
+/// The first half of that. Without photos nobody can tell which folder is meant, so it waits for them.
+pub fn find_folders(mut site: phos.Site, lib: phos.Library) -> bool needs { std.sys.Stdio } {
+    if site.moved != phos.moves.OLD_NAMES || lib.categories.is_empty() { return false }
+    for line in phos.legacy.match_folders(mut site, lib) { log(line) }
+    true
+}
+
+/// Where the count of edits begins: anywhere, so that a window left open over a restart never finds its
+/// own number again.
+priv fn first_revision(random: [u8]) -> u64 {
+    let n: u64 = 0
+    for b in random { n = n * 256 + b.to_u64() }
+    n + 1
+}
+
+/// Photos of `lib` whose developed files are gone, for example because the cache was emptied: the key that
+/// each one had, by its id.
+pub fn lost(cache: str, lib: phos.Library) -> Map<str, str> needs { std.sys.Fs } {
+    let out: Map<str, str> = Map.new()
+    for c in lib.categories {
+        for p in c.photos {
+            if p.key == "" { continue }
+            let whole = !p.widths.is_empty()
+            for w in p.widths { if !is_there(std.path.join(cache, "${p.key}/$w.jpg")) { whole = false } }
+            if !whole { out.insert(p.id.clone(), p.key.clone()) }
+        }
+    }
+    out
+}
+
+/// Lets the `gone` photos of `lib` wait to be developed again.
+pub fn forget(mut lib: phos.Library, gone: Map<str, str>) {
+    for c in mut lib.categories {
+        for p in mut c.photos { if gone.get_view(p.id) is .Some(key) && key == p.key { p.key = "" } }
+    }
+}
+
+/// Gives photos that could not be developed another chance: the reason may be out of the way.
+pub fn forgive(mut lib: phos.Library) {
+    for c in mut lib.categories { for p in mut c.photos { p.problem = "" } }
+}
+
+priv fn run_until_told(move server: http.BoundServer, pool: http.WorkerPool, app: App, signals: std.sys.SignalWatcher) -> str
+    needs { Machine, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks }
+{
+    provide { http.SseHub.None, Back(app) } {
+        scope {
+            let crew = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            crew.push_linear(fork { pool.run() })
+            crew.push_linear(fork { keep_house(app) })
+            for _hand in 0..hands(app) { crew.push_linear(fork { develop_all(app) }) }
+            let ended: str = provide { http.WorkerLane.FromPool(pool) } {
+                provide { Front(app), http.Ticker.None, http.PipeLane.None } {
+                    try { server.run_on_signals(signals)?; "" } catch {
+                        std.sys.IoError { .. } => "The network connection failed.",
+                        _ => "Two routes conflict.",
+                    }
+                }
+            }
+            stop(app)
+            pool.close()
+            crew.drain_with({ move task => task.join_ok() })
+            ended
+        }
+    }
+}
+
+/// Serves until SIGINT or SIGTERM. Returns the exit status.
+pub fn serve(move config: phos.config.Config) -> u8
+    needs { Machine, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } fails { phos.Trouble }
+{
+    let began = std.sys.Clock.now()
+    std.sys.Process.ignore_sigpipe()
+    // Before any thread starts, so that every thread leaves these signals to the watcher.
+    let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term]) catch {
+        std.sys.IoError { .. } => fail phos.Trouble { status: 500, message: "Signals cannot be watched on this system." },
+    }
+    defer { signals.close() ?? () }
+    let host = config.host.clone()
+    let port = config.port
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig {
+        addr: config.addr,
+        port,
+        drain_ms: 3000,
+        // A stranger's request takes up to 64 KB, so this many take 128 MB at most.
+        max_conns: 2048,
+        config: http.Config {
+            max_body: MAX_UPLOAD,
+            // The time for a whole request, the same for every route. A 100 MB photo needs all of it
+            // on a line of 5 Mbit/s. The price: someone who opens thousands of connections and sends
+            // a byte now and then can hold every place this long. Only a limit of connections per
+            // address in the reverse proxy stops that. A sender that falls silent is dropped sooner.
+            idle_ms: 180000,
+            read_progress_ms: 20000,
+            write_ms: 60000,
+            queue_at_cap: true,
+        },
+    }) catch {
+        std.sys.IoError { .. } => fail phos.Trouble { status: 500, message: "Port $port on $host is not free. Stop the other program or set PORT." },
+    }
+    defer handle.release()
+    let app = match (try prepare(move config)) {
+        .Ok(app) => move app,
+        .Err(why) => {
+            server.close()
+            fail why
+        }
+    }
+    defer app.release()
+    let limit = std.num.min(REQUEST_WORKERS, http.WorkerPool.max_workers())
+    let pool = match (try http.WorkerPool.new(http.WorkerConfig { workers: limit, max_response_bytes: MAX_ANSWER, offload: http.OffloadOptions { max_in_flight: 8000 } })) {
+        .Ok(pool) => move pool,
+        .Err(_) => {
+            server.close()
+            fail phos.Trouble { status: 500, message: "This system does not allow enough threads." }
+        }
+    }
+    defer pool.release()
+    let waiting = Shared.with_mutex(app.state, { mut s => s.waiting() })
+    log("http://$host:$port ready in ${(std.sys.Clock.now() - began) / 1000000} ms, $waiting photos to develop")
+    if app.config.admin_off != "" { log("the admin area is off. ${app.config.admin_off}") }
+    let ended = run_until_told(move server, pool, app, signals)
+    if ended != "" { fail phos.Trouble { status: 500, message: ended } }
+    log("stopped")
+    0
+}

@@ -1,0 +1,216 @@
+namespace phos.server
+
+// The owner's own files in the config folder: logo, icon and HTML snippets.
+
+/// `svg`, `png` or empty for anything else.
+pub fn brand_kind(bytes: [u8]) -> str {
+    let n = bytes.len()
+    if n > 8 && bytes[0] == 137 && bytes[1] == 80 && bytes[2] == 78 && bytes[3] == 71 { return "png" }
+    let start = std.text.from_utf8_lossy(bytes[0..std.num.min(n, 4096)])
+    if start.trim_matches("\u{feff}").trim_start().starts_with("<") && start.contains("<svg") { return "svg" }
+    ""
+}
+
+/// Why pages could not show this picture, or nothing. An address that serves a broken picture would leave
+/// a hole where the logo belongs.
+pub fn brand_problem(bytes: [u8]) -> Option<str> {
+    if brand_kind(bytes) == "png" {
+        let caps = image.Caps { max_pixels: MOST_PIXELS, max_chunks: 10000 }
+        let picture = image.decode(bytes, caps) catch {
+            image.Error.PixelLimit { .. } => return .Some("That picture has more than 16 million pixels. Save a smaller one."),
+            _ => return .Some("That PNG is damaged or incomplete. Export it again."),
+        }
+        let row = std.num.max(picture.w.to_u64(), 1u64)
+        return if traits_of(picture.pixels, row).seen == 0 { .Some("That picture is empty: all of it is see-through.") } else { .None }
+    }
+    if is_whole_svg(bytes) { .None } else { .Some("That SVG is damaged or incomplete, so a browser would not show it. Export it again.") }
+}
+
+priv const MOST_PIXELS: u64 = 16777216
+
+/// Whether a browser takes this for a picture: well-formed, and an `svg` in the namespace of SVG. One
+/// that was copied out of a page often lacks the namespace.
+priv fn is_whole_svg(bytes: [u8]) -> bool {
+    let scanner = xml.Scanner.new()
+    scanner.push(bytes)
+    scanner.finish()
+    let open: Vec<str> = []
+    let named = false
+    loop {
+        let step = scanner.next() catch { _ => return false }
+        let .Token { token } = step else { break }
+        let buf = scanner.buffer()
+        let name = std.text.from_utf8_lossy(buf[token.name_start..token.name_end])
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                if open.is_empty() {
+                    // One root only.
+                    if named || name != "svg" { return false }
+                    let .Some(space) = token.attr(buf, "xmlns") else { return false }
+                    if space.value(buf) != "http://www.w3.org/2000/svg" { return false }
+                    named = true
+                }
+                if token.kind is .StartTag { open.push(move name) }
+            }
+            .EndTag => { if (open.pop() ?? "") != name { return false } }
+            _ => {}
+        }
+    }
+    named && open.is_empty()
+}
+
+/// The file the owner gave for `which`: the newer one, should there be two. One that pages could not
+/// show counts as none.
+priv fn brand_file(dir: str, which: str) -> Option<File> needs { std.sys.Fs, std.sys.Stdio } {
+    let best: Option<File> = .None
+    let newest: i64 = std.i64.MIN
+    for ext in ["svg", "png"] {
+        let path = std.path.join(dir, "brand/$which.$ext")
+        let st = std.sys.Fs.stat(path) ?? continue
+        if st.modified.ns <= newest { continue }
+        let bytes = std.sys.Fs.read(path) ?? continue
+        let why: Option<str> = if brand_kind(bytes) == ext { brand_problem(bytes) } else { .Some("That is not what its name says.") }
+        if why is .Some(reason) {
+            log("brand/$which.$ext is left out. $reason")
+            continue
+        }
+        newest = st.modified.ns
+        best = .Some(File.of(mime_of("x.$ext"), move bytes))
+    }
+    best
+}
+
+/// Reads the logo and icon again.
+pub fn load_brand(app: App) needs { std.sys.Fs, std.sys.Stdio } {
+    let logo = brand_file(app.config.dir, "logo")
+    let favicon = brand_file(app.config.dir, "favicon")
+    let look = if logo is .Some(f) { logo_look(f.plain.view_of()) } else { "" }
+    let ratio = if logo is .Some(f) { logo_ratio(f.plain.view_of()) } else { 1.0 }
+    Shared.with_mutex(app.state, { mut s => {
+        s.logo = logo.clone()
+        s.logo_look = look.clone()
+        s.logo_src = if logo is .Some(f) { "/logo.svg?v=${f.etag}" } else { "" }
+        s.logo_ratio = ratio
+        s.favicon = favicon.clone()
+        s.changed()
+    } })
+}
+
+/// How pages show the owner's logo, see `logo_look`. An icon is always shown as it is.
+pub fn brand_look(app: App, which: str) -> str {
+    if which == "logo" { Shared.with_mutex(app.state, { mut s => s.logo_look.clone() }) } else { "plain" }
+}
+
+/// The width of a picture divided by its height, from the head of a PNG or the first tag of an SVG. 1
+/// when it does not say.
+pub fn logo_ratio(bytes: [u8]) -> f64 {
+    let wide: f64 = 0.0
+    let high: f64 = 0.0
+    if brand_kind(bytes) == "png" {
+        if bytes.len() < 24 { return 1.0 }
+        for i in 16..20 { wide = wide * 256.0 + bytes[i].to_f64() }
+        for i in 20..24 { high = high * 256.0 + bytes[i].to_f64() }
+    } else {
+        let text = std.text.from_utf8_lossy(bytes[0..std.num.min(bytes.len(), 4096)])
+        let rest = text[(text.find("<svg") ?? 0)..].clone()
+        let tag = rest[0..(rest.find(">") ?? rest.len())].clone().replace("\n", " ").replace("\t", " ").replace("'", "\"")
+        let box: Vec<f64> = []
+        for part in svg_value(tag, "viewBox").replace(",", " ").split(" ") {
+            if part != "" { box.push(std.num.parse_f64(part) ?? 0.0) }
+        }
+        if box.len() == 4 {
+            wide = box[2]
+            high = box[3]
+        } else {
+            wide = std.num.parse_f64(svg_value(tag, "width").replace("px", "")) ?? 0.0
+            high = std.num.parse_f64(svg_value(tag, "height").replace("px", "")) ?? 0.0
+        }
+    }
+    let ratio = wide / high
+    if !(wide > 0.0 && high > 0.0 && ratio.is_finite()) { return 1.0 }
+    std.num.clamp(ratio, 0.05, 40.0)
+}
+
+priv fn svg_value(tag: str, name: str) -> str {
+    let mark = " $name=\""
+    let at = tag.find(mark) ?? return ""
+    let rest = tag[at + mark.len()..].clone()
+    rest[0..(rest.find("\"") ?? 0)].trim()
+}
+
+/// `ink` for a logo whose shape says it all: pages show that shape in the colour of the text, so it can be
+/// read on any photo. `plain` for one they have to show as it is: it fills its whole rectangle, or it is a
+/// badge whose letters are only a different colour.
+pub fn logo_look(bytes: [u8]) -> str {
+    let (pixels, row): (Vec<u8>, u64) = if brand_kind(bytes) == "png" {
+        let caps = image.Caps { max_pixels: MOST_PIXELS, max_chunks: 10000 }
+        let picture = image.decode(bytes, caps) catch { _ => return "plain" }
+        let row = picture.w.to_u64()
+        (move picture.pixels, row)
+    } else {
+        // The drawing below knows no photos, and one inside a logo is hardly a shape.
+        if std.text.from_utf8_lossy(bytes).contains("<image") { return "plain" }
+        let ratio = logo_ratio(bytes)
+        let (w, h) = if ratio >= 1.0 { (256u64, std.num.max((256.0 / ratio).to_u64(), 1u64)) } else { (std.num.max((256.0 * ratio).to_u64(), 1u64), 256u64) }
+        let drawn = svg.render(bytes, w, h) catch { _ => return "ink" }
+        (move drawn.pixels, w)
+    }
+    let t = traits_of(pixels, row)
+    if t.seen == 0 { return "ink" }
+    let whole = t.seen * 100 >= pixels.len() / 4 * 98
+    let badge = t.seen * 2 > t.span && t.varied
+    if whole || badge { "plain" } else { "ink" }
+}
+
+/// What decides how a logo is shown.
+@derive(Copy)
+priv struct Traits {
+    /// Pixels that can be seen.
+    seen: u64
+    /// Pixels in the smallest rectangle around those.
+    span: u64
+    /// Whether those that can be seen have clearly different colours.
+    varied: bool
+}
+
+priv fn traits_of(pixels: [u8], row: u64) -> Traits {
+    let seen: u64 = 0
+    let (left, right, top, bottom): (u64, u64, u64, u64) = (std.u64.MAX, 0, std.u64.MAX, 0)
+    let sum: [f64; 3] = [0.0, 0.0, 0.0]
+    let squares: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..pixels.len() / 4 {
+        if pixels[i * 4 + 3] < 128 { continue }
+        seen += 1
+        let (x, y) = (i % row, i / row)
+        left = std.num.min(left, x)
+        right = std.num.max(right, x)
+        top = std.num.min(top, y)
+        bottom = std.num.max(bottom, y)
+        for n in 0..3u64 {
+            let v = pixels[i * 4 + n].to_f64() / 255.0
+            sum[n] += v
+            squares[n] += v * v
+        }
+    }
+    if seen == 0 { return Traits { seen: 0, span: 0, varied: false } }
+    let varied = false
+    for n in 0..3u64 {
+        let mean = sum[n] / seen.to_f64()
+        // A standard deviation of 0.15: a tenth of a black badge in white, or more.
+        if squares[n] / seen.to_f64() - mean * mean > 0.0225 { varied = true }
+    }
+    Traits { seen, span: (right - left + 1) * (bottom - top + 1), varied }
+}
+
+/// Reads `snippets/head.html` and `snippets/body.html` again, and clears the pages if they changed.
+pub fn load_snippets(app: App) needs { std.sys.Fs } {
+    let head = std.sys.Fs.read_text(std.path.join(app.config.dir, "snippets/head.html")) ?? ""
+    let body = std.sys.Fs.read_text(std.path.join(app.config.dir, "snippets/body.html")) ?? ""
+    Shared.with_mutex(app.state, { mut s =>
+        if s.head_html != head || s.body_html != body {
+            s.head_html = head.clone()
+            s.body_html = body.clone()
+            s.changed()
+        }
+    })
+}

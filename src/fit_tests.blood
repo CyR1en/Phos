@@ -1,0 +1,77 @@
+namespace phos.view
+
+priv fn close(a: f64, b: f64, by: f64) -> bool { a > b - by && a < b + by }
+
+/// How wide `text` is on one line, without the space after it.
+priv fn run(text: str) -> f64 { least(pieces_of(text), 1) }
+
+test "letters are as wide as a browser says" {
+    // Measured in Chromium at a size of 100, with the weight and the spacing of `.display`.
+    assert close(run("Light finds you"), 6.06, 0.05)
+    assert close(run("WWW MINIMUM"), 7.68, 0.05)
+    assert close(run("A photograph of the moment you fell in love"), 18.04, 0.12)
+    assert close(run("Unscripted moments and timeless photographs of people in love, from the mountains to the sea"), 39.33, 0.2)
+}
+
+test "more lines need less width, and never less than the longest word" {
+    let words = pieces_of("Unscripted moments and timeless photographs of people in love")
+    let before = 1.0e9
+    for n in 1..9 {
+        let width = least(words, n)
+        assert width <= before && lines_at(words, width + 0.001) <= n
+        before = width
+    }
+    assert close(least(words, 30), run("photographs"), 0.001)
+}
+
+test "a word without an end may break anywhere" {
+    let word = "x".repeat(80)
+    assert least(pieces_of(word), 20) < LONG + 1.0
+    assert !pieces_of("Donaudampfschifffahrtsgesellschaft").is_empty()
+}
+
+test "Chinese and Japanese break between characters, but no line starts with a full stop" {
+    let text = "光と影のあいだで、ふたりの一日をそのまま残します。"
+    let pieces = pieces_of(text)
+    assert pieces.len() == 23
+    assert least(pieces, 5) < run(text) / 4.0
+    assert pieces[22].ink > 1.5 && pieces[8].ink < 1.0
+}
+
+test "a headline takes the shape of its text" {
+    let short = fitted("Light finds you")
+    assert short.starts_with(" style=\"--m:9;--calm:1;--fit:max(min(var(--room-w)/")
+    let long = fitted("Unscripted moments and timeless photographs of people in love, from the mountains to the sea")
+    assert !long.contains("--calm:1;")
+    // What fits one line can also fit two: every number of lines is on offer, and --fit keeps to lines no longer than --m.
+    assert long.count("var(--room-h)/") > 6 && long.contains("--free:max(min(var(--room-w)/40.") && !long[0..(long.find("--free") ?? 0)].contains("var(--room-w)/40.")
+    for text in ["", " ", "\n", "👰🤵", "-", "a"] { assert fitted(text).contains("--fit:max(min(var(--room-w)/") }
+}
+
+test "a name may take as many lines as it needs" {
+    let name = fitted_name("Seoul to Busan, by the slow train along the east coast")
+    assert name.starts_with(" style=\"--free:max(min(var(--room-w)/") && name.count("var(--room-h)/") > 6
+    // One word has one line, and nothing to choose from.
+    assert fitted_name("Portraits").count("var(--room-h)/") == 1
+    assert fitted_name("").contains("--free:max(min(var(--room-w)/0.5,var(--room-h)/1/var(--lh)))")
+}
+
+test "a heading knows its longest word" {
+    assert longest_word("Light finds you") == longest_word("Light") && longest_word("Light finds you") != longest_word("finds")
+    // The parts of a word with a hyphen can stand on two lines.
+    assert longest_word("Black-and-white") == longest_word("Black-")
+    // The style sheet divides by it, so it is never nothing.
+    for text in ["", " ", "\n", "I", "-"] { assert longest_word(text) == "--word:1" && run_length(text) == 1.0 }
+    assert close(run_length("Light finds you"), 6.24, 0.1)
+}
+
+test "a long text gets smaller step by step, down to a limit" {
+    assert calm("Short.", 14.0, 0.5) == 1.0 && calm("", 14.0, 0.5) == 1.0
+    let before = 1.0
+    for n in 1..60 {
+        let now = calm("some words ".repeat(n), 14.0, 0.5)
+        assert now <= before && now >= 0.5
+        before = now
+    }
+    assert before == 0.5
+}

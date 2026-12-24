@@ -1,0 +1,1262 @@
+namespace phos.library
+
+// The photographs on disk: one folder per category under `PHOTOS_PATH`, with the words for that
+// folder and its photos in `_meta.yaml` next to them.
+//
+// A category's slug is its folder's name and a photo's id is its path under `PHOTOS_PATH`, so an
+// id always leads straight to the file.
+//
+// The owner may change these files by hand at any time. So every edit starts from what `_meta.yaml` says
+// now and changes only what was asked for, and nothing here ever replaces or erases a photo.
+
+const META: str = "_meta.yaml"
+const TRASH: str = ".trash"
+const META_LIMIT: u64 = 8_388_608
+/// Longest file or folder name made here, in bytes. File systems stop at 255.
+const NAME_LIMIT: u64 = 120
+
+/// Reads every category. A photo that `known` already describes and whose file has not changed
+/// keeps what was developed; any other comes back with an empty `key`, ready for
+/// `phos.develop.develop`.
+pub fn scan(photos: str, known: phos.Library) -> phos.Library needs { std.sys.Fs } fails { phos.Trouble } {
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(photos) catch {
+        e => fail phos.store.trouble(e, "open the photos folder"),
+    }
+    let lib = phos.Library { recipe: phos.develop.RECIPE }
+    // Results of an older recipe are due again, whatever the file says.
+    let current = known.recipe == phos.develop.RECIPE
+    let seen: Map<str, Seen> = Map.new()
+    if current {
+        for i in 0..known.categories.len() {
+            let .Some(c) = known.categories.get_view(i) else { break }
+            for j in 0..c.photos.len() {
+                let .Some(p) = c.photos.get_view(j) else { break }
+                seen.insert(p.id.clone(), Seen { category: i, photo: j })
+            }
+        }
+    }
+    for e in entries {
+        if !(e.kind is .Dir) || !is_folder_name(e.name) { continue }
+        // One folder that cannot be read must not take the others with it.
+        let c: Option<phos.Category> = (try scan_folder(photos, e.name, known, seen)).ok()
+        if move c is .Some(found) { lib.categories.push(move found) }
+    }
+    lib.categories.sort_by { a, b => if a.order == b.order { a.slug.cmp(b.slug) } else { a.order.cmp(b.order) } }
+    lib
+}
+
+/// Where a photo is in the library that was known before.
+@derive(Copy)
+priv struct Seen {
+    category: u64
+    photo: u64
+}
+
+priv fn scan_folder(photos: str, folder: str, known: phos.Library, seen: Map<str, Seen>) -> phos.Category
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(photos, folder)
+    let c = phos.Category { slug: folder.clone() }
+    for e in std.sys.Fs.list(dir)? {
+        if e.kind is .File && is_photo_name(e.name) { c.photos.push(scan_photo(dir, folder, e.name, known, seen)) }
+    }
+    match move read_meta(dir) {
+        .Tree(t) => say(mut c, t),
+        // A file that cannot be read right now says nothing about its words. Reading it as empty would
+        // make them disappear from the pages, so the words known before stay.
+        .Locked(_) => keep_words(mut c, known),
+        _ => say(mut c, empty_map()),
+    }
+    c
+}
+
+/// Reads one category again, for example after a photo came or went.
+pub fn scan_category(photos: str, slug: str, known: phos.Library) -> phos.Category needs { std.sys.Fs } fails { phos.Trouble } {
+    let _there = category_dir(photos, slug)?
+    let seen: Map<str, Seen> = Map.new()
+    for i in 0..known.categories.len() {
+        let .Some(c) = known.categories.get_view(i) else { break }
+        if c.slug != slug { continue }
+        for j in 0..c.photos.len() {
+            if c.photos.get_view(j) is .Some(p) { seen.insert(p.id.clone(), Seen { category: i, photo: j }) }
+        }
+    }
+    scan_folder(photos, slug, known, seen) catch { e => fail phos.store.trouble(e, "read that category") }
+}
+
+/// Gives `c` the words that its `_meta.yaml` has now, for itself and for the photos it already lists.
+pub fn read_words(photos: str, mut c: phos.Category) needs { std.sys.Fs } fails { phos.Trouble } {
+    match move read_meta(category_dir(photos, c.slug)?) {
+        .Tree(t) => say(mut c, t),
+        .Locked(e) => fail phos.store.trouble(e, "read the _meta.yaml of this category"),
+        _ => say(mut c, empty_map()),
+    }
+}
+
+/// Sets every word of `c` and its photos to what `meta` says.
+priv fn say(mut c: phos.Category, meta: Node) {
+    c.name = text_at(meta, "name")
+    if c.name == "" { c.name = titled(c.slug) }
+    c.description = text_at(meta, "description")
+    c.order = whole_at(meta, "order", 99)
+    // 1.x offered every category unless its file said otherwise.
+    c.offer_service = bool_at(meta, "offer_service", true)
+    c.cover = ""
+    let cover = text_at(meta, "cover")
+    let words = child(meta, "photos")
+    let by_file: Map<str, u64> = Map.new()
+    if words is .Some(w) {
+        for i in 0..w.pairs.len() {
+            if w.pairs.get_view(i) is .Some(pair) { by_file.insert(pair.key.text.clone(), i) }
+        }
+    }
+    for p in mut c.photos {
+        let entry: Option<view Node> = .None
+        if words is .Some(w) && by_file.get_view(p.file) is .Some(i) {
+            if w.pairs.get_view(i) is .Some(pair) { entry = .Some(pair.value) }
+        }
+        if entry is .Some(e) { apply_words(mut p, e) } else { apply_words(mut p, empty_map()) }
+        if p.file == cover { c.cover = p.id.clone() }
+    }
+    // 1.x could aim the cover on its own. A photo has one focal point now, so the cover brings it along
+    // unless it has one.
+    if parse_focus(text_at(meta, "cover_focus")) is .Some(at) {
+        for p in mut c.photos {
+            if c.cover != "" && p.id != c.cover { continue }
+            if !p.focus_own { aim(mut p, at) }
+            break
+        }
+    }
+}
+
+/// Gives `c` and its photos the words that `known` has for them.
+priv fn keep_words(mut c: phos.Category, known: phos.Library) {
+    for old in known.categories {
+        if old.slug != c.slug { continue }
+        c.name = old.name.clone()
+        c.description = old.description.clone()
+        c.cover = old.cover.clone()
+        c.order = old.order
+        c.offer_service = old.offer_service
+        let places: Map<str, u64> = Map.new()
+        for i in 0..old.photos.len() {
+            if old.photos.get_view(i) is .Some(p) { places.insert(p.file.clone(), i) }
+        }
+        for p in mut c.photos {
+            let .Some(i) = places.get_cloned(p.file) else { continue }
+            let .Some(was) = old.photos.get_view(i) else { continue }
+            p.title = was.title.clone()
+            p.description = was.description.clone()
+            p.priority = was.priority
+            if was.focus_own { aim(mut p, (was.focus_x, was.focus_y)) }
+        }
+        return
+    }
+    c.name = titled(c.slug)
+}
+
+priv fn scan_photo(dir: str, folder: str, file: str, known: phos.Library, seen: Map<str, Seen>) -> phos.Photo
+    needs { std.sys.Fs } {
+    let id = "$folder/$file"
+    let p = phos.Photo { id: id.clone(), category: folder.clone(), file: file.clone() }
+    let st: std.sys.Stat = std.sys.Fs.stat(std.path.join(dir, file)) catch {
+        e => {
+            p.problem = "This file cannot be read: ${std.sys.IoKind.message(e.kind)}."
+            return p
+        }
+    }
+    p.source_bytes = st.len
+    p.source_mtime = st.modified.ns / 1_000
+    if st.len == 0 {
+        p.problem = "This file is empty. Upload it again."
+        return p
+    }
+    if seen.get_view(id) is .Some(at) && known.categories.get_view(at.category) is .Some(c) {
+        if c.photos.get_view(at.photo) is .Some(old) && same_file(p, old) { take_over(mut p, old) }
+    }
+    p
+}
+
+/// Whether both were made from the same file.
+pub fn same_file(a: phos.Photo, b: phos.Photo) -> bool { a.source_bytes == b.source_bytes && a.source_mtime == b.source_mtime }
+
+/// Gives `p` everything that developing found out about its file, and leaves its words alone.
+pub fn take_over(mut p: phos.Photo, from: phos.Photo) {
+    p.width = from.width
+    p.height = from.height
+    p.key = from.key.clone()
+    p.widths = from.widths.clone()
+    p.tone = from.tone.clone()
+    p.palette = from.palette.clone()
+    p.luma = from.luma
+    p.luma_bottom = from.luma_bottom
+    p.luma_top = from.luma_top
+    p.blur = from.blur.clone()
+    p.auto_x = from.auto_x
+    p.auto_y = from.auto_y
+    p.exposure = from.exposure.clone()
+    p.source_bytes = from.source_bytes
+    p.source_mtime = from.source_mtime
+    p.problem = from.problem.clone()
+    if !p.focus_own {
+        p.focus_x = p.auto_x
+        p.focus_y = p.auto_y
+    }
+}
+
+priv fn aim(mut p: phos.Photo, at: (f64, f64)) {
+    p.focus_own = true
+    p.focus_x = at.0
+    p.focus_y = at.1
+}
+
+priv fn apply_words(mut p: phos.Photo, words: Node) {
+    p.title = text_at(words, "title")
+    p.description = text_at(words, "description")
+    p.priority = whole_at(words, "hero_priority", 0)
+    p.focus_own = false
+    p.focus_x = p.auto_x
+    p.focus_y = p.auto_y
+    if parse_focus(text_at(words, "focus")) is .Some(at) { aim(mut p, at) }
+}
+
+/// `50% 30%`, `50 30`, `40%` (left to right only) or words such as `left top`.
+priv fn parse_focus(s: str) -> Option<(f64, f64)> {
+    let parts: Vec<str> = []
+    for w in s.lower().split(" ") {
+        if w.trim() != "" { parts.push(w.trim()) }
+    }
+    if parts.is_empty() || parts.len() > 2 { return .None }
+    let numbers: Vec<f64> = []
+    let x: f64 = 50.0
+    let y: f64 = 50.0
+    for w in parts {
+        if w == "left" {
+            x = 0.0
+        } else if w == "right" {
+            x = 100.0
+        } else if w == "top" {
+            y = 0.0
+        } else if w == "bottom" {
+            y = 100.0
+        } else if w != "center" {
+            let n: f64 = std.num.parse_f64(w.strip_suffix("%") ?? w) ?? -1.0
+            if !(n >= 0.0 && n <= 100.0) { return .None }
+            numbers.push(n)
+        }
+    }
+    if numbers.is_empty() { return .Some((x, y)) }
+    if numbers.len() != parts.len() { return .None }
+    .Some((numbers.get_cloned(0) ?? 50.0, numbers.get_cloned(1) ?? 50.0))
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+/// What to change about a category. `.None` leaves what the file says.
+pub struct CategoryWords {
+    pub name: Option<str> = .None
+    pub description: Option<str> = .None
+    /// The name of a file in the category, or empty for the first photo.
+    pub cover: Option<str> = .None
+    pub offer_service: Option<bool> = .None
+    pub order: Option<i64> = .None
+}
+
+/// What to change about a photo. `.None` leaves what the file says.
+pub struct PhotoWords {
+    pub title: Option<str> = .None
+    pub description: Option<str> = .None
+    pub priority: Option<i64> = .None
+    pub focus: Option<Focus> = .None
+}
+
+@derive(Copy)
+pub enum Focus {
+    /// The point that developing finds.
+    Found
+    Own(f64, f64)
+}
+
+/// Changes the words of a category in its `_meta.yaml`. Everything else in the file stays as it is, but
+/// for comments, so a file that says all this already is left alone.
+pub fn edit_category(photos: str, slug: str, words: CategoryWords) needs { std.sys.Fs } fails { phos.Trouble } {
+    edit_meta(category_dir(photos, slug)?) { meta => put_category(mut meta, slug, words) }?
+}
+
+/// Changes the words of a photo in the `_meta.yaml` of its category.
+pub fn edit_photo(photos: str, id: str, words: PhotoWords) needs { std.sys.Fs } fails { phos.Trouble } {
+    let (category, file) = photo_parts(photos, id)?
+    edit_meta(std.path.join(photos, category)) { meta => put_photo(mut meta, file, words) }?
+}
+
+priv fn put_category(mut meta: Node, slug: str, words: CategoryWords) {
+    if words.name is .Some(name) {
+        // The folder's own name needs no saying, unless something else was said before.
+        if name != titled(slug) || child(meta, "name") is .Some(_) { put_text(mut meta, "name", name) }
+    }
+    if words.description is .Some(text) { put_text(mut meta, "description", text) }
+    if words.order is .Some(order) && order != whole_at(meta, "order", 99) { put(mut meta, "order", plain("$order")) }
+    if words.offer_service is .Some(on) && on != bool_at(meta, "offer_service", true) { put(mut meta, "offer_service", plain("$on")) }
+    if words.cover is .Some(file) { put_text(mut meta, "cover", file) }
+}
+
+priv fn put_photo(mut meta: Node, file: str, words: PhotoWords) {
+    let all = take(mut meta, "photos") ?? empty_map()
+    if !(all.kind is .Map) { all = empty_map() }
+    let known = child(all, file) is .Some(_)
+    let entry = take(mut all, file) ?? empty_map()
+    if words.title is .Some(text) { put_text(mut entry, "title", text) }
+    if words.description is .Some(text) { put_text(mut entry, "description", text) }
+    if words.priority is .Some(n) && n != whole_at(entry, "hero_priority", 0) { put(mut entry, "hero_priority", plain("$n")) }
+    if words.focus is .Some(.Own(x, y)) {
+        let was = parse_focus(text_at(entry, "focus"))
+        if !(was is .Some(at) && at.0 == x && at.1 == y) { put(mut entry, "focus", plain("${percent(x)} ${percent(y)}")) }
+    }
+    if words.focus is .Some(.Found) {
+        cut(mut entry, "focus")
+        // What 1.x said about the cover would aim it again.
+        if text_at(meta, "cover") == file || text_at(meta, "cover") == "" { cut(mut meta, "cover_focus") }
+    }
+    // An entry that says nothing is not worth a line, but one that was there stays as it was.
+    if entry.kind is .Map && entry.pairs.is_empty() { cut(mut all, file) }
+    else if known || entry.kind is .Map { put(mut all, file, move entry) }
+    if all.pairs.is_empty() { cut(mut meta, "photos") } else { put(mut meta, "photos", move all) }
+}
+
+/// Text that is not empty, or no line at all.
+priv fn put_text(mut n: Node, key: str, text: str) {
+    if text == text_at(n, key) { return }
+    if text == "" { cut(mut n, key) } else { put(mut n, key, quoted(text)) }
+}
+
+priv fn percent(x: f64) -> str {
+    let out = ""
+    std.text.push_f64_trimmed(mut out, if x >= 0.0 && x <= 100.0 { x } else { 50.0 }, 6)
+    out.push("%")
+    out
+}
+
+/// Makes the folder and its `_meta.yaml`, and returns the slug, which comes from `name` and is unique.
+pub fn create_category(photos: str, name: str, order: i64) -> str needs { std.sys.Fs } fails { phos.Trouble } {
+    let title = tidy(name)
+    if title == "" { fail phos.Trouble { message: "Give the category a name." } }
+    let stem = slugify(title)
+    if stem == "" { stem = "category" }
+    std.sys.Fs.make_dir_all(photos) catch {
+        e => fail phos.store.trouble(e, "open the photos folder"),
+    }
+    for n in 1..1000u64 {
+        let slug = if n == 1 { stem.clone() } else { "$stem-$n" }
+        // Making the folder is what claims the name, so two requests at once cannot share it.
+        let made: Result<(), std.sys.IoError> = try std.sys.Fs.create_dir(std.path.join(photos, slug))
+        match made {
+            .Ok(_) => {}
+            .Err(e) if e.kind is .Exists => continue,
+            .Err(e) => fail phos.store.trouble(e, "create the category"),
+        }
+        edit_category(photos, slug, CategoryWords { name: .Some(title), order: .Some(order) }) catch {
+            e => {
+                // Half a category would appear under a name nobody chose.
+                std.sys.Fs.remove(std.path.join(photos, slug)) catch { std.sys.IoError { .. } => {} }
+                fail e
+            }
+        }
+        return slug
+    }
+    fail phos.Trouble { status: 409, message: "There are too many categories with that name." }
+}
+
+/// Stores an upload and returns the photo's id. A taken name gets `-2`, `-3` and so on.
+pub fn add_photo(photos: str, category: str, file: str, bytes: [u8]) -> str needs { std.sys.Fs } fails { phos.Trouble } {
+    let name = file_name(file)
+    if !has_photo_extension(name) { fail not_a_photo() }
+    let dir = category_dir(photos, category)?
+    let temp = put_aside(photos, category, bytes)?
+    // Words that are already there for this name belong to a photo that was away, so they stay.
+    let taken = names_in(dir)?
+    loop {
+        let next = free_name(taken, name)
+        let done: Result<(), std.sys.IoError> = try hand_over(std.path.join(dir, temp), std.path.join(dir, next))
+        match done {
+            .Ok(_) => return "$category/$next",
+            // Something else took the name a moment ago.
+            .Err(e) if e.kind is .Exists => { let _ = taken.insert(next.lower()) }
+            .Err(e) => {
+                drop_aside(photos, category, temp)
+                fail phos.store.trouble(e, "store the photo")
+            }
+        }
+    }
+}
+
+priv fn not_a_photo() -> phos.Trouble {
+    phos.Trouble { status: 415, message: "Phos takes JPEG, PNG and WebP photos. This file is something else." }
+}
+
+/// How the name of a file starts that is not a photo yet. Hidden, so a scan never meets half a photo.
+priv const ASIDE: str = ".upload-"
+
+/// Stores `bytes` in a category under a hidden name, and returns that name.
+pub fn put_aside(photos: str, category: str, bytes: [u8]) -> str needs { std.sys.Fs } fails { phos.Trouble } {
+    let dir = category_dir(photos, category)?
+    if ending_of(bytes) == "" { fail not_a_photo() }
+    let (pid, nonce) = std.sys.Fs.temp_seed(category)
+    let name = "$ASIDE$pid-$nonce"
+    write_new(std.path.join(dir, name), bytes) catch {
+        e => {
+            drop_aside(photos, category, name)
+            fail phos.store.trouble(e, "store the photo")
+        }
+    }
+    name
+}
+
+pub fn drop_aside(photos: str, category: str, name: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(std.path.join(photos, "$category/$name")) catch { std.sys.IoError { .. } => {} }
+}
+
+/// Removes uploads and other files that a stop left unfinished. Only at the start, when none can be under
+/// way.
+pub fn sweep(photos: str) needs { std.sys.Fs } {
+    let folders: Vec<std.sys.DirEntry> = std.sys.Fs.list(photos) catch { std.sys.IoError { .. } => return }
+    for f in folders { if f.kind is .Dir && is_folder_name(f.name) { sweep_folder(std.path.join(photos, f.name)) } }
+}
+
+/// The same for one folder.
+pub fn sweep_folder(dir: str) needs { std.sys.Fs } {
+    let files: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for e in files {
+        // The second is how the standard library names a file that is not complete yet.
+        let unfinished = e.name.starts_with(ASIDE) || (e.name.starts_with(".") && e.name.contains(".blood-tmp-"))
+        if e.kind is .File && unfinished { std.sys.Fs.remove(std.path.join(dir, e.name)) catch { std.sys.IoError { .. } => {} } }
+    }
+}
+
+priv fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, .CreateNew)?
+    let written: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.write_all(fd, bytes)?
+        std.sys.Fs.sync(fd, .Ordered)?
+    }
+    let closed: Result<(), std.sys.IoError> = try std.sys.Fs.close(move fd)
+    written?
+    closed?
+}
+
+// ---------------------------------------------------------------------------
+// Changes of place
+// ---------------------------------------------------------------------------
+//
+// First the plan, which only looks. Then the caller writes an entry to `moves.json`, and `carry_out` or
+// `exchange` does what it says: the words at the new place first, then the file, which is the moment it
+// counts, and at last the words at the old place. A failure before that moment leaves everything as it
+// was; `recover` does the same after a crash.
+
+/// The id that the photo `id` gets in the category `to`.
+pub fn place_in(photos: str, id: str, to: str) -> str needs { std.sys.Fs } fails { phos.Trouble } {
+    let (category, file) = photo_parts(photos, id)?
+    let target = category_dir(photos, to)?
+    readable(std.path.join(photos, category))?
+    "$to/${free_name(claimed_in(target)?, file)}"
+}
+
+/// The id of the photo `id` after `bytes` have taken its place: the same, but for the ending when the
+/// format is another.
+pub fn place_of_new(photos: str, id: str, bytes: [u8]) -> str needs { std.sys.Fs } fails { phos.Trouble } {
+    let (category, file) = photo_parts(photos, id)?
+    let ending = ending_of(bytes)
+    if ending == "" { fail not_a_photo() }
+    let low = file.lower()
+    if low.ends_with(ending) || (ending == ".jpg" && low.ends_with(".jpeg")) { return id.clone() }
+    let dot = std.text.rfind(file, ".") ?? file.len()
+    "$category/${free_name(claimed_in(std.path.join(photos, category))?, "${file[0..dot]}$ending")}"
+}
+
+/// Opens a folder in the trash for the photo `id`, or for a category when it ends with `/`. Returns where
+/// the thing will be, below `photos`.
+pub fn place_in_trash(photos: str, id: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { phos.Trouble } {
+    if id.ends_with("/") {
+        let slug = id.trim_matches("/")
+        let _there = category_dir(photos, slug)?
+        return "${open_trash(photos)?}/$slug"
+    }
+    let (category, _file) = photo_parts(photos, id)?
+    readable(std.path.join(photos, category))?
+    let bin = open_trash(photos)?
+    std.sys.Fs.create_dir(std.path.join(photos, "$bin/$category")) catch {
+        e => fail phos.store.trouble(e, "open the trash"),
+    }
+    "$bin/$id"
+}
+
+/// Does what `m` says. True when nothing is left to do, false when the old place still has the words.
+/// When it fails, everything is as it was.
+pub fn carry_out(photos: str, m: phos.moves.Move) -> bool needs { std.sys.Fs } fails { phos.Trouble } {
+    if m.from.ends_with("/") {
+        let from = category_dir(photos, m.from.trim_matches("/"))?
+        std.sys.Fs.rename(from, std.path.join(photos, m.bin)) catch {
+            e => {
+                close_trash(photos, m.bin)
+                fail phos.store.trouble(e, "move the category to the trash")
+            }
+        }
+        sync_dir(photos)
+        return true
+    }
+    let (category, file) = photo_parts(photos, m.from)?
+    let dir = std.path.join(photos, category)
+    let place = std.path.join(photos, if m.to == "" { m.bin } else { m.to })
+    let (there, name) = split_path(place)
+    let written = false
+    try {
+        written = copy_words(dir, file, there, name)?
+        hand_over(std.path.join(dir, file), place) catch {
+            e => fail phos.store.trouble(e, if m.to == "" { "move the photo to the trash" } else { "move the photo" })
+        }
+    } catch {
+        why => {
+            if written { drop_words(there, name) }
+            if m.to == "" { close_trash(photos, m.bin) }
+            fail why
+        }
+    }
+    try { forget_words(dir, file, "")?; true } catch { phos.Trouble { .. } => false }
+}
+
+/// Puts the file `temp`, see `put_aside`, in the place of the photo `id`, which goes to `bin`.
+pub fn swap_file(photos: str, id: str, temp: str, bin: str) needs { std.sys.Fs } fails { phos.Trouble } {
+    let (category, file) = photo_parts(photos, id)?
+    let dir = std.path.join(photos, category)
+    let path = std.path.join(dir, file)
+    try {
+        // A second name in the trash first, so that the photo is somewhere at every moment.
+        second_name(path, std.path.join(photos, bin))?
+        std.sys.Fs.rename(std.path.join(dir, temp), path)?
+    } catch {
+        e => {
+            close_trash(photos, bin)
+            fail phos.store.trouble(e, "replace the photo")
+        }
+    }
+    sync_dir(dir)
+}
+
+/// The same for a file of another format, which changes the name: does what `m` says, with `temp` as the
+/// file that gets the new one. Returns what `carry_out` does.
+pub fn exchange(photos: str, m: phos.moves.Move, temp: str) -> bool needs { std.sys.Fs } fails { phos.Trouble } {
+    let (category, file) = photo_parts(photos, m.from)?
+    let dir = std.path.join(photos, category)
+    let place = std.path.join(photos, m.to)
+    let (_same, name) = split_path(place)
+    let written = false
+    let there = false
+    try {
+        written = copy_words(dir, file, dir, name)?
+        try {
+            hand_over(std.path.join(dir, temp), place)?
+            there = true
+            hand_over(std.path.join(dir, file), std.path.join(photos, m.bin))?
+        } catch {
+            e => fail phos.store.trouble(e, "replace the photo")
+        }
+    } catch {
+        why => {
+            if there { std.sys.Fs.remove(place) catch { std.sys.IoError { .. } => {} } }
+            if written { drop_words(dir, name) }
+            close_trash(photos, m.bin)
+            fail why
+        }
+    }
+    try { forget_words(dir, file, name)?; true } catch { phos.Trouble { .. } => false }
+}
+
+/// What a crash made of a planned change.
+@derive(Copy, Eq)
+pub enum Outcome {
+    /// It happened, and is complete now.
+    Done
+    /// It happened, but the old place still has the words.
+    Moved
+    /// It did not happen, and nothing of it is left.
+    Undone
+    /// Somebody took the photo away since.
+    Gone
+    /// The photo is in neither place, perhaps because the photos folder is not there right now.
+    Unclear
+}
+
+/// Finishes what `m` says, or takes it back when the photo is still in its old place.
+pub fn recover(photos: str, m: phos.moves.Move) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
+    let from = std.path.join(photos, m.from.trim_matches("/"))
+    let to = if m.to == "" { m.bin.clone() } else { m.to.clone() }
+    let place = std.path.join(photos, to)
+    let stayed = std.sys.Fs.exists(from) ?? return .Unclear
+    if stayed {
+        if m.to == "" { close_trash(photos, m.bin); return .Undone }
+        let (there, name) = split_path(place)
+        if std.sys.Fs.exists(place) ?? false {
+            try {
+                if one_file(from, place) { std.sys.Fs.remove(place)? } else {
+                    // A copy, or the new file of a replacement. Nothing here ever erases a photo.
+                    let bin = std.path.join(photos, "${open_trash(photos)?}/${split_path(there).1}")
+                    std.sys.Fs.create_dir(bin)?
+                    std.sys.Fs.rename(place, std.path.join(bin, name))?
+                }
+            } catch { _ => return .Unclear }
+        }
+        drop_words(there, name)
+        return .Undone
+    }
+    let (dir, file) = split_path(from)
+    let (there, name) = split_path(place)
+    if !(std.sys.Fs.exists(place) ?? false) {
+        // With both folders there it is not coming back. An entry that waited for it for ever would one day
+        // mistake another photo for it.
+        let gone = (std.sys.Fs.exists(dir) ?? false) && (std.sys.Fs.exists(there) ?? false)
+        return if gone { .Gone } else { .Unclear }
+    }
+    if m.from.ends_with("/") { return .Done }
+    try { forget_words(dir, file, if there == dir { name } else { "" })?; .Done } catch { phos.Trouble { .. } => .Moved }
+}
+
+/// Whether both are names of one and the same file.
+priv fn one_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    let (x, y) = try { (std.sys.Fs.stat(a)?, std.sys.Fs.stat(b)?) } catch { _ => return false }
+    // Some network drives make up the numbers of files, so the rest has to agree as well.
+    let same = x.file_id() is .Some(i) && y.file_id() is .Some(k) && i.dev == k.dev && i.low == k.low && i.high == k.high
+    same && x.len == y.len && x.modified.ns == y.modified.ns
+}
+
+/// The folder and the last name of a path.
+priv fn split_path(path: str) -> (str, str) {
+    let at = std.text.rfind(path, "/") ?? return (".", path.clone())
+    ("${path[0..at]}", "${path[at + 1..path.len()]}")
+}
+
+/// Gives the file at `from` another name as well, which nothing may have yet.
+priv fn second_name(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.link_os(std.path.OsPath.from_str(from), std.path.OsPath.from_str(to)) catch {
+        e => {
+            if e.kind is .Exists { fail e }
+            // No hard links here, or another disk: copy instead. The copy appears when it is complete.
+            let how = std.sys.CopyOptions { overwrite: .FailIfExists }
+            let _size = std.sys.Fs.copy_file_with(from, to, how)?
+        }
+    }
+    let (dir, _name) = split_path(to)
+    sync_dir(dir)
+}
+
+/// Moves the file at `from` to `to`, which nothing may have yet. It has one of its names at every moment,
+/// whatever happens.
+priv fn hand_over(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    second_name(from, to)?
+    std.sys.Fs.remove(from) catch {
+        e => {
+            // Two names would be two photos. Go back to how it was.
+            std.sys.Fs.remove(to) catch { std.sys.IoError { .. } => {} }
+            fail e
+        }
+    }
+    let (dir, _name) = split_path(from)
+    sync_dir(dir)
+}
+
+/// Makes new and removed names in `dir` last through a power cut, where the system can.
+priv fn sync_dir(dir: str) needs { std.sys.Fs } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir)) catch { std.sys.IoError { .. } => {} }
+}
+
+/// The names of all files in `dir`. In small letters, because names that differ only in case are the
+/// same file on macOS and Windows.
+priv fn names_in(dir: str) -> Set<str> needs { std.sys.Fs } fails { phos.Trouble } {
+    let out: Set<str> = Set.new<str>()
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { e => fail phos.store.trouble(e, "open that category") }
+    for e in entries { let _ = out.insert(e.name.lower()) }
+    out
+}
+
+/// The same with the names that only have words so far. Their photo is away and may come back.
+priv fn claimed_in(dir: str) -> Set<str> needs { std.sys.Fs } fails { phos.Trouble } {
+    let out = names_in(dir)?
+    match read_meta(dir) {
+        .Tree(t) => {
+            if child(t, "photos") is .Some(words) { for pair in words.pairs { let _ = out.insert(pair.key.text.lower()) } }
+        }
+        .Locked(e) => fail phos.store.trouble(e, "read the _meta.yaml of that category"),
+        _ => {}
+    }
+    out
+}
+
+/// `name`, or `name-2` and so on when it is taken.
+priv fn free_name(taken: Set<str>, name: str) -> str {
+    if !taken.contains(name.lower()) { return name.clone() }
+    let dot = std.text.rfind(name, ".") ?? name.len()
+    let n: u64 = 2
+    loop {
+        let next = "${name[0..dot]}-$n${name[dot..name.len()]}"
+        if !taken.contains(next.lower()) { return next }
+        n += 1
+    }
+}
+
+/// Fails when the words in `dir` cannot be read. A photo must not leave without them.
+priv fn readable(dir: str) needs { std.sys.Fs } fails { phos.Trouble } {
+    if read_meta(dir) is .Locked(e) { fail phos.store.trouble(e, "read the _meta.yaml of this category") }
+}
+
+/// Writes what `from` says about `file` into the `_meta.yaml` of `to`, for `name`. False when it says
+/// nothing.
+priv fn copy_words(from: str, file: str, to: str, name: str) -> bool needs { std.sys.Fs } fails { phos.Trouble } {
+    let entry = empty_map()
+    match read_meta(from) {
+        .Tree(t) => {
+            if child(t, "photos") is .Some(words) && child(words, file) is .Some(e) { entry = e.to_owned() }
+        }
+        .Locked(e) => fail phos.store.trouble(e, "read the _meta.yaml of this category"),
+        _ => {}
+    }
+    if entry.kind is .Map && entry.pairs.is_empty() { return false }
+    edit_meta(to) { meta =>
+        let words = take(mut meta, "photos") ?? empty_map()
+        put(mut words, name, entry.clone())
+        put(mut meta, "photos", move words)
+    }?
+    true
+}
+
+/// Takes `file` out of the `_meta.yaml` in `dir`. `heir` is the name that the photo has there now, or
+/// empty when it left.
+priv fn forget_words(dir: str, file: str, heir: str) needs { std.sys.Fs } fails { phos.Trouble } {
+    // A file without words has nothing to take out, and one that is damaged must not be moved for this.
+    if read_meta(dir) is .Missing | .Broken { return }
+    edit_meta(dir) { meta =>
+        if text_at(meta, "cover") == file { put_text(mut meta, "cover", heir) }
+        if take(mut meta, "photos") is .Some(words) {
+            let rest = move words
+            cut(mut rest, file)
+            if rest.kind is .Map && rest.pairs.is_empty() { cut(mut meta, "photos") } else { put(mut meta, "photos", move rest) }
+        }
+    }?
+}
+
+/// Takes back what `copy_words` wrote, as far as possible.
+priv fn drop_words(dir: str, name: str) needs { std.sys.Fs } {
+    try { forget_words(dir, name, "")? } catch { phos.Trouble { .. } => {} }
+}
+
+/// `Golden Hour — Paris!` becomes `golden-hour-paris`. Empty when nothing usable is left.
+pub fn slugify(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        let part: str = if c < 128 {
+            let b = c.to_u8()
+            if std.text.is_ascii_alnum(b) {
+                let one = ""
+                std.text.push_byte(mut one, std.text.ascii_lower(b))
+                one
+            } else if c == '\'' {
+                continue
+            } else {
+                "-"
+            }
+        } else {
+            latin(c)
+        }
+        if part == "-" {
+            if out != "" && !out.ends_with("-") { out.push("-") }
+        } else {
+            out.push(part)
+        }
+        if out.len() >= NAME_LIMIT { break }
+    }
+    out.trim_matches("-")
+}
+
+/// A letter beyond ASCII without its accent, nothing for a loose accent, and `-` for everything
+/// else. An accented letter gives the same result whether it is stored as one character or two.
+priv fn latin(c: u32) -> str {
+    // Accents that follow their letter, as macOS stores them, and typographic apostrophes.
+    if (c >= 0x300 && c <= 0x36f) || c == 0x2018 || c == 0x2019 { return "" }
+    if c >= 0xc0 && c <= 0xff {
+        let x = if c >= 0xe0 && c != 0xf7 && c != 0xff { c - 0x20 } else { c }
+        if c == 0xdf { return "ss" }
+        return run_of(LATIN_1, x)
+    }
+    if c >= 0x100 && c <= 0x17f { return run_of(LATIN_A, c) }
+    match c {
+        0x218 | 0x219 => "s",
+        0x21a | 0x21b => "t",
+        0x1e9e => "ss",
+        _ => "-",
+    }
+}
+
+/// The letters of the last run that starts at or before `c`.
+priv fn run_of(runs: [(u32, str)], c: u32) -> str {
+    let found = "-"
+    for (from, letters) in runs {
+        if c >= from { found = letters.clone() }
+    }
+    found
+}
+
+/// Where each letter's run starts, capitals only.
+const LATIN_1: [(u32, str); 16] = [
+    (0xc0, "a"), (0xc6, "ae"), (0xc7, "c"), (0xc8, "e"), (0xcc, "i"), (0xd0, "d"), (0xd1, "n"), (0xd2, "o"),
+    (0xd7, "-"), (0xd8, "o"), (0xd9, "u"), (0xdd, "y"), (0xde, "th"), (0xdf, "ss"), (0xf7, "-"), (0xff, "y"),
+]
+
+const LATIN_A: [(u32, str); 22] = [
+    (0x100, "a"), (0x106, "c"), (0x10e, "d"), (0x112, "e"), (0x11c, "g"), (0x124, "h"), (0x128, "i"), (0x132, "ij"),
+    (0x134, "j"), (0x136, "k"), (0x139, "l"), (0x143, "n"), (0x14c, "o"), (0x152, "oe"), (0x154, "r"), (0x15a, "s"),
+    (0x162, "t"), (0x168, "u"), (0x174, "w"), (0x176, "y"), (0x179, "z"), (0x17f, "s"),
+]
+
+/// `golden-hour_2` as a person would write it: `Golden Hour 2`.
+pub fn titled(folder: str) -> str {
+    let out = ""
+    let start = true
+    for c in folder.chars() {
+        let x: u32 = c
+        if c == '-' || c == '_' { x = 32 }
+        if start && x >= 'a' && x <= 'z' { x -= 32 }
+        std.text.push_scalar(mut out, x)
+        start = x == 32
+    }
+    out.trim()
+}
+
+// ---------------------------------------------------------------------------
+// Names and paths
+// ---------------------------------------------------------------------------
+
+/// A name that is one step of a path and nothing more: no separators, nothing hidden, no control
+/// characters.
+priv fn is_plain_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 255 || s.starts_with(".") { return false }
+    let b: [u8] = s
+    for c in b {
+        if c == '/' || c == '\\' || c < 32 || c == 127 { return false }
+    }
+    true
+}
+
+/// Leaves out what network drives and archives put next to real folders.
+priv fn is_folder_name(s: str) -> bool {
+    is_plain_name(s) && !s.starts_with("@") && !s.starts_with("#") && s != "lost+found" && s != "__MACOSX"
+}
+
+priv fn is_photo_name(s: str) -> bool { is_plain_name(s) && has_photo_extension(s) }
+
+priv fn has_photo_extension(s: str) -> bool {
+    let low = s.lower()
+    low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".png") || low.ends_with(".webp")
+}
+
+/// The ending that belongs to the first bytes of a JPEG, PNG or WebP file, or nothing for anything else.
+priv fn ending_of(b: [u8]) -> str {
+    if b.len() < 12 { return "" }
+    if b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff { return ".jpg" }
+    if b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return ".png" }
+    if b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return ".webp" }
+    ""
+}
+
+/// What a visitor's computer called a file, as a name that is safe on disk and in an address.
+priv fn file_name(given: str) -> str {
+    let leaf = given.clone()
+    for c in ["/", "\\"] {
+        if (try std.text.rfind(leaf, c)).ok() is .Some(at) { leaf = "${leaf[at + 1..leaf.len()]}" }
+    }
+    let dot = std.text.rfind(leaf, ".") ?? leaf.len()
+    let stem = tidy_name(leaf[0..dot])
+    let ending = tidy_name(leaf[dot..leaf.len()])
+    if stem == "" { stem = "photo" }
+    let room = NAME_LIMIT - std.num.min(ending.len() + 1, 20)
+    if stem.len() > room { stem = "${stem[0..stem.floor_char_boundary(room)]}".trim() }
+    if ending == "" { stem } else { "$stem.$ending" }
+}
+
+/// Drops control characters and leading dots, and turns what a shell, an address or another file
+/// system would trip over into `-`.
+priv fn tidy_name(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c < 32 || c == 127 || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || c == 0xfeff { continue }
+        let odd = c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>'
+            || c == '|' || c == '#' || c == '%' || c == '&' || c == '\'' || c == '`'
+        std.text.push_scalar(mut out, if odd { 45u32 } else { c })
+    }
+    out.trim().trim_matches(".").trim()
+}
+
+/// A name as typed, on one line, trimmed and not endless.
+priv fn tidy(s: str) -> str {
+    let out = ""
+    for c in s.chars() { std.text.push_scalar(mut out, if c < 32 || c == 127 { 32u32 } else { c }) }
+    let t = out.trim()
+    if t.len() > NAME_LIMIT { "${t[0..t.floor_char_boundary(NAME_LIMIT)]}".trim() } else { t }
+}
+
+/// The folder of a category, which has to be a real folder directly under `photos`.
+priv fn category_dir(photos: str, slug: str) -> str needs { std.sys.Fs } fails { phos.Trouble } {
+    let gone = phos.Trouble { status: 404, message: "That category no longer exists." }
+    if !is_folder_name(slug) { fail gone }
+    let dir = std.path.join(photos, slug)
+    let st: std.sys.Stat = std.sys.Fs.stat(dir) catch {
+        e => {
+            if e.kind is .NotFound { fail gone }
+            fail phos.store.trouble(e, "open that category")
+        }
+    }
+    if !(st.kind is .Dir) { fail gone }
+    dir
+}
+
+/// Splits an id into its category and file, and makes sure that both are there.
+priv fn photo_parts(photos: str, id: str) -> (str, str) needs { std.sys.Fs } fails { phos.Trouble } {
+    let gone = phos.Trouble { status: 404, message: "That photo no longer exists." }
+    let at = id.find("/") ?? 0
+    if at == 0 { fail gone }
+    let category = "${id[0..at]}"
+    let file = "${id[at + 1..id.len()]}"
+    if !is_photo_name(file) { fail gone }
+    let dir = category_dir(photos, category)?
+    let st: std.sys.Stat = std.sys.Fs.stat(std.path.join(dir, file)) catch {
+        e => {
+            if e.kind is .NotFound { fail gone }
+            fail phos.store.trouble(e, "open that photo")
+        }
+    }
+    if !(st.kind is .File) { fail gone }
+    (category, file)
+}
+
+/// A new folder in the trash for one removal. Returns its path below `photos`.
+priv fn open_trash(photos: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { phos.Trouble } {
+    std.sys.Fs.make_dir_all(std.path.join(photos, TRASH)) catch {
+        e => fail phos.store.trouble(e, "open the trash"),
+    }
+    let ms = std.sys.Clock.wall().ns / 1_000_000
+    loop {
+        let bin = "$TRASH/${phos.store.stamp(ms)}"
+        let made: Result<(), std.sys.IoError> = try std.sys.Fs.create_dir(std.path.join(photos, bin))
+        match made {
+            .Ok(_) => return bin,
+            .Err(e) if e.kind is .Exists => { ms += 1 }
+            .Err(e) => fail phos.store.trouble(e, "open the trash"),
+        }
+    }
+}
+
+/// Removes the folder that `open_trash` made for `bin`, for a removal that did not happen. A folder with
+/// a photo in it stays.
+priv fn close_trash(photos: str, bin: str) needs { std.sys.Fs } {
+    let parts = bin.split("/")
+    let stamp = parts.get_cloned(1) ?? return
+    let folder = std.path.join(photos, "$TRASH/$stamp")
+    let inner = std.path.join(folder, parts.get_cloned(2) ?? return)
+    if std.sys.Fs.exists(std.path.join(photos, bin)) ?? true { return }
+    std.sys.Fs.remove(std.path.join(inner, META)) catch { std.sys.IoError { .. } => {} }
+    std.sys.Fs.remove(inner) catch { std.sys.IoError { .. } => {} }
+    std.sys.Fs.remove(folder) catch { std.sys.IoError { .. } => {} }
+}
+
+// ---------------------------------------------------------------------------
+// `_meta.yaml`
+// ---------------------------------------------------------------------------
+
+/// A YAML value that can be changed and written again. `pairs` belong to a map, `items` to a list
+/// and `text` to anything else.
+priv struct Node {
+    kind: NodeKind = NodeKind.Plain
+    text: str = ""
+    pairs: Vec<Pair> = []
+    items: Vec<Node> = []
+}
+
+priv struct Pair {
+    key: Node
+    value: Node
+}
+
+@derive(Copy, Eq)
+priv enum NodeKind {
+    /// Written exactly as it was read: a number, `true`, a date, a bare word.
+    Plain
+    /// Text, quoted when it could be mistaken for something else.
+    Text
+    /// Text that was in quotes and stays in them.
+    Quoted
+    Map
+    List
+}
+
+priv enum Meta {
+    Missing
+    /// There is a file, but it is not YAML that Phos can use.
+    Broken
+    /// There is a file that nobody let Phos read. Its words are fine, so it must not be replaced.
+    Locked(std.sys.IoError)
+    Tree(Node)
+}
+
+priv fn empty_map() -> Node { Node { kind: .Map } }
+priv fn plain(s: str) -> Node { Node { kind: .Plain, text: s.clone() } }
+priv fn quoted(s: str) -> Node { Node { kind: .Text, text: s.clone() } }
+
+priv fn read_meta(dir: str) -> Meta needs { std.sys.Fs } {
+    let bytes: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, META), META_LIMIT) catch {
+        e => return if e.kind is .NotFound { .Missing } else { .Locked(e) },
+    }
+    parse_meta(bytes)
+}
+
+priv fn parse_meta(bytes: [u8]) -> Meta {
+    let doc: yaml.Doc = yaml.parse_bytes(bytes) catch { yaml.Error { .. } => return .Broken }
+    let .Some(root) = doc.root_id() else { return .Tree(empty_map()) }
+    // An alias can repeat a large part many times over. No honest file gets near this.
+    let budget: u64 = 200_000
+    let .Some(node) = node_of(doc, root, mut budget, 0) else { return .Broken }
+    if node.kind is .Map { return .Tree(move node) }
+    if doc.is_null(root) { .Tree(empty_map()) } else { .Broken }
+}
+
+priv fn node_of(doc: yaml.Doc, id: yaml.NodeId, mut budget: u64, depth: u64) -> Option<Node> {
+    if budget == 0 || depth > 60 { return .None }
+    budget -= 1
+    match doc.kind(id) {
+        .Doc => {
+            let .Some(inner) = doc.first_child(id) else { return .Some(plain("")) }
+            node_of(doc, inner, mut budget, depth + 1)
+        }
+        .Alias => {
+            let .Some(real) = doc.resolve(id) else { return .None }
+            if real == id { return .None }
+            node_of(doc, real, mut budget, depth + 1)
+        }
+        .Scalar => {
+            let text = doc.as_str(id) ?? ""
+            // `!!str 0034` is text, and stays it when it is written in quotes.
+            let bare = doc.scalar_style(id) is .Plain && doc.tag(id) is .None
+            .Some(Node { kind: if bare { .Plain } else { .Quoted }, text })
+        }
+        .Seq => {
+            let out = Node { kind: .List }
+            let at = doc.first_child(id)
+            while at is .Some(one) {
+                let .Some(n) = node_of(doc, one, mut budget, depth + 1) else { return .None }
+                out.items.push(move n)
+                at = doc.next_child(id, one)
+            }
+            .Some(out)
+        }
+        .Map => {
+            let out = Node { kind: .Map }
+            let at = doc.first_child(id)
+            while at is .Some(k) {
+                let .Some(v) = doc.next_child(id, k) else { return .None }
+                let .Some(key) = node_of(doc, k, mut budget, depth + 1) else { return .None }
+                // Keys that are maps or lists are legal YAML, but nobody can edit them safely.
+                if key.kind is .Map | .List { return .None }
+                let .Some(value) = node_of(doc, v, mut budget, depth + 1) else { return .None }
+                out.pairs.push(Pair { key, value })
+                at = doc.next_child(id, v)
+            }
+            .Some(out)
+        }
+    }
+}
+
+/// Reads `_meta.yaml` in `dir`, lets `change` edit it and writes it back if anything differs. A
+/// file that is not usable YAML is kept next to the new one.
+priv fn edit_meta(dir: str, change: |mut Node| -> ()) needs { std.sys.Fs } fails { phos.Trouble } {
+    let path = std.path.join(dir, META)
+    let before = ""
+    let meta = empty_map()
+    let usable = true
+    match move read_meta(dir) {
+        .Missing => {}
+        .Tree(t) => {
+            meta = move t
+            before = emit(meta)
+            // Phos has words for each file here. A list, or a line of text, is somebody else's.
+            if child(meta, "photos") is .Some(p) { usable = p.kind is .Map || p.text.trim() == "" && p.items.is_empty() }
+        }
+        .Locked(e) => fail phos.store.trouble(e, "read the _meta.yaml of this category"),
+        .Broken => { usable = false }
+    }
+    change(mut meta)
+    let after = emit(meta)
+    if after == before { return }
+    if after.len() > META_LIMIT {
+        fail phos.Trouble { status: 422, message: "The words of this category would take more than 8 MB, and Phos could not read them again. Shorten some first." }
+    }
+    if !usable {
+        let n: u64 = 1
+        let aside = std.path.join(dir, "_meta.damaged-$n.yaml")
+        while std.sys.Fs.exists(aside) ?? false {
+            n += 1
+            aside = std.path.join(dir, "_meta.damaged-$n.yaml")
+        }
+        std.sys.Fs.rename(path, aside) catch {
+            e => fail phos.store.trouble(e, "move the damaged _meta.yaml aside"),
+        }
+    }
+    phos.store.put_file(dir, META, after, phos.store.PUBLIC) catch {
+        e => fail phos.store.trouble(e, "save _meta.yaml"),
+    }
+}
+
+priv fn index_of(n: Node, key: str) -> Option<u64> {
+    // The last of a repeated key is the one that counts.
+    let found: Option<u64> = .None
+    for i in 0..n.pairs.len() {
+        if n.pairs.get_view(i) is .Some(p) && p.key.text == key { found = .Some(i) }
+    }
+    found
+}
+
+priv fn child(n: Node, key: str) -> Option<view Node> from n {
+    let .Some(i) = index_of(n, key) else { return .None }
+    let .Some(p) = n.pairs.get_view(i) else { return .None }
+    .Some(p.value)
+}
+
+/// Sets `key`, in its old place when it has one. New keys go before `photos`, which is long.
+priv fn put(mut n: Node, key: str, move value: Node) {
+    if !(n.kind is .Map) { n = empty_map() }
+    if index_of(n, key) is .Some(i) {
+        n.pairs[i].value = move value
+        return
+    }
+    let pair = Pair { key: quoted(key), value }
+    let at = index_of(n, "photos") ?? n.pairs.len()
+    n.pairs.insert(at, move pair) catch { NotFound => {} }
+}
+
+/// Lifts the value of `key` out for editing. Its place stays until `put` or `cut`.
+priv fn take(mut n: Node, key: str) -> Option<Node> {
+    let .Some(i) = index_of(n, key) else { return .None }
+    .Some(std.mem.replace(mut n.pairs[i].value, plain("")))
+}
+
+priv fn cut(mut n: Node, key: str) { n.pairs.retain { p => p.key.text != key } }
+
+priv fn text_at(n: Node, key: str) -> str {
+    let .Some(v) = child(n, key) else { return "" }
+    match v.kind {
+        .Plain => if v.text == "~" || v.text.lower() == "null" { "" } else { v.text.clone() },
+        .Text | .Quoted => v.text.clone(),
+        .Map | .List => "",
+    }
+}
+
+priv fn whole_at(n: Node, key: str, fallback: i64) -> i64 {
+    let t = text_at(n, key).trim()
+    if t == "" { return fallback }
+    if (try std.num.parse_i64(t)).ok() is .Some(x) { return x }
+    let f: f64 = std.num.parse_f64(t) ?? std.f64.NAN
+    if f.is_nan() { fallback } else { f.to_i64() }
+}
+
+priv fn bool_at(n: Node, key: str, fallback: bool) -> bool {
+    match text_at(n, key).trim().lower() {
+        "true" | "yes" | "on" => true,
+        "false" | "no" | "off" => false,
+        _ => fallback,
+    }
+}
+
+priv fn emit(n: Node) -> str {
+    let out = ""
+    emit_pairs(mut out, n, 0)
+    out
+}
+
+priv fn emit_pairs(mut out: str, n: Node, indent: u64) {
+    for p in n.pairs {
+        out.push(std.text.repeat("  ", indent))
+        emit_scalar(mut out, p.key, true)
+        out.push(":")
+        emit_value(mut out, p.value, indent + 1)
+    }
+}
+
+/// What follows `key:` or `-`, with its line end.
+priv fn emit_value(mut out: str, v: Node, indent: u64) {
+    match v.kind {
+        .Map => {
+            if v.pairs.is_empty() { out.push(" {}\n"); return }
+            out.push("\n")
+            emit_pairs(mut out, v, indent)
+        }
+        .List => {
+            if v.items.is_empty() { out.push(" []\n"); return }
+            out.push("\n")
+            for one in v.items {
+                out.push(std.text.repeat("  ", indent))
+                out.push("-")
+                emit_value(mut out, one, indent + 1)
+            }
+        }
+        _ => {
+            if v.kind is .Plain && v.text == "" { out.push("\n"); return }
+            out.push(" ")
+            emit_scalar(mut out, v, false)
+            out.push("\n")
+        }
+    }
+}
+
+priv fn emit_scalar(mut out: str, v: Node, key: bool) {
+    let bare = v.kind is .Plain && !v.text.contains("\n") && !(key && v.text == "")
+    if bare || (v.kind is .Text && is_bare(v.text)) { out.push(v.text) } else { push_quoted(mut out, v.text) }
+}
+
+/// Whether text means itself without quotes in any YAML reader.
+priv fn is_bare(s: str) -> bool {
+    if s.is_empty() || s.trim() != s { return false }
+    let b: [u8] = s
+    let first = b[0]
+    // Starting with a letter rules out numbers, dates and every indicator but the words below.
+    if !std.text.is_ascii_alpha(first) && first < 128 { return false }
+    for c in b {
+        if c < 32 || c == 127 { return false }
+    }
+    if s.contains(": ") || s.ends_with(":") || s.contains(" #") { return false }
+    // U+0085, U+2028 and U+2029 end a line in some readers. U+FEFF disappears.
+    if s.contains("\u{85}") || s.contains("\u{2028}") || s.contains("\u{2029}") || s.contains("\u{feff}") { return false }
+    match s.lower() {
+        "true" | "false" | "yes" | "no" | "on" | "off" | "y" | "n" | "null" => false,
+        _ => true,
+    }
+}
+
+priv fn push_quoted(mut out: str, s: str) {
+    out.push("\"")
+    for c in s.chars() {
+        match c {
+            0x22 => out.push("\\\""),
+            0x5c => out.push("\\\\"),
+            0x0a => out.push("\\n"),
+            0x09 => out.push("\\t"),
+            0x0d => out.push("\\r"),
+            _ => {
+                if c < 32 || c == 127 || (c >= 0x80 && c < 0xa0) {
+                    out.push("\\x")
+                    std.text.push_hex_u64(mut out, c.to_u64(), 2)
+                } else if c == 0x2028 || c == 0x2029 || c == 0xfeff {
+                    out.push("\\u")
+                    std.text.push_hex_u64(mut out, c.to_u64(), 4)
+                } else {
+                    std.text.push_scalar(mut out, c)
+                }
+            }
+        }
+    }
+    out.push("\"")
+}

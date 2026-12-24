@@ -1,0 +1,154 @@
+namespace phos.server
+
+// What the running server knows. One lock guards it, and nobody holds that lock while reading a
+// disk, developing a photo or talking to a network: copy what you need, let go, then work.
+
+pub struct State {
+    pub live: phos.Site
+    pub draft: Option<phos.Site> = .None
+    /// Changes with every edit, so that two open windows cannot overwrite each other.
+    pub revision: u64 = 1
+    /// The revision that the last edit made. Later ones only followed photos to their new places.
+    pub edited: u64 = 1
+    pub published_at: i64 = 0
+    pub settings: phos.Settings = phos.Settings {}
+    /// Newest first.
+    pub messages: Vec<phos.Message> = []
+    pub library: phos.Library = phos.Library {}
+    /// The library has news that is not on disk yet.
+    pub library_dirty: bool = false
+    /// Photos developed since the queue was last empty.
+    pub developed: u64 = 0
+    /// Photos some worker is developing right now, by id.
+    pub busy: Vec<str> = []
+    /// Messages waiting to be copied to the owner's mailbox, by id.
+    pub outbox: Vec<str> = []
+    /// Where photos went, oldest first.
+    pub moves: Vec<phos.moves.Move> = []
+    pub letters: phos.contact.Pace = phos.contact.Pace {}
+    pub door: phos.auth.Door
+    pub assets: Assets = Assets {}
+    pub logo: Option<File> = .None
+    pub favicon: Option<File> = .None
+    /// How pages show the logo. See `logo_look`.
+    pub logo_look: str = ""
+    /// Its address, which changes with the file, so that nobody sees the old one.
+    pub logo_src: str = ""
+    /// Its width divided by its height.
+    pub logo_ratio: f64 = 1.0
+    /// The year pages say in their last line.
+    pub year: i64 = 0
+    pub head_html: str = ""
+    pub body_html: str = ""
+    /// Rendered pages by path. Emptied by `changed`.
+    pub pages: Map<str, File> = Map.new()
+    /// Counts calls of `changed`, so a page rendered from older facts is not kept.
+    pub epoch: u64 = 0
+    pub stopping: bool = false
+}
+
+/// Everything the handlers share.
+pub struct App {
+    pub config: phos.config.Config
+    pub csp: str
+    pub state: Shared<Mutex<State>>
+    /// Held for the whole of any change to a document or to the photo folders, so that changes
+    /// happen one after the other. Always taken before `state`, never while holding it.
+    pub desk: Shared<Mutex<u64>>
+    /// Held while a photo is developed that is to replace another, so that only one is at a time. Always
+    /// taken before `desk`.
+    pub darkroom: Shared<Mutex<u64>>
+}
+
+pub fn App.new(move config: phos.config.Config, move state: State) -> App {
+    let csp = policy(config.csp_extra)
+    App { config: move config, csp: move csp, state: Shared.new_mutex(move state), desk: Shared.new_mutex(0u64), darkroom: Shared.new_mutex(0u64) }
+}
+
+pub fn App.release(move app: App) {
+    let App { config: _, csp: _, state, desk, darkroom } = move app
+    Shared.release_mutex(move state)
+    Shared.release_mutex(move desk)
+    Shared.release_mutex(move darkroom)
+}
+
+/// The Content-Security-Policy. Scenes and photos use inline styles; scripts must be files.
+pub fn policy(extra: str) -> str {
+    let more = if extra == "" { "" } else { " $extra" }
+    "default-src 'self'; script-src 'self'$more; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:$more; font-src 'self'; connect-src 'self'$more; media-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+}
+
+/// Call when the words of the draft or the live site have changed.
+pub fn State.was_edited(mut s: State) {
+    s.revision += 1
+    s.edited = s.revision
+}
+
+/// Call after anything a visitor could see has changed.
+pub fn State.changed(mut s: State) {
+    s.pages.clear()
+    s.epoch += 1
+}
+
+/// What the owner is working on: the draft, or the live site when there is none.
+pub fn State.desk_site(s: State) -> phos.Site {
+    if s.draft is .Some(d) { d.clone() } else { s.live.clone() }
+}
+
+/// Photos that still have to be developed.
+pub fn State.waiting(s: State) -> u64 {
+    let n: u64 = 0
+    for c in s.library.categories {
+        for p in c.photos {
+            if p.key == "" && p.problem == "" { n += 1 }
+        }
+    }
+    n
+}
+
+pub fn State.photo(s: State, id: str) -> Option<phos.Photo> {
+    for c in s.library.categories {
+        for p in c.photos {
+            if p.id == id { return .Some(p.clone()) }
+        }
+    }
+    .None
+}
+
+pub fn State.category(s: State, slug: str) -> Option<phos.Category> {
+    for c in s.library.categories {
+        if c.slug == slug { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// Replaces the photo with the same id. False when it is gone.
+pub fn State.put_photo(mut s: State, photo: phos.Photo) -> bool {
+    let found = false
+    for c in mut s.library.categories {
+        for p in mut c.photos {
+            if p.id == photo.id {
+                p = photo.clone()
+                found = true
+            }
+        }
+    }
+    found
+}
+
+pub fn State.put_category(mut s: State, category: phos.Category) -> bool {
+    let found = false
+    for c in mut s.library.categories {
+        if c.slug == category.slug {
+            c = category.clone()
+            found = true
+        }
+    }
+    found
+}
+
+/// Unix time in seconds.
+pub fn unix() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+/// One line for the owner's log.
+pub fn log(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("phos: $line") }

@@ -1,0 +1,294 @@
+namespace phos.view
+
+priv fn shot(id: str, width: u32, height: u32, priority: i64) -> phos.Photo {
+    phos.Photo { id: id.clone(), category: "set", file: id.clone(), width, height, priority, key: "k", widths: [480, 1200], blur: "data:," }
+}
+
+priv fn shapes(ratios: Vec<f64>) -> Vec<Shape> {
+    let out: Vec<Shape> = []
+    for r in ratios { out.push(Shape { ratio: r }) }
+    out
+}
+
+/// Every photo is shown once, in order.
+priv fn whole(rows: Vec<Row>, n: u64) -> bool {
+    let at: u64 = 0
+    for r in rows {
+        if r.from != at || r.count == 0 { return false }
+        at += r.count
+    }
+    at == n
+}
+
+test "an edit keeps every photo in order" {
+    let kinds: Vec<f64> = [1.5, 0.667, 0.75, 1.0, 2.4]
+    for n in 0..40 {
+        let some: Vec<Shape> = []
+        for i in 0..n {
+            some.push(Shape { ratio: kinds.get_cloned((i * 7 + n * 3) % 5) ?? 1.5, strong: (i + n) % 6 == 0 })
+        }
+        assert whole(edit(some), n)
+    }
+}
+
+test "a panorama runs from edge to edge" {
+    let rows = edit(shapes([0.667, 0.667, 0.667, 2.4]))
+    assert rows.len() == 2
+    assert rows[1].kind == "bleed"
+}
+
+test "an edit does not leave one upright photo alone at the end" {
+    let rows = edit(shapes([1.5, 0.667, 0.667]))
+    assert rows.len() == 1
+    assert rows[0].count == 3
+}
+
+/// The ratios written in the bits of `code`: tall for 0, wide for 1.
+priv fn mix(code: u64, n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let rest = code
+    for _i in 0..n {
+        out.push(if rest % 2 == 0 { 0.667 } else { 1.5 })
+        rest = rest / 2
+    }
+    out
+}
+
+test "no mix of photos ends on an upright one alone" {
+    for n in 2..9 {
+        for code in 0..256 {
+            let ratios = mix(code, n)
+            let rows = edit(shapes(ratios))
+            assert whole(rows, n)
+            let last = rows.get_cloned(rows.len() - 1) ?? Row { kind: "", from: 0, count: 0 }
+            assert last.count > 1 || (ratios.get_cloned(last.from) ?? 0.0) > 1.0
+        }
+    }
+}
+
+/// How far the worst line is from being `wanted` wide: 1 is on the spot, 2 is twice or half of it.
+priv fn worst(ratios: Vec<f64>, wanted: f64) -> f64 {
+    let cuts = lines(ratios, wanted)
+    let out: f64 = 1.0
+    let from: u64 = 0
+    for i in 0..cuts.len() + 1 {
+        let end = cuts.get_cloned(i) ?? ratios.len()
+        assert end > from
+        let sum: f64 = 0.0
+        for k in from..end { sum += ratios.get_cloned(k) ?? 0.0 }
+        out = std.num.max(out, if sum > wanted { sum / wanted } else { wanted / sum })
+        from = end
+    }
+    assert from == ratios.len()
+    out
+}
+
+test "a wall breaks into lines of much the same height, the last one included" {
+    assert lines([], 3.0).is_empty() && lines([1.5], 3.0).is_empty()
+    assert lines([1.5, 1.5, 1.5, 1.5], 3.0).len() == 1
+    for n in 4..40 {
+        for code in [0u64, 1, 0xff, 0x55, 0x3c71, 0xabcdef, 0x924924924, 0xf0f0f0f0f] { assert worst(mix(code, n), 3.0) < 1.7 }
+    }
+    // One long panorama is a line of its own and pulls nothing along.
+    assert lines([1.5, 1.5, 6.0, 1.5, 1.5], 3.0).len() == 2
+}
+
+priv fn some_albums() -> (phos.Site, phos.Library) {
+    let site = phos.Site { galleries: [
+        phos.Gallery { slug: "prints", name: "Prints & more", photos: ["set/gone.jpg", "set/a.jpg"] },
+        phos.Gallery { slug: "cars", name: "My cars", photos: ["set/b.jpg", "set/a.jpg"], cover: "set/a.jpg" },
+        phos.Gallery { slug: "secret", name: "Secret", unlisted: true, photos: ["set/a.jpg"] },
+        phos.Gallery { slug: "bare", name: "Bare" },
+    ] }
+    let lib = phos.Library { categories: [
+        phos.Category { slug: "set", name: "The set", cover: "set/b.jpg", photos: [shot("set/a.jpg", 300, 200, 0), shot("set/b.jpg", 200, 300, 0), phos.Photo { id: "set/new.jpg" }] },
+        phos.Category { slug: "cars", photos: [shot("cars/a.jpg", 300, 200, 0)] },
+        phos.Category { slug: "none", name: "None", photos: [phos.Photo { id: "none/new.jpg" }] },
+    ] }
+    (site, lib)
+}
+
+test "galleries and categories stand side by side, and what is private or empty is left out" {
+    let (site, lib) = some_albums()
+    let said = ""
+    for one in albums(site, lib) { said.push("${one.name} ${one.href} ${one.cover}\n") }
+    // A gallery with the name of a category has the address first.
+    assert said == "Prints & more /galleries/prints/ set/a.jpg\nMy cars /galleries/cars/ set/a.jpg\nThe set /galleries/set/ set/b.jpg\ncars /photos/all/?cat=cars cars/a.jpg\n"
+    let html = galleries(site, lib, Ask { path: "/galleries/" })
+    assert html.count("<article class=\"reel") == 4
+    assert html.count("class=\"reel__link\"") == 4
+    assert html.contains("Prints &amp; more</a></h2>") && html.contains("2 photographs") && html.contains("1 photograph<")
+    assert !html.contains("Secret") && !html.contains("Bare<") && !html.contains(">None<")
+    assert html.count("view-transition-name:cover-cars") == 1
+}
+
+test "a category has a page like a gallery, and one leads to the next" {
+    let (site, lib) = some_albums()
+    let set = render(site, lib, Ask { path: "/galleries/set/", origin: "https://example.com" })
+    assert set.status == 200
+    assert set.html.contains("display gal__name whole\" style=\"${longest_word("The set")}\">The set</h1>") && set.html.contains("2 photographs")
+    assert set.html.contains("<link rel=\"canonical\" href=\"https://example.com/galleries/set/\">")
+    // Its cover comes first and is not shown a second time.
+    assert set.html.count("data-view=\"set/b.jpg\"") == 1 && set.html.count("data-view=\"set/a.jpg\"") == 1
+    assert set.html.contains("<a class=\"next__link gal__cover on-photo\" href=\"/photos/all/?cat=cars\"")
+    let prints = render(site, lib, Ask { path: "/galleries/prints/" }).html
+    assert prints.contains("<a class=\"next__link gal__cover on-photo\" href=\"/galleries/cars/\"")
+    // The wall with a category picked out is a second view of the same photos.
+    assert render(site, lib, Ask { path: "/photos/all/", cat: "set", origin: "https://example.com" }).html.contains("href=\"https://example.com/galleries/set/\"")
+    // Whoever has the address of an unlisted gallery is not told what else there is after it.
+    let secret = render(site, lib, Ask { path: "/galleries/secret/" }).html
+    assert secret.contains("See all galleries") && !secret.contains("next__link")
+    assert render(site, lib, Ask { path: "/galleries/nope/" }).status == 404
+}
+
+test "view attributes escape what the owner typed" {
+    let p = shot("set/a \"b\".jpg", 300, 200, 0)
+    p.title = "<b>\"Hi\" & bye"
+    let a = view_attrs(p, "")
+    assert a.contains("data-title=\"&lt;b&gt;&quot;Hi&quot; &amp; bye\"")
+    assert a.contains("href=\"/photos/all/?cat=set#photo=set/a%20%22b%22.jpg\"")
+}
+
+test "a link means the same photo whatever its folder and file are called" {
+    for (id, want) in [("a+&b/one.jpg", "a%2B%26b/one.jpg"), ("a#b/c?d.jpg", "a%23b/c%3Fd.jpg"), ("100% real/x.jpg", "100%25%20real/x.jpg"), ("abc /été.jpg", "abc%20/%C3%A9t%C3%A9.jpg")] {
+        let p = shot(id, 300, 200, 0)
+        p.category = id[0..(id.find("/") ?? 0)].clone()
+        let folder = want[0..(want.find("/") ?? 0)].clone()
+        assert view_attrs(p, "").contains("href=\"/photos/all/?cat=$folder#photo=$want\"")
+    }
+}
+
+test "a photo of one line of pixels still has a height on the page" {
+    assert ratio(shot("set/a.jpg", 1, 2500, 0)) == 0.05 && ratio(shot("set/a.jpg", 9000, 3, 0)) == 20.0
+    assert ratio(shot("set/a.jpg", 300, 200, 0)) == 1.5 && ratio(shot("set/a.jpg", 0, 0, 0)) == 1.5
+    let lib = phos.Library { categories: [phos.Category { slug: "set", name: "The set", photos: [shot("set/a.jpg", 1, 2500, 0), shot("set/b.jpg", 9000, 3, 0)] }] }
+    for path in ["/photos/all/", "/galleries/", "/galleries/set/", "/", "/about/"] {
+        let html = render(phos.Site {}, lib, Ask { path: path.clone() }).html
+        assert !html.contains("--r:0;") && !html.contains("--r:0\"") && !html.contains("--ratio:0;")
+    }
+}
+
+test "the photos of a list come in its order, once each, and only those that can be seen" {
+    let (_site, lib) = some_albums()
+    let said = ""
+    for p in photos_in(lib, ["set/b.jpg", "gone/x.jpg", "cars/a.jpg", "set/new.jpg", "set/a.jpg", "set/b.jpg"]) { said.push("${p.id} ") }
+    assert said == "set/b.jpg cars/a.jpg set/a.jpg "
+    assert photos_in(lib, []).is_empty() && photos_in(phos.Library {}, ["set/a.jpg"]).is_empty()
+}
+
+test "the strip of a gallery starts with its cover and counts only its own photos" {
+    let photos: Vec<phos.Photo> = []
+    let ids: Vec<str> = []
+    for i in 0..30 {
+        let id = "set/${10 + i}.jpg"
+        photos.push(shot(id, 300, 200, 0))
+        ids.push(move id)
+    }
+    let lib = phos.Library { categories: [phos.Category { slug: "set", photos }, phos.Category { slug: "cars", photos: [shot("cars/a.jpg", 300, 200, 0)] }] }
+    let site = phos.Site { galleries: [phos.Gallery { slug: "one", name: "One", photos: ids, cover: "set/25.jpg" }] }
+    let list = albums(site, lib)
+    let (strip, count) = strip_of(site, lib, list[0])
+    assert count == 30 && strip.len() == FRAMES && strip[0].id == "set/25.jpg" && strip[1].id == "set/10.jpg"
+    // A cover from somewhere else is shown, but it is not one of the thirty.
+    let one = list[0].clone()
+    one.cover = "cars/a.jpg"
+    let (strip, count) = strip_of(site, lib, one)
+    assert count == 30 && strip.len() == FRAMES && strip[0].id == "cars/a.jpg" && strip[1].id == "set/10.jpg"
+}
+
+test "only the first photos of a long page bring a blurred copy along" {
+    let photos: Vec<phos.Photo> = []
+    for i in 0..200 {
+        let p = shot("set/$i.jpg", 300, 200, 0)
+        p.blur = "data:image/webp;base64,AAAA"
+        photos.push(move p)
+    }
+    let lib = phos.Library { categories: [phos.Category { slug: "set", name: "The set", photos }] }
+    for path in ["/photos/all/", "/galleries/set/"] {
+        let html = render(phos.Site {}, lib, Ask { path: path.clone() }).html
+        assert html.count("data-view=\"set/") == 200
+        let blurred = html.count("base64,AAAA")
+        assert blurred >= BLURRED && blurred <= BLURRED + 2
+    }
+}
+
+test "a cover name is always a CSS name" {
+    assert cover_name("last-light") == "cover-last-light"
+    assert cover_name("été 2026;x") == "cover-__t___2026_x"
+}
+
+test "the sitemap leaves out unlisted galleries and escapes addresses" {
+    let site = phos.Site { galleries: [
+        phos.Gallery { slug: "open", name: "Open", photos: ["set/a.jpg", "set/gone.jpg"] },
+        phos.Gallery { slug: "secret", name: "Secret", unlisted: true, photos: ["set/a.jpg"] },
+    ] }
+    let lib = phos.Library { categories: [phos.Category { slug: "black & white", photos: [shot("set/a.jpg", 300, 200, 0)] }] }
+    let xml = sitemap(site, lib, "https://example.com")
+    assert xml.contains("https://example.com/galleries/open/")
+    assert !xml.contains("secret")
+    assert xml.contains("https://example.com/galleries/black%20%26%20white/")
+    assert xml.contains("<image:loc>https://example.com/p/k/1200.jpg</image:loc>")
+}
+
+test "robots names the sitemap only when the address is known" {
+    assert !robots("").contains("Sitemap")
+    assert robots("https://a.b").contains("Sitemap: https://a.b/sitemap.xml")
+    assert robots("").contains("Disallow: /admin/")
+}
+
+test "an empty library says so and tells the owner what to do" {
+    let lib = phos.Library {}
+    let visitor = photos(phos.Site {}, lib, Ask { path: "/photos/all/" })
+    let owner = galleries(phos.Site {}, lib, Ask { path: "/galleries/", preview: true })
+    assert visitor.contains("There are no photographs here yet.")
+    assert !visitor.contains("in the library")
+    assert owner.contains("in the library")
+}
+
+test "the site's name is white on a night and black on snow, and a sky in between gets a veil" {
+    let skies: Vec<(f64, str, bool)> = [(0.0, "dark", false), (0.3, "dark", false), (0.48, "dark", true), (0.52, "bright", true), (0.7, "bright", false), (1.0, "bright", false)]
+    for (y, ink, some) in skies {
+        let p = phos.Photo { luma_top: y }
+        assert phos.view.sky(p) == ink
+        let veil = phos.view.sky_veil(p)
+        assert veil >= 0.2 && (veil > 0.2) == some && veil < 0.4
+    }
+}
+
+test "words at the foot of a tall photo count what is above the cut" {
+    let wall = phos.Photo { width: 2000, height: 3000, luma: 0.54, luma_bottom: 0.16 }
+    assert phos.view.luma_words(wall) > 0.7
+    let night = phos.Photo { width: 3000, height: 2000, luma: 0.25, luma_bottom: 0.24 }
+    assert phos.view.luma_words(night) < 0.26
+    let snow = phos.Photo { width: 3000, height: 2000, luma: 0.7, luma_bottom: 1.0 }
+    assert phos.view.luma_words(snow) == 1.0
+}
+
+test "words are dark where they stand on something bright, and a dark foot asks for more light" {
+    let night = phos.Photo { width: 3000, height: 2000, luma: 0.25, luma_bottom: 0.24 }
+    let wall = phos.Photo { width: 2000, height: 3000, luma: 0.54, luma_bottom: 0.16 }
+    let wheat = phos.Photo { width: 3000, height: 2000, luma: 0.82, luma_bottom: 0.76 }
+    let snowdrift = phos.Photo { width: 3000, height: 2000, luma: 0.3, luma_bottom: 0.9 }
+    assert phos.view.bright(night) == ""
+    // A phone shows the black dress under the white wall.
+    assert phos.view.bright(wall) == " data-bright=\"wide\""
+    assert phos.view.bright(wheat) == " data-bright=\"wide tall\""
+    assert phos.view.bright(snowdrift) == " data-bright=\"wide tall\""
+    assert phos.view.lift(wall) > phos.view.lift(wheat) && phos.view.lift(wheat) >= 0.6 && phos.view.lift(wall) <= 0.95
+}
+
+test "a cover and the link that leads to it say the same about their photo" {
+    let (site, lib) = some_albums()
+    let here = lib.categories[0].clone()
+    for i in 0..here.photos.len() {
+        here.photos[i].luma = 0.8
+        here.photos[i].luma_bottom = 0.8
+    }
+    lib.categories[0] = here
+    assert render(site, lib, Ask { path: "/galleries/set/" }).html.contains("<header class=\"gal__cover on-photo\" data-bright=\"wide tall\"")
+    // The next gallery after "Prints & more" opens with one of these photos too.
+    let prints = render(site, lib, Ask { path: "/galleries/prints/" }).html
+    assert prints.contains("href=\"/galleries/cars/\" data-bright=\"wide tall\" style=\"--tone:")
+    // A night in the cars.
+    assert render(site, lib, Ask { path: "/galleries/set/" }).html.contains("href=\"/photos/all/?cat=cars\" style=\"--tone:")
+}

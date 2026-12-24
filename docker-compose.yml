@@ -1,54 +1,44 @@
 services:
   phos:
     build: .
+    # To skip building, use the published image instead:
+    # image: ghcr.io/cyr1en/phos:latest
     container_name: phos
     restart: unless-stopped
     ports:
-      - "${PORT:-8080}:8080"
+      - "${PORT:-8080}:${LISTEN_PORT:-8080}"
     volumes:
-      - ${PHOTOS_PATH:-./AppData/photos}:/photos:rw
-      - ${CONFIG_DIR:-./AppData/config}:/config:rw
-      # Generated thumbnails and resized variants. Keeping them across container
-      # recreates lets a redeploy reuse them instead of re-encoding every photo.
-      # Safe to delete (`docker compose down -v`); they are rebuilt on next start.
-      - generated-photos:/app/public/photos
-    env_file:
-      - .env
+      - ${PHOTOS_PATH:-./AppData/photos}:/photos
+      - ${CONFIG_DIR:-./AppData/config}:/config
+      # Developed photos. Safe to delete: they are made again from the originals.
+      - developed:/cache
     environment:
-      - PHOTOS_SOURCE=/photos
-      - CONFIG_PATH=/config/site-config.json
-      - PUBLIC_SITE_URL=${PUBLIC_SITE_URL:-http://localhost:8080}
-      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-admin}
-      - ADMIN_ALLOW_DEFAULT=1
-      - ADMIN_PORT=3001
+      - PUBLIC_SITE_URL=${PUBLIC_SITE_URL:-}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
       - LISTEN_PORT=${LISTEN_PORT:-8080}
-      - DB_PATH=/config/site.db
-      - PHOTOS_CACHE_PATH=/config/photos-cache.json
-      - PUBLIC_FORMSPREE_ID=${PUBLIC_FORMSPREE_ID:-}
+      - PUID=${PUID:-1001}
+      - PGID=${PGID:-1001}
+      - TRUST_PROXY=${TRUST_PROXY:-}
+      - CSP_EXTRA=${CSP_EXTRA:-}
+      - WORKERS=${WORKERS:-}
     networks:
       - internal
-    healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8080/"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 60s
+    read_only: true
+    tmpfs:
+      - /tmp
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
     cap_add:
-      - NET_BIND_SERVICE
-      - SETUID
-      - SETGID
+      # Used once at start, to give the folders to PUID:PGID and drop root.
       - CHOWN
       - DAC_OVERRIDE
-      - FOWNER
+      - SETGID
+      - SETUID
 
 volumes:
-  generated-photos:
+  developed:
 
 networks:
   internal:
-    driver: bridge
-    internal: false

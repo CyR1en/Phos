@@ -1,0 +1,149 @@
+namespace phos.auth
+
+// Who may use the admin area. Sessions and failed attempts live in memory: restarting the server
+// signs everyone out. Every function takes the time, so the tests can move it.
+
+/// Thirty days, counted from the last visit.
+pub const SESSION_SECONDS: i64 = 2592000
+priv const MAX_SESSIONS: u64 = 200
+priv const MAX_CLIENTS: u64 = 2000
+/// This many failures from known addresses mean that many machines are guessing together.
+priv const CROWD: u64 = 200
+/// Failures older than this are forgotten.
+priv const MEMORY_SECONDS: i64 = 900
+
+pub struct Session {
+    /// BLAKE3 of the cookie, so that a memory dump holds no usable cookie.
+    pub digest: Vec<u8>
+    pub seen: i64
+}
+
+pub struct Failures {
+    pub client: str
+    pub count: u64 = 0
+    pub last: i64 = 0
+}
+
+pub struct Door {
+    /// Keyed digest of the password, or empty when nobody may sign in.
+    priv digest: Vec<u8> = []
+    priv key: Vec<u8> = []
+    priv sessions: Vec<Session> = []
+    priv everyone: Failures = Failures { client: "" }
+    priv clients: Vec<Failures> = []
+}
+
+/// What came of an attempt to sign in.
+@derive(Eq, Show)
+pub enum Attempt {
+    Welcome
+    Wrong
+    /// Seconds to wait.
+    Later(i64)
+    Off
+}
+
+/// `secret` is 32 random bytes that key the password digest.
+pub fn Door.new(password: str, secret: [u8]) -> Door {
+    let d = Door { key: std.hash.blake3(secret).to_vec() }
+    if password != "" { d.digest = keyed(d.key, password) }
+    d
+}
+
+priv fn keyed(key: Vec<u8>, text: str) -> Vec<u8> {
+    let h = std.hash.Blake3.new()
+    h.update(key)
+    h.update(text)
+    h.finish().to_vec()
+}
+
+pub fn Door.is_open(d: Door) -> bool { !d.digest.is_empty() }
+
+/// Seconds to wait after `count` failures in a row, once `free` of them were allowed.
+pub fn delay(count: u64, free: u64, most: i64) -> i64 {
+    if count <= free { return 0 }
+    let step = std.num.min(count - free, 12)
+    std.num.min(1i64 << step.to_i64(), most)
+}
+
+priv fn wait_for(f: Failures, free: u64, most: i64, now: i64) -> i64 {
+    if now - f.last > MEMORY_SECONDS || now < f.last { return 0 }
+    std.num.max(f.last + delay(f.count, free, most) - now, 0)
+}
+
+priv fn note(mut f: Failures, now: i64) {
+    if now - f.last > MEMORY_SECONDS { f.count = 0 }
+    if f.count < 1000000 { f.count += 1 }
+    f.last = now
+}
+
+/// Wrong passwords from anyone since the last right one, or since a quiet quarter of an hour.
+pub fn Door.failures(d: Door) -> u64 { d.everyone.count }
+
+/// Checks a password. `client` is empty when the address is unknown.
+pub fn Door.attempt(mut d: Door, password: str, client: str, now: i64) -> Attempt {
+    if d.digest.is_empty() { return .Off }
+    // With an address, a stranger who guesses slows down only themselves and not the owner, until
+    // so many failures arrive that they must come from many addresses.
+    let wait = if client == "" || d.everyone.count > CROWD { wait_for(d.everyone, 8, 10, now) } else { 0i64 }
+    let at = d.clients.find_index({ f => f.client == client })
+    if client != "" {
+        if at is .Some(i) {
+            if d.clients.get_view(i) is .Some(f) { wait = std.num.max(wait, wait_for(f, 3, 300, now)) }
+        }
+    }
+    if wait > 0 { return .Later(wait) }
+    if std.crypto.ct_eq(keyed(d.key, password), d.digest) {
+        d.everyone.count = 0
+        d.clients.retain({ f => f.client != client })
+        return .Welcome
+    }
+    note(mut d.everyone, now)
+    if client != "" {
+        match at {
+            .Some(i) => {
+                let n: u64 = 0
+                for f in mut d.clients {
+                    if n == i { note(mut f, now) }
+                    n += 1
+                }
+            }
+            .None => {
+                if d.clients.len() >= MAX_CLIENTS { d.clients.drop_front(MAX_CLIENTS / 4) }
+                d.clients.push(Failures { client: client.clone(), count: 1, last: now })
+            }
+        }
+    }
+    .Wrong
+}
+
+/// Starts a session for a cookie made of 32 random bytes.
+pub fn Door.admit(mut d: Door, cookie: str, now: i64) {
+    d.prune(now)
+    if d.sessions.len() >= MAX_SESSIONS { d.sessions.drop_front(1) }
+    d.sessions.push(Session { digest: std.hash.blake3(cookie).to_vec(), seen: now })
+}
+
+/// Whether `cookie` belongs to a live session, which it also keeps alive.
+pub fn Door.knows(mut d: Door, cookie: str, now: i64) -> bool {
+    if cookie.len() != 64 { return false }
+    let wanted = std.hash.blake3(cookie)
+    let found = false
+    for s in mut d.sessions {
+        if std.crypto.ct_eq(s.digest, wanted) && now - s.seen <= SESSION_SECONDS {
+            s.seen = now
+            found = true
+        }
+    }
+    found
+}
+
+pub fn Door.dismiss(mut d: Door, cookie: str) {
+    let gone = std.hash.blake3(cookie).to_vec()
+    d.sessions.retain({ s => s.digest != gone })
+}
+
+pub fn Door.prune(mut d: Door, now: i64) {
+    d.sessions.retain({ s => now - s.seen <= SESSION_SECONDS })
+    d.clients.retain({ f => now - f.last <= MEMORY_SECONDS })
+}

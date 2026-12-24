@@ -1,0 +1,88 @@
+import { test, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { server, wait } from './stub.test.mjs'
+const { store } = await import('./store.js')
+const { saver, merged } = await import('./saver.js')
+
+const P = 'photos/a/x.jpg', Q = 'photos/b/x.jpg'
+const patches = () => server.asked.filter(r => r.method === 'PATCH')
+const library = title => ({ library: { categories: [{ slug: 'a', name: 'A', photos: [{ id: 'a/x.jpg', file: 'x.jpg', title, key: 'k', problem: '' }] }] } })
+const fine = r => r.answer(200, { photo: { id: 'a/x.jpg', category: 'a', file: 'x.jpg', title: r.body.title, key: 'k', problem: '' }, at: 0, moved: 0 })
+let n = 0
+beforeEach(() => { server.asked = []; server.on = r => (r.method === 'PATCH' ? fine(r) : r.answer(200, library(''))) })
+
+test('one request at a time, and what was typed last wins', async () => {
+  server.on = null
+  saver.change(P, { title: 'First' }, { wait: 0 })
+  await wait(5)
+  saver.change(P, { title: 'Second' }, { wait: 0 })
+  saver.change(P, { title: 'Last', description: 'Words' }, { wait: 0 })
+  await wait(5)
+  assert.equal(patches().length, 1, 'the second waits for the first')
+  assert.equal(store.unsaved(), true)
+  assert.equal(saver.view(P, { title: '' }).title, 'Last')
+  server.on = fine
+  fine(patches()[0])
+  assert.equal(await saver.flush(P), true)
+  assert.deepEqual(patches().map(r => r.body), [{ title: 'First' }, { title: 'Last', description: 'Words' }])
+  assert.equal(store.unsaved(), false)
+  assert.equal(saver.state(P), 'saved')
+})
+
+test('store.flush() sends what still waits for its moment', async () => {
+  saver.change(P, { title: 'Just typed' })
+  assert.equal(patches().length, 0)
+  await store.flush()
+  assert.deepEqual(patches().map(r => r.body.title), ['Just typed'])
+})
+
+test('a failed save is kept, says so, and goes along with the next one', async () => {
+  server.on = r => r.answer(0)
+  saver.change(P, { title: 'Kept' }, { wait: 0 })
+  assert.equal(await saver.flush(P), false)
+  assert.equal(saver.state(P), 'failed')
+  assert.match(store.trouble(), /^x\.jpg: Phos cannot be reached/)
+  assert.equal(store.unsaved(), true)
+  server.on = fine
+  saver.change(P, { description: 'More' }, { wait: 0 })
+  assert.equal(await saver.flush(P), true)
+  assert.deepEqual(patches().at(-1).body, { title: 'Kept', description: 'More' })
+  assert.equal(store.trouble(), '')
+})
+
+test('what is too long stays until it is shorter; what is gone does not', async () => {
+  server.on = r => r.answer(422, { error: 'The title is too long.' })
+  saver.change(P, { title: 'x'.repeat(501) }, { wait: 0 })
+  await saver.flush(P)
+  assert.equal(store.unsaved(), true)
+  server.on = r => (r.method === 'PATCH' ? r.answer(404, { error: 'That photo no longer exists.' }) : r.answer(200, library('')))
+  saver.change(P, { title: 'short' }, { wait: 0 })
+  assert.equal(await saver.flush(P), false)
+  assert.equal(store.unsaved(), false)
+})
+
+test('moving waits for the words, and words typed meanwhile follow the photo', async () => {
+  const order = []
+  server.on = r => { order.push(`${r.method} ${r.path} ${r.body?.title ?? ''}`.trim()); setTimeout(() => (r.method === 'PATCH' ? fine(r) : r.answer(200, {})), 10) }
+  saver.change(P, { title: 'Before' })
+  await saver.hold([P], async then => {
+    order.push('move')
+    saver.change(P, { title: 'During' }, { wait: 0 })
+    await wait(30)
+    then.renamed(P, Q)
+  })
+  await saver.flush()
+  assert.deepEqual(order, [`PATCH ${P} Before`, 'move', `PATCH ${Q} During`])
+})
+
+test('the words of a deleted photo are not sent any more', async () => {
+  await saver.hold([P], async then => { saver.change(P, { title: 'Too late' }, { wait: 0 }); then.gone(P) })
+  await wait(5)
+  assert.equal(patches().length, 0)
+  assert.equal(store.unsaved(), false)
+})
+
+test('a point of the owner and leaving it to Phos rule each other out', () => {
+  assert.deepEqual(merged({ focus_x: 1, focus_y: 2, title: 'a' }, { focus_auto: true }), { title: 'a', focus_auto: true })
+  assert.deepEqual(merged({ focus_auto: true }, { focus_x: 1, focus_y: 2 }), { focus_x: 1, focus_y: 2 })
+})

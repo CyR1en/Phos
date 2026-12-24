@@ -1,0 +1,56 @@
+namespace phos.view
+
+// The home page: the hero, then the sections in the order the owner put them.
+//
+// Each section is a function in `home/`. All of them are complete without JavaScript and without
+// scroll timelines. `web/site/css/home.css` adds the movement where the browser can do it.
+
+pub fn home(site: phos.Site, lib: phos.Library, ask: Ask) -> str {
+    let seo = site.home.seo
+    let doc = Doc { kind: "home", title: seo.title.clone(), description: seo.description.clone(), photo: seo.photo.clone() }
+    let h = http.HtmlBuf.with_capacity(131072)
+    open_page(mut h, site, lib, ask, doc)
+    hero(mut h, site, lib, ask)
+    h.raw("<div class=\"home\" data-home>\n")
+    for s in site.home.sections {
+        if !s.enabled { continue }
+        match s.kind {
+            "intro" => intro_section(mut h, site.home.intro),
+            "scene" => {
+                for one in site.home.scenes { if one.id == s.id { scene(mut h, one, lib, site.look) } }
+            },
+            "work" => work_section(mut h, site.home, lib),
+            "collections" => collections_section(mut h, site, lib),
+            "services" => services_section(mut h, site, lib),
+            "words" => words_section(mut h, site, lib),
+            "invite" => invite_section(mut h, site.home, lib),
+            _ => {},
+        }
+    }
+    h.raw("</div>\n")
+    close_page(mut h, site, lib, ask, doc)
+    (move h).finish().into_str()
+}
+
+/// The photo that stands for a category: its cover, or its first photo that could be developed.
+pub fn home_cover_of(lib: phos.Library, c: phos.Category) -> Option<view phos.Photo> from lib {
+    if find(lib, c.cover) is .Some(p) { return .Some(p) }
+    for i in 0..lib.categories.len() {
+        let .Some(own) = lib.categories.get_view(i) else { break }
+        if own.slug != c.slug { continue }
+        for j in 0..own.photos.len() {
+            let .Some(p) = own.photos.get_view(j) else { break }
+            if p.key != "" { return .Some(p) }
+        }
+    }
+    .None
+}
+
+/// `6 photographs`, `1 photograph`.
+pub fn home_photographs(n: u64) -> str { if n == 1 { "1 photograph" } else { "$n photographs" } }
+
+/// The darkest colour of a photo, for the shadow under words that sit on it.
+pub fn home_shade(p: phos.Photo) -> str {
+    let .Some(c) = p.palette.get_view(0) else { return "#000000" }
+    c.to_owned()
+}

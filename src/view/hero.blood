@@ -1,0 +1,146 @@
+namespace phos.view
+
+// The first screen: one photograph with a headline on it. Scrolling steps back from it until it is one print on a wall
+// of others. The wall is a single movement: hero.css derives where every print starts from where it hangs in the end, so
+// nothing but the photograph can be seen before the visitor moves.
+
+const COMPANY: u64 = 5
+
+/// The photo that fills the first screen: the owner's choice, the highest priority, or the first there is.
+pub fn hero_photo(site: phos.Site, lib: phos.Library) -> str {
+    for id in site.home.hero.photos { if find(lib, id) is .Some(_) { return id.clone() } }
+    let best = ""
+    let rank: i64 = 0
+    for c in lib.categories {
+        for p in c.photos {
+            if p.key != "" && (best == "" || p.priority > rank) {
+                best = p.id.clone()
+                rank = p.priority
+            }
+        }
+    }
+    best
+}
+
+/// The prints around it: the owner's other choices, then one photo from each category in turn. Photos that the page is
+/// about to show in a scene come last.
+pub fn hero_company(site: phos.Site, lib: phos.Library, first: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in site.home.hero.photos {
+        if out.len() < COMPANY && id != first && !out.contains(id) && find(lib, id) is .Some(_) { out.push(id.clone()) }
+    }
+    let soon: Vec<str> = []
+    for s in site.home.scenes { for l in s.desktop { if !l.hidden { soon.push(l.photo.clone()) } } }
+    for pass in 0..2 {
+        let row: u64 = 0
+        let more = true
+        while more && out.len() < COMPANY {
+            more = false
+            for c in lib.categories {
+                let .Some(p) = c.photos.get_view(row) else { continue }
+                more = true
+                if p.key == "" || p.id == first || out.contains(p.id) || out.len() >= COMPANY { continue }
+                if pass == 0 && soon.contains(p.id) { continue }
+                out.push(p.id.clone())
+            }
+            row += 1
+        }
+    }
+    out
+}
+
+/// The first screen of the home page.
+pub fn hero(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask) {
+    let words = site.home.hero
+    let first = hero_photo(site, lib)
+    // Without a photograph there is nothing to step back from.
+    let moves = words.effect != "still" && site.look.motion == "full" && first != ""
+    h.raw("<section class=\"hero\" data-hero data-section=\"hero\" data-effect=\"")
+    h.raw(if moves { "step-back" } else { "still" })
+    h.raw("\"")
+    if find(lib, first) is .Some(p) {
+        h.raw(" style=\"--r:${num(ratio(p))};--fx:${num(p.focus_x / 100.0)};--fy:${num(p.focus_y / 100.0)};--tone:${p.tone}\"")
+    }
+    h.raw(">\n<div class=\"hero__stage\" data-view-set=\"hero\">\n<canvas class=\"hero__spill\" width=\"1\" height=\"1\" aria-hidden=\"true\"></canvas>\n")
+    if find(lib, first) is .Some(p) {
+        // The owner's wish to quieten the photo counts for light as it does for shade.
+        h.raw("<div class=\"hero__first on-photo\"${bright(p)} style=\"--shade:${p.palette.get_cloned(0) ?? "#000000"};--lift:${num(std.num.max(lift(p), words.dim * 0.95))};--high:${num(reach(p))}\">\n")
+    } else {
+        h.raw("<div class=\"hero__first\">\n")
+    }
+    if find(lib, first) is .Some(p) {
+        h.raw("<a class=\"hero__print\" tabindex=\"-1\" data-sky=\"${sky(p)}\" style=\"--scrim:${num(scrim_for(words.dim, luma_words(p)))};--scrim-tall:${num(scrim_for(words.dim, luma_foot(p)))};--glare:${num(glare(luma_words(p)))};--glare-tall:${num(glare(luma_foot(p)))};--veil:${num(sky_veil(p))}\"${view_attrs(p, "")}>")
+        // A phone with three dots to the pixel gets about two of them: the difference cannot be seen, and it is half the bytes.
+        img(mut h, p, Img { sizes: covering(p, 60.0), eager: true })
+        h.raw("</a>\n")
+    }
+    // The logo and the name once more, out of sight: they keep their own room free, however tall they are.
+    h.raw("<div class=\"hero__words wrap\">\n<span${sign_attrs(site, ask, "hero__mast")} aria-hidden=\"true\">")
+    sign(mut h, site, ask)
+    let heading = if words.heading == "" { site.identity.name } else { words.heading }
+    h.raw("</span>\n<h1 class=\"hero__title\"><span class=\"display\"${fitted(heading)}>")
+    h.text(heading)
+    h.raw("</span></h1>\n")
+    if words.text != "" || words.primary != "" || words.secondary != "" {
+        h.raw("<div class=\"hero__foot\">")
+        if words.text != "" {
+            h.raw("<p class=\"hero__text lede\" style=\"--calm:${num(calm(words.text, 65.0, 0.72))}\">")
+            h.text(words.text)
+            h.raw("</p>")
+        }
+        h.raw("<div class=\"hero__actions\">")
+        button(mut h, "/galleries/", words.primary, "")
+        button(mut h, "/contact/", words.secondary, "")
+        h.raw("</div></div>\n")
+    }
+    h.raw("</div>\n</div>\n")
+    if moves {
+        let slot: u64 = 1
+        for id in hero_company(site, lib, first) {
+            let .Some(p) = find(lib, id) else { continue }
+            let r = ratio(p)
+            h.raw("<a class=\"hero__other\" tabindex=\"-1\" data-slot=\"$slot\"${if p.luma > 0.7 { " data-pale" } else { "" }} style=\"--r:${num(r)};--q:${num(r.sqrt())}\"${view_attrs(p, "")}>")
+            // The widths that hero.css gives to the slots, and a tenth more: a print is a little nearer when it comes into view.
+            let wide: Vec<f64> = [18.0, 18.0, 14.0, 14.5, 16.0]
+            let tall: Vec<f64> = [40.0, 42.0, 31.0, 32.0, 34.0]
+            let near = r.sqrt() * 1.1
+            img(mut h, p, Img { sizes: "(max-aspect-ratio: 1/1) ${num(tall[slot - 1] * near)}vw, ${num(wide[slot - 1] * near)}vw" })
+            h.raw("</a>\n")
+            slot += 1
+        }
+    }
+    if moves && find(lib, first) is .Some(p) { label(mut h, p) }
+    h.raw("</div>\n</section>\n")
+}
+
+/// The card beside a print on a wall: what it is, and what the camera recorded.
+priv fn label(mut h: http.HtmlBuf, p: phos.Photo) {
+    let made = exposure(p)
+    if p.title == "" && made == "" { return }
+    h.raw("<p class=\"hero__label\">")
+    if p.title != "" { h.elem("b", [], p.title) }
+    if made != "" {
+        h.raw(" <span class=\"mark quiet\">")
+        h.text(made)
+        h.raw("</span>")
+    }
+    h.raw("</p>\n")
+}
+
+/// 0 for a photo that is no brighter than dusk behind the words, 1 for snow.
+priv fn glare(luma: f64) -> f64 {
+    let x = (luma - 0.45) * 2.0
+    if !(x > 0.0) { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+/// How much shade white words need above the foot of a photo, where only a long headline gets to: none on a night, and most on
+/// a white sky.
+priv fn reach(p: phos.Photo) -> f64 { std.num.clamp(((p.luma * 3.0 - p.luma_bottom) / 2.0 - 0.2) * 1.15, 0.0, 0.75) }
+
+/// How much of the photo's own shadow to lay under the words: the owner's wish, and more when the photo is bright there.
+priv fn scrim_for(dim: f64, luma: f64) -> f64 {
+    let wanted = dim * 0.9
+    let needed = 0.6 + (luma - 0.2) * 0.8
+    let s = if wanted > needed { wanted } else { needed }
+    if s < 0.3 { 0.3 } else if s > 0.96 { 0.96 } else { s }
+}

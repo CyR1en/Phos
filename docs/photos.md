@@ -1,33 +1,66 @@
 # Photos
 
-## Manifests
+## Folders
 
-Photo manifests are generated at `src/generated/categories.json` and
-`src/generated/galleries.json` by `scripts/generate-content.mjs` during `dev`, `generate` and
-`build` (and at Docker startup before `build:site`). They are gitignored build inputs. The
-generator writes both manifests atomically, so concurrent builds read complete JSON files. The
-theme writer creates an empty manifest only when it is missing, using create-only writes that
-preserve a concurrently generated manifest, so fresh clones can check or build without photos.
+Each folder in your photos folder is a category. Its name becomes the address: `wedding/` is at
+`/galleries/wedding/`, unless a gallery you made has that address. Phos reads JPEG, PNG and WebP files. It
+ignores files and folders whose name starts with a dot.
 
-## Responsive ladder
+You can add photos in the admin area or copy them into the folders. After copying, choose "Look for
+new photos" in Settings, or restart Phos.
 
-The pipeline keeps 400/800 px thumbnails and a WebP ladder at 1100/1600/2200/2880/3840 px, plus
-the same AVIF ladder for selected heroes. Ladder widths are capped by the oriented source and the
-3840 px maximum edge.
+Move, rename and delete photos in the admin area rather than in the folders. Then your pages, your draft,
+undo and earlier versions all follow. A photo you move by hand is a new photo to them.
 
-The ladder is walked in ascending order and a tier is encoded only when its capped width is
-strictly greater than the previous encoded width. The first tier reaching the source bound is
-kept and later duplicate widths are skipped. This deliberately keeps every pixel: a 2201 px wide
-source whose maximum edge is within 3840 px encodes a 2201 px `w2880` tier after the 2200 px
-`immersive` tier, even though it adds only 1 px. Manifest URLs resolve to existing files, and
-responsive srcsets retain the same candidate widths. Legacy duplicate tiers from earlier runs are
-kept until the source changes; replacing a source removes obsolete tier files before encoding its
-new ladder.
+Your originals are never changed. Deleting a photo or a category, or replacing a photo with another file,
+moves the old one to a folder in `.trash/` in the photos folder, named after the moment. Its name and
+description are in the `_meta.yaml` beside it. To get a photo back, move it to its category by hand and
+look for new photos. Empty `.trash/` yourself when you need the space.
 
-## Cache
+Phos can be stopped at any moment, even by a power cut. When it starts again it finishes a move or takes it
+back.
 
-The pipeline cache lives at `photos-cache.json` beside the resolved SQLite database (override with
-`PHOTOS_CACHE_PATH`). On the next generator run, a legacy `public/photos/.cache.json` moves to the
-resolved cache path if that destination does not exist, including across volumes. If both files
-exist, the generator keeps the destination and removes the legacy public cache. Keep the cache
-outside `public/`.
+## Words
+
+Names and descriptions are kept in a `_meta.yaml` file in each folder, so they travel with the photos.
+The admin area writes it, and you can edit it by hand:
+
+```yaml
+name: Portraits
+description: Environmental and studio portraits
+order: 3
+offer_service: true
+cover: sample-01.jpg
+photos:
+  sample-01.jpg:
+    title: Natural light
+    description: A woman by a north-facing window
+    hero_priority: 10
+    focus: 50% 30%
+```
+
+| Key | What it does |
+| --- | --- |
+| `order` | Lower comes first. |
+| `offer_service` | Lists the category under services on the home page. |
+| `cover` | The photo that stands for the category. The first one if missing. |
+| `hero_priority` | When no photos are chosen for the first screen, the highest numbers open the site. |
+| `focus` | The point that stays in view when the photo is cropped, from the left and from the top. Without it Phos uses the point it found. |
+
+Keys that Phos does not know are kept. Comments are lost when the admin area writes the file.
+
+## Developing
+
+Phos makes smaller copies of every photo in the background, up to 480, 800, 1200, 1800, 2560 and
+3840 pixels wide. A photo that is narrower than a step ends at its own width. The site works
+meanwhile, and photos appear as they are ready.
+
+It also reads the colour of the light, five colours of the palette, the brightness where text would
+sit, a point of focus, a tiny blurred version, and what the camera recorded: lens, aperture, shutter
+speed and ISO.
+
+Developed photos are JPEG, because Blood has no AVIF or lossy WebP encoder yet. They are kept in the
+cache folder, a volume named `developed` in the compose file. You can delete it at any time.
+
+As a guide: 16 photos of 1 to 12 MB took 11 seconds on one core of a recent Mac, needed up to 240 MB
+of memory while developing, and became 51 MB of developed photos.

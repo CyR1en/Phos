@@ -1,0 +1,118 @@
+namespace phos.view
+
+// Small pieces that several pages use.
+
+pub fn find(lib: phos.Library, id: str) -> Option<view phos.Photo> from lib {
+    if id == "" { return .None }
+    for i in 0..lib.categories.len() {
+        let .Some(c) = lib.categories.get_view(i) else { break }
+        for j in 0..c.photos.len() {
+            let .Some(p) = c.photos.get_view(j) else { break }
+            if p.key != "" && p.id == id { return .Some(p) }
+        }
+    }
+    .None
+}
+
+pub fn category(lib: phos.Library, slug: str) -> Option<view phos.Category> from lib {
+    for i in 0..lib.categories.len() {
+        let .Some(c) = lib.categories.get_view(i) else { break }
+        if c.slug == slug { return .Some(c) }
+    }
+    .None
+}
+
+pub fn src(p: phos.Photo, width: u32) -> str { "/p/${p.key}/$width.jpg" }
+
+/// The smallest developed width that is at least `want`, or the largest there is.
+pub fn width_near(p: phos.Photo, want: u32) -> u32 {
+    let best: u32 = 0
+    for w in p.widths {
+        best = w
+        if w >= want { return w }
+    }
+    best
+}
+
+pub fn srcset(p: phos.Photo) -> str {
+    let out = ""
+    for w in p.widths {
+        if out.len() > 0 { out.push(", ") }
+        out.push("${src(p, w)} ${w}w")
+    }
+    out
+}
+
+/// What a screen reader says for a photo.
+pub fn alt(p: phos.Photo) -> str {
+    if p.description != "" { return p.description.clone() }
+    if p.title != "" { return p.title.clone() }
+    ""
+}
+
+/// `85 mm  f/1.8  1/500 s  ISO 100`, with whatever is known, or empty.
+pub fn exposure(p: phos.Photo) -> str {
+    let out = ""
+    let e = p.exposure
+    for part in [e.focal.clone(), e.aperture.clone(), e.shutter.clone(), e.iso.clone()] {
+        if part == "" { continue }
+        if out != "" { out.push("\u{2003}") }
+        out.push(part)
+    }
+    out
+}
+
+/// How to place an `<img>`.
+pub struct Img {
+    /// The `sizes` attribute.
+    pub sizes: str = "100vw"
+    pub class: str = ""
+    /// Loads at once and first. For the photo a visitor sees before scrolling.
+    pub eager: bool = false
+    /// Replaces the photo's own description. `.Some("")` marks it as decoration.
+    pub alt: Option<str> = .None
+    /// More attributes, already escaped, each starting with a space.
+    pub attrs: str = ""
+}
+
+/// A responsive photo that shows its blurred self until it loads.
+pub fn img(mut h: http.HtmlBuf, p: phos.Photo, how: Img) {
+    let w = width_near(p, 1200)
+    h.raw("<img src=\"${src(p, w)}\" srcset=\"${srcset(p)}\" sizes=\"${how.sizes}\" width=\"${p.width}\" height=\"${p.height}\" alt=\"")
+    match how.alt {
+        .Some(a) => h.text(a),
+        .None => h.text(alt(p)),
+    }
+    h.raw("\"")
+    if how.class != "" { h.raw(" class=\"${how.class}\"") }
+    h.raw(if how.eager { " fetchpriority=\"high\" decoding=\"async\"" } else { " loading=\"lazy\" decoding=\"async\"" })
+    h.raw(" style=\"--tone:${p.tone};--focus:${pct(p.focus_x)} ${pct(p.focus_y)};background-image:url(${p.blur})\"")
+    h.raw(how.attrs)
+    h.raw(">")
+}
+
+/// `sizes` for a photo that covers the window. A display with two pixels to the point gets a sixth less than it could show,
+/// and a phone the part `phone` of 100: nobody sees that, and it halves what the browser loads and keeps.
+pub fn covering(p: phos.Photo, phone: f64) -> str {
+    let r = ratio(p)
+    "(max-width: 40rem) and (min-resolution: 2.5dppx) max(${num(phone)}vw, ${num(r * phone)}vh), (min-resolution: 1.5dppx) max(84vw, ${num(r * 84.0)}vh), max(100vw, ${num(r * 100.0)}vh)"
+}
+
+/// A number as CSS writes it: `12.5%`, never `12.500000%` or `1e-7%`.
+pub fn pct(x: f64) -> str { "${num(x)}%" }
+
+/// At most three decimals, no trailing zeros, no exponent, and `0` for anything unprintable.
+pub fn num(x: f64) -> str {
+    if !(x > -1.0e12 && x < 1.0e12) { return "0" }
+    let out = ""
+    std.text.push_f64_trimmed(mut out, x, 3)
+    if out == "-0" { "0" } else { out }
+}
+
+/// A link that looks like a glass button.
+pub fn button(mut h: http.HtmlBuf, href: str, label: str, class: str) {
+    if label == "" { return }
+    h.raw("<a class=\"btn glass $class\" href=\"$href\"><span>")
+    h.text(label)
+    h.raw("</span></a>")
+}

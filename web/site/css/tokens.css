@@ -1,0 +1,67 @@
+/* Phos tokens. Light is the only colour: paper, ink, and whatever the photograph gives off (--tone). */
+@font-face{font-family:Commissioner;src:url(fonts/commissioner.woff2) format("woff2");font-weight:200 800;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:Commissioner;src:url(fonts/commissioner-ext.woff2) format("woff2");font-weight:200 800;font-display:swap;unicode-range:U+0100-0130,U+0132-0151,U+0154-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0300-0303,U+0305-0307,U+0309-0328,U+032A-036F,U+0370-03FF,U+0400-052F,U+1D00-1FFF,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+
+/* The one other typeface writes the name of the site, and nothing else. It is Playfair Display, cut down to that. */
+@font-face{font-family:"Phos Name";src:url(fonts/name-cyrillic.woff2) format("woff2");font-weight:400;font-display:swap;unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
+@font-face{font-family:"Phos Name";src:url(fonts/name-vietnamese.woff2) format("woff2");font-weight:400;font-display:swap;unicode-range:U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0301,U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB}
+@font-face{font-family:"Phos Name";src:url(fonts/name-ext.woff2) format("woff2");font-weight:400;font-display:swap;unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Phos Name";src:url(fonts/name.woff2) format("woff2");font-weight:400;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+
+@property --tone{syntax:"<color>";inherits:true;initial-value:#808080}
+@property --light{syntax:"<angle>";inherits:true;initial-value:-42deg}
+
+:root{
+  color-scheme:dark light;
+  /* paper and ink, light then dark; palettes below only swap these four */
+  --pl:#fff;--il:#121212;--pd:#000;--id:#f2f2f2;
+}
+[data-palette=nord]{--pl:#eceff4;--il:#2b303b;--pd:#2e3440;--id:#eceff4}
+[data-palette=noir]{--pl:#f4f4f4;--il:#0a0a0a;--pd:#0a0a0a;--id:#e6e6e6}
+[data-palette=slate]{--pl:#f2f5f7;--il:#17202a;--pd:#12181f;--id:#e4eaef}
+[data-palette=rose-pine]{--pl:#faf4ed;--il:#403a5c;--pd:#191724;--id:#e0def4}
+[data-palette=everforest]{--pl:#fdf6e3;--il:#3a464c;--pd:#272e33;--id:#dccfb0}
+[data-palette=solarized]{--pl:#fdf6e3;--il:#073642;--pd:#002b36;--id:#eee8d5}
+[data-palette=bone]{--pl:#f1ece2;--il:#2a251e;--pd:#15130f;--id:#ece5d8}
+
+:root{
+  --paper:light-dark(var(--pl),var(--pd));
+  --ink:light-dark(var(--il),var(--id));
+  --ink-2:color-mix(in oklab,var(--ink) 74%,var(--paper));
+  --ink-3:color-mix(in oklab,var(--ink) 42%,var(--paper));
+  --line:color-mix(in srgb,var(--ink) 17%,transparent);
+  --raise:color-mix(in oklab,var(--ink) 7%,var(--paper));
+
+  --font:Commissioner,ui-sans-serif,system-ui,sans-serif;
+  --name:"Phos Name",Georgia,"Times New Roman",serif;
+  --flar:100;--volm:0;
+  --step-hero:clamp(3.25rem,1.1rem + 10.2vw,12.5rem);
+  --step-title:clamp(2.5rem,1.5rem + 4.6vw,6.75rem);
+  --step-head:clamp(1.75rem,1.3rem + 1.9vw,3.25rem);
+  --step-lede:clamp(1.25rem,1.1rem + .7vw,1.75rem);
+  --step-body:clamp(1.0625rem,1.02rem + .18vw,1.1875rem);
+  --step-small:.9375rem;
+  --step-mark:.875rem;
+
+  --gutter:clamp(1.25rem,4.4vw,5rem);
+  --gap:clamp(.5rem,.9vw,1rem);
+  --section:clamp(6.5rem,17vh,13rem);
+  --r-pane:clamp(1.5rem,2.4vw,2.25rem);
+  --dock-room:calc(5.5rem + env(safe-area-inset-bottom));
+  --mast-top:max(clamp(1.25rem,2.6vw,2.25rem),env(safe-area-inset-top));
+
+  --ease-out:cubic-bezier(.16,1,.3,1);
+  --ease-in-out:cubic-bezier(.65,0,.35,1);
+  --spring:linear(0,.067,.222,.413,.602,.766,.895,.987,1.045,1.075,1.083,1.079,1.066,1.05,1.034,1.02,1.009,1.002,.997,.994,.993,.993,.994,.996,.997,.998,.999,1,1);
+  --fast:180ms;--slow:700ms;
+}
+[data-mode=dark]{color-scheme:dark}
+[data-mode=light]{color-scheme:light}
+[data-letterforms=plain]{--flar:0}
+[data-letterforms=volume]{--volm:100}
+
+/* Browsers without light-dark() get the dark room. */
+@supports not (color:light-dark(#000,#fff)){
+  :root{--paper:var(--pd);--ink:var(--id)}
+  [data-mode=light]{--paper:var(--pl);--ink:var(--il)}
+}

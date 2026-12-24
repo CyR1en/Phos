@@ -1,0 +1,368 @@
+namespace phos.motion
+
+// The motion model of a scene: where each print hangs, and what the camera does to it.
+//
+// THE HOLD POSE. When the stage is pinned and before the camera moves, every print sits exactly
+// where the owner put it. This is the whole mapping, unchanged since 1.x. The editor repeats it.
+//
+//   The stage is W x H px: the width of the window by 100lvh (the window's height with the
+//   browser's bars hidden). `x y w h` of a `phos.Layer` are percentages of it. The collage is
+//   drawn at 0.9 of its size and 2.5% of H below the middle, so:
+//
+//     vanishing point   vx = 0.5 * W                       vy = 0.525 * H
+//     centre of print   cx = vx + 0.9 * x / 100 * W        cy = vy + 0.9 * y / 100 * H
+//     size of print     pw = 0.9 * w / 100 * W             ph = 0.9 * h / 100 * H
+//     top left          cx - pw / 2                        cy - ph / 2
+//
+//   And back, for a print dropped at a place:
+//     x = (cx - vx) / (0.9 * W) * 100    y = (cy - vy) / (0.9 * H) * 100
+//     w = pw / (0.9 * W) * 100           h = ph / (0.9 * H) * 100
+//
+//   `z` moves nothing at the hold pose. It is the stacking order (higher on top, equal depths in
+//   list order) and the depth. `radius` is in screen px and is not scaled by 0.9.
+//   Inside its box a photo covers (`object-fit: cover`) with `object-position: crop_x% crop_y%`,
+//   then `transform: translate((50 - crop_x) * (zoom - 1) %, (50 - crop_y) * (zoom - 1) %)
+//   scale(zoom)` about its centre, with zoom held to 1..3.
+//
+//   Not shown: `hidden` layers, layers with `w` and `h` both 0, layers whose photo is gone, and
+//   whatever is left over after the 8 closest (6 on phones). The phone arrangement is used below
+//   768 px of width.
+//
+// DEPTH. The prints on show are ranked by `z`: rank 1 is the closest, 0 the farthest, linear in
+// between, and 0.5 for all of them when every `z` is the same. A print hangs
+// `1 + 1.6 * (1 - rank)` in front of the camera (1 for all of them when they are equally deep). After the camera has moved `c`, it is
+// `distance - c` away and `distance / (distance - c)` times as large, growing away from the
+// vanishing point: near prints rush past, far ones drift. A print that hangs almost in the middle
+// would be flown straight through, so it grows from a point of its own that sends it past the
+// visitor's shoulder instead.
+
+pub const STAGE_SCALE: f64 = 0.9
+pub const VANISH_X: f64 = 50.0
+pub const VANISH_Y: f64 = 52.5
+/// How far from the middle, in layer units, a print has to be to pass the visitor on its own.
+const ASIDE: f64 = 36.0
+/// Below this width the phone arrangement is used.
+pub const BREAKPOINT: u64 = 768
+
+/// How long the stage stays pinned, in lvh. Without words there is nothing to stay for once the
+/// last print has passed.
+pub fn runway(length: str, words: bool) -> f64 {
+    let full = if length == "short" { 140.0 } else { if length == "long" { 260.0 } else { 200.0 } }
+    if words { full } else { full * 0.75 }
+}
+
+/// How much of the camera's true perspective a scene shows. It is an exponent on the growth, so a
+/// calmer scene passes the same prints at the same moments.
+pub fn strength(intensity: str) -> f64 {
+    if intensity == "subtle" { return 0.5 }
+    if intensity == "balanced" { return 0.75 }
+    1.0
+}
+
+/// How many prints an arrangement shows at most.
+pub fn most(phone: bool) -> u64 { if phone { 6 } else { 8 } }
+
+/// A print on show. Lengths are percentages of the stage, the origin is a percentage of the print
+/// itself: the point it grows from.
+@derive(Copy)
+pub struct Placed {
+    /// Position in the arrangement the owner edits.
+    pub index: u64
+    pub rank: f64
+    pub left: f64
+    pub top: f64
+    pub width: f64
+    pub height: f64
+    pub origin_x: f64
+    pub origin_y: f64
+}
+
+/// The prints of one arrangement that are on show, in the owner's order. `known` says for each
+/// layer whether its photo exists.
+pub fn arrange(layers: Vec<phos.Layer>, known: Vec<bool>, phone: bool) -> Vec<Placed> {
+    let shown: Vec<u64> = []
+    for i in 0..layers.len() {
+        let .Some(l) = layers.get_view(i) else { break }
+        if !l.hidden && !(l.w <= 0.0 && l.h <= 0.0) && (known.get_cloned(i) ?? false) { shown.push(i) }
+    }
+    while shown.len() > most(phone) {
+        // Drop the farthest. Of equals, the last.
+        let worst: u64 = 0
+        for k in 1..shown.len() {
+            if depth_of(layers, shown, k) <= depth_of(layers, shown, worst) { worst = k }
+        }
+        let kept: Vec<u64> = []
+        for k in 0..shown.len() { if k != worst { kept.push(shown.get_cloned(k) ?? 0) } }
+        shown = move kept
+    }
+    let low = std.f64.INFINITY
+    let high = std.f64.NEG_INFINITY
+    for k in 0..shown.len() {
+        let z = depth_of(layers, shown, k)
+        low = std.f64.min(low, z)
+        high = std.f64.max(high, z)
+    }
+    let out: Vec<Placed> = []
+    for i in shown {
+        let .Some(l) = layers.get_view(i) else { break }
+        out.push(place(l, i, if high > low { (l.z - low) / (high - low) } else { 0.5 }))
+    }
+    out
+}
+
+priv fn depth_of(layers: Vec<phos.Layer>, shown: Vec<u64>, k: u64) -> f64 {
+    let .Some(l) = layers.get_view(shown.get_cloned(k) ?? 0) else { return 0.0 }
+    l.z
+}
+
+/// Where a layer hangs at the hold pose.
+pub fn place(l: phos.Layer, index: u64, rank: f64) -> Placed {
+    let w = std.f64.max(l.w, 0.1)
+    let h = std.f64.max(l.h, 0.1)
+    // The way out of the frame, at least `ASIDE` long.
+    let out = std.f64.hypot(l.x, l.y)
+    let away_x = if out < 0.5 { if index % 2 == 0 { -0.8 * ASIDE } else { 0.8 * ASIDE } } else { l.x * std.f64.max(1.0, ASIDE / out) }
+    let away_y = if out < 0.5 { 0.6 * ASIDE } else { l.y * std.f64.max(1.0, ASIDE / out) }
+    Placed {
+        index,
+        rank,
+        left: VANISH_X + STAGE_SCALE * (l.x - w / 2.0),
+        top: VANISH_Y + STAGE_SCALE * (l.y - h / 2.0),
+        width: STAGE_SCALE * w,
+        height: STAGE_SCALE * h,
+        origin_x: 50.0 - 100.0 * away_x / w,
+        origin_y: 50.0 - 100.0 * away_y / h,
+    }
+}
+
+/// How a photo is moved inside its print: `translate(x%, y%) scale(zoom)` about the centre.
+@derive(Copy)
+pub struct Crop { pub x: f64, pub y: f64, pub zoom: f64 }
+
+pub fn crop(l: phos.Layer) -> Crop {
+    let zoom = std.f64.clamp(l.crop_zoom, 1.0, 3.0)
+    Crop { x: (50.0 - l.crop_x) * (zoom - 1.0), y: (50.0 - l.crop_y) * (zoom - 1.0), zoom }
+}
+
+// ---------------------------------------------------------------------------
+// The camera
+// ---------------------------------------------------------------------------
+//
+// Everything is a function of `y`, the scroll position in lvh with 0 where the stage pins:
+//   -100 .. 0        the stage rises into the window, the prints settle into the hold pose
+//      0 .. run      pinned: hold, fly through, read the line
+//    run .. run+100  the stage leaves, taking the last light with it
+
+/// Part of the pinned stretch before the camera starts.
+const START: f64 = 0.05
+/// How close the camera comes to the farthest print. It never quite passes it.
+const CLOSEST: f64 = 0.2
+
+pub fn distance(rank: f64) -> f64 { 1.0 + 1.6 * (1.0 - rank) }
+
+/// One scene on one device: enough to say where everything is at any scroll position.
+@derive(Copy)
+pub struct Camera {
+    pub run: f64
+    pub strength: f64
+    /// What to take off every distance so that the closest print hangs at 1.
+    pub lead: f64
+    /// Distance of the farthest print.
+    pub far: f64
+    /// There is a line to read once the prints have passed.
+    pub words: bool
+}
+
+pub fn camera(run: f64, strength: f64, prints: Vec<Placed>, words: bool) -> Camera {
+    let near = 2.6
+    let far = 1.0
+    for p in prints {
+        near = std.f64.min(near, distance(p.rank))
+        far = std.f64.max(far, distance(p.rank))
+    }
+    Camera { run, strength, lead: near - 1.0, far: far - near + 1.0, words }
+}
+
+/// How far the camera has moved. It pulls away gently and comes to rest gently.
+pub fn travelled(cam: Camera, y: f64) -> f64 {
+    // With words to read it stops early and leaves them the rest of the stretch.
+    let rest = if cam.words { 1.0 - 16.0 / cam.run } else { 1.0 }
+    let u = std.f64.clamp((y / cam.run - START) / (rest - START), 0.0, 1.0)
+    let a = 0.16
+    let b = 0.12
+    // Constant speed between two quadratic ramps of length `a` and `b`.
+    let top = 1.0 / (1.0 - a / 2.0 - b / 2.0)
+    let t = if u < a {
+        top * u * u / (2.0 * a)
+    } else {
+        if u <= 1.0 - b { top * (u - a / 2.0) } else { 1.0 - top * (1.0 - u) * (1.0 - u) / (2.0 * b) }
+    }
+    t * (cam.far - CLOSEST)
+}
+
+/// What the camera sees of one print.
+@derive(Copy)
+pub struct Seen {
+    pub scale: f64
+    /// lvh below its place, while the stage rises.
+    pub drop: f64
+    pub opacity: f64
+}
+
+/// `big` is the larger side of the print at the hold pose, as a part of the stage: a print that
+/// fills the window has to clear out earlier than a small one.
+pub fn see(cam: Camera, rank: f64, big: f64, y: f64) -> Seen {
+    let d0 = distance(rank) - cam.lead
+    // Far prints lag behind the page as it rises and near ones overtake it, and all of them
+    // arrive together.
+    let rise = std.f64.clamp(-y / 100.0, 0.0, 1.0)
+    let eased = rise * rise * (3.0 - 2.0 * rise)
+    let drop = eased * (34.0 * rank - 10.0)
+    let settle = 1.0 - eased * (0.10 + 0.10 * rank)
+
+    let c = travelled(cam, y)
+    let d = std.f64.max(d0 - c, 0.12)
+    let scale = settle * std.f64.pow(d0 / d, cam.strength)
+    let size = big * scale
+
+    // Photographs stay whole for as long as anyone can look at them. One lets go when it passes
+    // right in front of the lens, when it would cover the window, and to leave the paper to the words.
+    let reading = if cam.words { reading_at(cam.run, y) } else { 0.0 }
+    let past = std.f64.max(1.0 - std.f64.smoothstep(0.26, 0.50, d), std.f64.smoothstep(1.35, 1.95, size))
+    Seen { scale, drop, opacity: 1.0 - std.f64.max(past, std.f64.smoothstep(0.06, 0.52, reading)) }
+}
+
+/// Growth at which nothing of a print is left in the window, with room for the lean of the pointer.
+pub fn leaves(p: Placed) -> f64 { std.f64.min(leaves_at(p.left, p.width, p.origin_x), leaves_at(p.top, p.height, p.origin_y)) * 1.04 }
+
+const READ: f64 = 40.0
+
+/// How far the words have arrived, from 0 to 1. They stay for the last `READ` lvh.
+priv fn reading_at(run: f64, y: f64) -> f64 { std.f64.clamp((y - (run - READ)) / (0.30 * run) + 1.0, 0.0, 1.0) }
+
+/// The line of text: plain ink that gains presence while the last prints lose theirs, holds, and
+/// lets go as the stage leaves.
+@derive(Copy)
+pub struct Line { pub scale: f64, pub opacity: f64 }
+
+pub fn line(run: f64, y: f64) -> Line {
+    let near = reading_at(run, y)
+    let away = std.f64.clamp((y - run) / 100.0, 0.0, 1.0)
+    let left = 1.0 - near
+    Line {
+        scale: 1.0 - 0.07 * left * left + 0.03 * away,
+        opacity: std.f64.smoothstep(0.24, 0.92, near) * (1.0 - std.f64.smoothstep(0.18, 0.48, away)),
+    }
+}
+
+/// The colour a band of prints throws into the room: strongest as they pass, and for the last
+/// band still there behind the words.
+pub fn glow(cam: Camera, rank: f64, y: f64) -> Seen {
+    let d0 = distance(rank) - cam.lead
+    let c = travelled(cam, y)
+    let d = std.f64.max(d0 - c, 0.12)
+    let rise = std.f64.clamp(-y / 100.0, 0.0, 1.0)
+    let near = 1.0 - std.f64.smoothstep(0.45, 1.90, d)
+    let last = d0 > cam.far - 0.01
+    let after = if last { 1.0 - 0.45 * (1.0 - std.f64.smoothstep(0.20, 0.45, d)) } else { std.f64.smoothstep(0.12, 0.40, d) }
+    let opacity = (0.42 + 0.58 * near) * after * (1.0 - std.f64.smoothstep(0.1, 0.8, rise)) * (1.0 - std.f64.smoothstep(-0.34, 0.0, (y - cam.run) / 100.0))
+    Seen { scale: std.f64.pow(d0 / d, 0.45 * cam.strength), drop: 0.0, opacity }
+}
+
+/// Dust at a depth of its own: 0 far, 1 near. It is there before the prints and stays after them.
+pub fn dust(cam: Camera, near: f64, y: f64) -> Seen {
+    let part = travelled(cam, y) / (cam.far - CLOSEST)
+    let rise = std.f64.clamp(-y / 100.0, 0.0, 1.0)
+    let away = std.f64.clamp((y - cam.run) / 100.0, 0.0, 1.0)
+    let grow = std.f64.exp(part * cam.strength * (0.30 + 1.0 * near)) * (1.0 + 0.05 * near * (y / cam.run - 1.0))
+    Seen {
+        scale: std.f64.max(grow, 0.5),
+        drop: 0.0,
+        opacity: (1.0 - std.f64.smoothstep(0.1, 0.8, rise)) * (1.0 - std.f64.smoothstep(0.05, 0.6, away)),
+    }
+}
+
+/// How dark the corners get.
+pub fn vignette(run: f64, y: f64) -> f64 {
+    let p = y / run
+    std.f64.smoothstep(0.02, 0.30, p) * (1.0 - std.f64.smoothstep(0.86, 1.0, p))
+}
+
+/// The widest a print gets on screen before it starts to fade, in vw, for the `sizes`
+/// attribute. `aspect` is width / height of the photo: a crop loads more than it shows.
+pub fn peak_width(cam: Camera, p: Placed, aspect: f64, zoom: f64, phone: bool) -> f64 {
+    let tall = if phone { 19.5 / 9.0 } else { 9.0 / 16.0 }
+    let covered = std.f64.max(p.width, p.height * tall * aspect) * zoom
+    let leaves = std.f64.min(leaves_at(p.left, p.width, p.origin_x), leaves_at(p.top, p.height, p.origin_y))
+    // Past half as large again it moves too fast for anyone to count its pixels.
+    let most = std.f64.min(leaves, 1.5)
+    let best = 1.0
+    let y = 0.0
+    while y <= cam.run {
+        let s = see(cam, p.rank, std.f64.max(p.width, p.height) / 100.0, y)
+        if s.opacity >= 0.9 { best = std.f64.max(best, std.f64.min(s.scale, most)) }
+        y += 2.0
+    }
+    covered * best
+}
+
+/// Growth at which a print has left the window along one axis.
+priv fn leaves_at(start: f64, size: f64, origin: f64) -> f64 {
+    let fixed = start + size * origin / 100.0
+    let end = start + size
+    // Each edge moves away from the fixed point in proportion to its distance from it.
+    if start > fixed { return std.f64.max((100.0 - fixed) / (start - fixed), 1.0) }
+    if end < fixed { return std.f64.max(fixed / (fixed - end), 1.0) }
+    99.0
+}
+
+// ---------------------------------------------------------------------------
+// Keyframes
+// ---------------------------------------------------------------------------
+
+/// Up to three values at one scroll position.
+@derive(Copy)
+pub struct Key { pub y: f64, pub a: f64, pub b: f64 = 0.0, pub c: f64 = 0.0 }
+
+/// Drops every key that a straight line between its neighbours replaces to within `slack`, which
+/// is relative for `a` and absolute for `b` and `c`.
+pub fn thin(keys: Vec<Key>, slack: Key) -> Vec<Key> {
+    let out: Vec<Key> = []
+    let from: u64 = 0
+    while from < keys.len() {
+        let .Some(start) = keys.get_cloned(from) else { break }
+        out.push(start)
+        if from + 1 >= keys.len() { break }
+        let to = from + 1
+        while to + 1 < keys.len() && straight(keys, from, to + 1, slack) { to += 1 }
+        from = to
+    }
+    out
+}
+
+priv fn straight(keys: Vec<Key>, from: u64, to: u64, slack: Key) -> bool {
+    let .Some(p) = keys.get_cloned(from) else { return false }
+    let .Some(q) = keys.get_cloned(to) else { return false }
+    for i in from + 1..to {
+        let .Some(k) = keys.get_cloned(i) else { return false }
+        let t = (k.y - p.y) / (q.y - p.y)
+        if std.f64.abs(p.a + (q.a - p.a) * t - k.a) > slack.a * std.f64.max(std.f64.abs(k.a), 1.0) { return false }
+        if std.f64.abs(p.b + (q.b - p.b) * t - k.b) > slack.b { return false }
+        if std.f64.abs(p.c + (q.c - p.c) * t - k.c) > slack.c { return false }
+    }
+    true
+}
+
+/// Every scroll position worth looking at: each lvh from the first pixel in to the last one out.
+pub fn positions(run: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let y = -100.0
+    while y <= run + 100.0 {
+        out.push(y)
+        y += 1.0
+    }
+    out
+}
+
+/// Where `y` falls on `animation-timeline: view()`, in percent of `cover`.
+pub fn percent(run: f64, y: f64) -> f64 { (y + 100.0) / (run + 200.0) * 100.0 }

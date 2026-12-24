@@ -1,0 +1,156 @@
+namespace phos.view
+
+priv fn a_photo(id: str, width: u32, height: u32, luma: f64) -> phos.Photo {
+    phos.Photo { id: id.clone(), key: "k-${id.replace("/", "-")}", width, height, widths: [480, 1200], luma, luma_bottom: luma, palette: ["#101010", "#f0e0d0"] }
+}
+
+priv fn a_library() -> phos.Library {
+    phos.Library { categories: [phos.Category { slug: "a", photos: [
+        a_photo("a/tall.jpg", 2000, 3000, 0.1),
+        a_photo("a/dark.jpg", 3000, 2000, 0.15),
+        a_photo("a/mid.jpg", 3000, 2000, 0.4),
+        phos.Photo { id: "a/undeveloped.jpg", luma_bottom: 0.0 },
+    ] }] }
+}
+
+priv fn page(site: phos.Site, lib: phos.Library, path: str) -> str {
+    render(site, lib, Ask { path: path.clone(), origin: "https://example.com" }).html
+}
+
+test "about shows the person, and escapes what they typed" {
+    let site = phos.Site {}
+    site.about = phos.About {
+        name: "Zoë <b>",
+        email: "zoe@example.com",
+        intro: "a photographer in Oslo",
+        bio: "# Early days\n\nHello **there** <script>alert(1)</script> [x](javascript:alert(1))",
+        photo: "a/tall.jpg",
+        gear: ["Leica M6 & 35 mm", " "],
+    }
+    site.social = [phos.Social { platform: "Bad", url: "javascript:alert(1)" }, phos.Social { platform: "Good", url: "https://example.org/z" }]
+    let html = page(site, a_library(), "/about/")
+    assert html.count("<h1") == 1
+    assert html.contains("Zoë &lt;b&gt;</h1>")
+    assert html.contains("<h2>Early days</h2>")
+    assert html.contains("<strong>there</strong>")
+    assert !html.contains("<script>alert")
+    assert !html.contains("href=\"javascript:")
+    assert html.contains("href=\"mailto:zoe@example.com\"")
+    assert html.contains("about--tall")
+    assert html.contains("Leica M6 &amp; 35 mm")
+    assert html.count("<li>Leica M6 &amp; 35 mm</li>") == 1
+    assert html.contains("\"@type\":\"Person\"")
+    assert html.contains("\"sameAs\":[\"https://example.org/z\"]")
+}
+
+test "about without a portrait borrows a photo, and says nothing false about it" {
+    let site = phos.Site {}
+    site.home.hero.photos = ["a/gone.jpg", "a/mid.jpg"]
+    let html = page(site, a_library(), "/about/")
+    assert html.contains("about--wide")
+    assert html.contains("/p/k-a-mid.jpg/")
+    assert !html.contains("\"image\"")
+}
+
+test "every page stands with nothing in it" {
+    let site = phos.Site {
+        identity: phos.Identity { name: "" },
+        about: phos.About { gear_heading: "", invite_heading: "", invite_button: "" },
+        contact: phos.Contact { heading: "", button: "", sent: "" },
+        not_found: phos.NotFound { heading: "", button: "" },
+    }
+    for path in ["/about/", "/contact/", "/nowhere/"] {
+        let html = page(site, phos.Library {}, path)
+        assert html.count("<h1") == 1
+        assert !html.contains("<main id=\"main\">\n</main>")
+        assert !html.contains("/p/")
+    }
+}
+
+test "contact has a labelled form that works without scripts" {
+    let site = phos.Site {}
+    let html = page(site, a_library(), "/contact/")
+    assert html.contains("method=\"post\" action=\"/contact\"")
+    for name in ["name", "email", "message", "website"] {
+        assert html.contains("<label") && html.contains("for=\"$name\"") && html.contains("name=\"$name\"")
+    }
+    assert html.contains("/p/k-a-dark.jpg/")
+}
+
+test "after sending, the confirmation takes the form's place" {
+    let site = phos.Site {}
+    site.contact.sent = "Got it."
+    let html = render(site, a_library(), Ask { path: "/contact/", sent: true }).html
+    assert html.contains("Got it.")
+    assert !html.contains("<form")
+    assert !html.contains("data-sent hidden")
+}
+
+test "a missing page is a 404 with a way back" {
+    let site = phos.Site {}
+    let got = render(site, a_library(), Ask { path: "/no/<b>such</b>/" })
+    assert got.status == 404
+    assert !got.html.contains("<b>such")
+    assert got.html.contains("href=\"/galleries/\"")
+    assert got.html.contains("/p/k-a-mid.jpg/")
+}
+
+priv fn foot_of(html: str) -> str { html[(html.find("<footer") ?? 0)..(html.find("</footer>") ?? 0)].clone() }
+
+test "every page ends with ways on, the name and whose photographs these are" {
+    let site = phos.Site {}
+    site.identity.name = "Ada & Co"
+    site.contact.heading = "Write to me"
+    site.about.email = "ada@example.com"
+    site.social = [phos.Social { platform: "Good <b>", url: "https://example.org/a" }, phos.Social { platform: " ", url: "https://example.org/b" }, phos.Social { platform: "Bad", url: "javascript:alert(1)" }]
+    let lib = a_library()
+    let end = foot_of(render(site, lib, Ask { path: "/", year: 2031 }).html)
+    assert end.contains("<a class=\"foot__way\" href=\"/galleries/a/\">a</a>")
+    assert !end.contains("All photographs")
+    assert end.contains("href=\"/contact/\">Write to me</a>")
+    assert end.contains("mailto:ada@example.com")
+    assert end.contains("href=\"https://example.org/a\">Good &lt;b&gt;</a>") && !end.contains("example.org/b") && !end.contains("javascript:")
+    assert end.contains("aria-hidden=\"true\"><svg class=\"sign__mark\"") && end.contains("<span class=\"sign__name\">Ada &amp; Co</span></p>")
+    assert end.contains("©&nbsp;2031 Ada &amp; Co</p>")
+    // No page leads to itself.
+    assert !foot_of(page(site, lib, "/contact/")).contains("Write to me")
+    assert foot_of(page(site, lib, "/galleries/a/")).contains("href=\"/galleries/a/\" aria-current=\"page\"")
+    assert foot_of(page(site, phos.Library {}, "/")).contains("foot__sign")
+}
+
+test "a long list of galleries ends with the way to all of them" {
+    let lib = phos.Library {}
+    for i in 0..9 { lib.categories.push(phos.Category { slug: "c$i", photos: [a_photo("c$i/a.jpg", 3000, 2000, 0.4)] }) }
+    let end = foot_of(page(phos.Site {}, lib, "/"))
+    assert end.count("href=\"/galleries/c") == 5
+    assert end.contains("href=\"/galleries/\">All 9 galleries</a>") && end.contains("All photographs")
+}
+
+priv fn room(name: str) -> Room {
+    let site = phos.Site {}
+    site.identity.name = name.clone()
+    sign_room(site, Ask { path: "/" })
+}
+
+test "the name at the end is measured by its letters" {
+    let site = phos.Site {}
+    let ask = Ask { path: "/" }
+    // As the browser measures it: 2.71 times the size of the letters.
+    let short = room("Phos")
+    assert short.wide > 2.68 && short.wide < 2.74 && short.slim == short.wide
+    // In a narrow window a long name breaks between its words, and never inside one.
+    let usual = room("Jane Doe Photography")
+    assert usual.wide > 9.0 && usual.slim < 6.5 && usual.slim > room("Photography").wide - 0.001
+    let long = room("Alexandra Konstantinopoulos-Vandenberg Photography")
+    assert long.wide > 20.0 && long.slim < 10.0
+    assert room("Konstantinopoulosvandenbergphotography").slim > 15.0
+    assert room("光").wide > 1.5
+    assert room("ЖЕНЯ ШИШМАРЁВА").wide > room("ЕЕЕЕ ЕЕЕЕЕЕЕЕЕ").wide * 1.15
+    site.identity.name = "i"
+    site.identity.sign = "name"
+    assert sign_room(site, ask).wide >= 0.5
+    ask.logo = "ink"
+    ask.logo_ratio = 4.0
+    site.identity.sign = "logo"
+    assert sign_room(site, ask).wide == 4.0 * 0.78 && sign_room(site, ask).slim == 4.0 * 0.78
+}

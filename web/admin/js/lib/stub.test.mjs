@@ -1,0 +1,31 @@
+// What the tests need instead of a browser and a server: just enough DOM for ui.js to load, and a server that answers when told to.
+// Import it before anything that touches the page.
+
+class Element {
+  constructor() { this.children = []; this.childNodes = []; this.style = { setProperty() {} }; this.dataset = {}; this.classList = { add() {}, remove() {}, contains: () => false, toggle() {} } }
+  append() {} prepend() {} remove() {} before() {} setAttribute() {} removeAttribute() {} addEventListener() {} querySelector() { return null } querySelectorAll() { return [] } matches() { return false } focus() {}
+}
+globalThis.Node = Element
+globalThis.document = {
+  hidden: false, activeElement: null, body: new Element(), documentElement: new Element(), addEventListener() {}, querySelector: () => null, querySelectorAll: () => [],
+  createElement: () => new Element(), createElementNS: () => new Element(), createComment: () => new Element(), createTextNode: () => new Element(), createDocumentFragment: () => new Element(),
+}
+globalThis.addEventListener ??= () => {}
+globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {} })
+globalThis.location ??= { hash: '', origin: 'http://phos.test', pathname: '/admin/' }
+globalThis.localStorage ??= { getItem: () => null, setItem() {} }
+
+/** Requests in the order they came: { method, path, body, revision, answer(status, body) }. `on(request)` may answer at once. */
+export const server = { asked: [], on: null }
+globalThis.fetch = (url, init = {}) => new Promise((resolve, reject) => {
+  const request = {
+    method: init.method ?? 'GET', path: String(url).replace(/^\/api\//, ''), body: init.body && JSON.parse(init.body), revision: init.headers?.['If-Match'],
+    answer: (status, body) => (status ? resolve({ ok: status < 300, status, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(body) }) : reject(new TypeError('offline'))),
+  }
+  server.asked.push(request)
+  server.on?.(request)
+})
+
+export const wait = (ms = 0) => new Promise(done => setTimeout(done, ms))
+/** The requests that changed something, as short lines. */
+export const changes = () => server.asked.filter(r => r.method !== 'GET').map(r => `${r.method} ${r.path}`)

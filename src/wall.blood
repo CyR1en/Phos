@@ -1,0 +1,97 @@
+namespace phos.wall
+
+// Hangs the photos of a scene as on a gallery wall: in rows, edge to edge, each of them whole and all
+// in the owner's order. The scene editor offers the same arrangement under the name Wall, so this file
+// and `wall` in web/admin/js/scene/layouts.js must stay alike. Both are tested with the same numbers.
+
+/// The screens an arrangement is made for, as width / height. `SCREENS` in geometry.js.
+priv const LARGE: f64 = 1440.0 / 810.0
+priv const PHONE: f64 = 390.0 / 844.0
+/// How close to the visitor each photo hangs, so that neighbours part once the visitor moves.
+priv const DEPTHS: [f64; 8] = [30.0, 70.0, 50.0, 85.0, 15.0, 60.0, 40.0, 75.0]
+
+/// Gives every layer its place. `ratios` are the width / height of the photos, one for each layer.
+pub fn hang(mut layers: Vec<phos.Layer>, ratios: Vec<f64>, desktop: bool) {
+    let n = layers.len()
+    if n == 0 || n > 12 || ratios.len() != n { return }
+    let shapes: Vec<f64> = []
+    for r in ratios { shapes.push(std.num.clamp(r, 0.3, 3.5)) }
+    // Everything is measured in heights of the screen, where the shape of a photo is its real one.
+    let screen = if desktop { LARGE } else { PHONE }
+    let gap = if desktop { 0.022 } else { 0.014 }
+    let width = if desktop { screen * 0.94 } else { screen }
+    let target = if desktop { 0.88 } else { 0.86 }
+
+    // Every way to break the photos into rows, written as bits: a 1 ends a row after that photo.
+    let best: Vec<f64> = []
+    let best_cost = std.f64.INFINITY
+    let best_breaks: u64 = 0
+    for breaks in 0..(1u64 << (n - 1)) {
+        let heights = heights_of(shapes, breaks, width, gap)
+        let total = total_of(heights, gap)
+        let mean = total / heights.len().to_f64()
+        let uneven: f64 = 0.0
+        for h in heights { uneven = std.num.max(uneven, (h / mean).ln().abs()) }
+        let cost = (total / target).ln().abs() * 2.0 + uneven * 1.5
+        if cost < best_cost {
+            best_cost = cost
+            best = move heights
+            best_breaks = breaks
+        }
+    }
+
+    let total = total_of(best, gap)
+    let scale = std.num.min(1.0, target / total)
+    let x = -width * scale / 2.0
+    let y = -total * scale / 2.0
+    let row: u64 = 0
+    for i in 0..n {
+        let h = (best.get_cloned(row) ?? 0.0) * scale
+        let w = h * (shapes.get_cloned(i) ?? 1.0)
+        // Percentages of the screen, inside the limits of a layer and without changing the shape.
+        let across = w / screen * 100.0
+        let down = h * 100.0
+        let fit = std.num.min(std.num.max(1.0, std.num.max(10.0 / across, 8.0 / down)), std.num.min(100.0 / across, 100.0 / down))
+        layers[i].x = tidy((x + w / 2.0) / screen * 100.0)
+        layers[i].y = tidy((y + h / 2.0) * 100.0)
+        layers[i].w = tidy(across * fit)
+        layers[i].h = tidy(down * fit)
+        layers[i].z = DEPTHS[i % 8]
+        layers[i].crop_x = 50.0
+        layers[i].crop_y = 50.0
+        layers[i].crop_zoom = 1.0
+        x += w + gap * scale
+        if (best_breaks >> i) % 2 == 1 {
+            x = -width * scale / 2.0
+            y += h + gap * scale
+            row += 1
+        }
+    }
+}
+
+/// How high each row is when it fills the width.
+priv fn heights_of(shapes: Vec<f64>, breaks: u64, width: f64, gap: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let sum: f64 = 0.0
+    let gaps: f64 = 0.0
+    for i in 0..shapes.len() {
+        sum += shapes.get_cloned(i) ?? 1.0
+        if i + 1 == shapes.len() || (breaks >> i) % 2 == 1 {
+            out.push((width - gaps) / sum)
+            sum = 0.0
+            gaps = 0.0
+        } else {
+            gaps += gap
+        }
+    }
+    out
+}
+
+priv fn total_of(heights: Vec<f64>, gap: f64) -> f64 {
+    let out = gap * (heights.len() - 1).to_f64()
+    for h in heights { out += h }
+    out
+}
+
+/// To the thousandth, as the editor writes numbers.
+priv fn tidy(x: f64) -> f64 { (x * 1000.0).round() / 1000.0 }

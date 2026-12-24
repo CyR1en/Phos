@@ -1,0 +1,151 @@
+/* The hero. One photograph fills the first screen; scrolling steps back from it until it hangs among others.
+   Everything on the wall follows from three lengths: --pw, the photo wide enough to cover the screen, --mw, its width once
+   it hangs, and --k between them. Written still first; the movement is switched on at the end. */
+@property --pw{syntax:"<length>";inherits:true;initial-value:1px}
+@property --mw{syntax:"<length>";inherits:true;initial-value:1px}
+.hero{
+  --pw:max(100.2vw,100.2lvh*var(--r,1.5));--ph:calc(var(--pw)/var(--r,1.5));
+  /* how far the middle of the photo lies from the middle of the screen, so that its subject is on screen */
+  --cx:calc((100vw - var(--pw))*(var(--fx,.5) - .5));--cy:calc((100lvh - var(--ph))*(var(--fy,.5) - .5));
+  position:relative;view-timeline:--hero block;
+}
+.hero__stage{position:relative;height:100lvh;overflow:clip;isolation:isolate}
+.hero__first{position:absolute;z-index:2;inset:0;height:100lvh;background:none}
+.hero__print{position:absolute;left:calc(50% - var(--pw)/2 + var(--cx));top:calc(50% - var(--ph)/2 + var(--cy));width:var(--pw);height:var(--ph);overflow:clip;background:var(--shade)}
+.hero__print img,.hero__other img{width:100%;height:100%;max-width:none}
+.hero__other,.hero__spill,.hero__label{display:none}
+/* the photo's own shadow, laid under the words: deepest in the corner where they stand, gone by the middle. On a bright photo
+   it is light, and there is less of it beside the words. */
+.hero__print::after{
+  --low:calc((var(--ph) - 100lvh)*(1 - var(--fy,.5)));--left:calc((var(--pw) - 100vw)*var(--fx,.5));--s:var(--scrim);--g:var(--glare,0);
+  --dark:var(--foot,color-mix(in srgb,var(--shade) 35%,#000));--mid:color-mix(in srgb,var(--dark) calc(68% + 16%*var(--g)),transparent);--faint:color-mix(in srgb,var(--dark) calc(26% + 34%*var(--g)),transparent);
+  content:"";position:absolute;inset:0;opacity:var(--help,var(--s));background:
+    radial-gradient(88vw 92lvh at var(--left) calc(100% - var(--low)),var(--dark),var(--mid) 45%,var(--faint) 76%,transparent),
+    linear-gradient(to top,var(--mid) var(--low),var(--faint) calc(var(--low) + 30lvh),transparent calc(var(--low) + 62lvh));
+}
+@media (min-aspect-ratio:1/1) and (min-height:480.1px){[data-bright~=wide] .hero__print::after{--g:0;background:radial-gradient(74vw 80lvh at var(--left) calc(100% - var(--low)),var(--dark),var(--mid) 45%,var(--faint) 78%,transparent)}}
+@media (max-aspect-ratio:1/1){
+  .hero__print::after{--s:var(--scrim-tall);--g:var(--glare-tall,0);background:linear-gradient(to top,var(--dark) var(--low),var(--mid) calc(var(--low) + 38lvh),var(--faint) calc(var(--low) + 56lvh),transparent calc(var(--low) + 78lvh))}
+  [data-bright~=tall] .hero__print::after{--g:0;background:linear-gradient(to top,var(--dark) var(--low),var(--mid) calc(var(--low) + 34lvh),var(--faint) calc(var(--low) + 46lvh),transparent calc(var(--low) + 60lvh))}
+}
+/* and the top a little into the opposite of the name's colour, when the sky is neither bright nor dark */
+.hero__print::before{content:"";position:absolute;z-index:1;inset:calc((var(--ph) - 100lvh)*var(--fy,.5)) 0 auto;height:17rem;background:var(--sky-veil)}
+
+/* The words have the room between the site's name and the dock. The headline gets what the text leaves of it, and is as large
+   as looks good or as large as fits, whichever is less; `fitted` in fit.blood adds up --fit, --m and --calm. Smaller type has
+   more air between its lines. */
+.hero__words{position:absolute;z-index:2;inset:0;padding-top:var(--mast-top);padding-bottom:calc(var(--dock-room) + clamp(1rem,4svh,3rem) + 100lvh - 100svh);display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:clamp(1.1rem,2.6svh,2rem);pointer-events:none}
+.hero__mast{visibility:hidden;justify-self:start}
+.hero__title{container-type:size;isolation:isolate;display:grid;align-items:end;justify-items:start}
+.hero__title>span{position:relative;--room-w:100cqw;--room-h:100cqh;--lh:calc(1.15 - var(--calm)*.22);--size:max(2.125rem,min(clamp(3rem,1.15rem + 6vw,10.5rem),16svh)*var(--calm));pointer-events:auto;max-width:calc(var(--m)*1em);margin-left:-.045em;font-size:max(.9375rem,min(var(--size),var(--fit)));line-height:var(--lh);overflow-wrap:anywhere}
+/* A long headline reaches further up the photo than the shadow at its foot. There more of it goes along, as far as the first
+   line but never behind the site's name, and none under a short one. */
+.hero__title>span::before{
+  content:"";position:absolute;z-index:-1;top:max(-5rem,100% - 100cqh - 1rem);bottom:calc(100cqh - 66lvh + 6.5rem);left:calc(.045em - max(var(--gutter),env(safe-area-inset-left)));width:100vw;
+  background:linear-gradient(to top,transparent,color-mix(in srgb,var(--foot,color-mix(in srgb,var(--shade) 35%,#000)) calc(var(--reach,var(--high,0))*100%),transparent) 24lvh);
+  -webkit-mask:linear-gradient(transparent,#000 2.5rem);mask:linear-gradient(transparent,#000 2.5rem);
+}
+@media (min-aspect-ratio:1/1){.hero__title>span::before{-webkit-mask:linear-gradient(transparent,#000 2.5rem),linear-gradient(90deg,#000 40%,transparent 82%);mask:linear-gradient(transparent,#000 2.5rem),linear-gradient(90deg,#000 40%,transparent 82%);-webkit-mask-composite:source-in;mask-composite:intersect}}
+.hero__foot{position:relative;display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:1.5rem clamp(2rem,6vw,6rem)}
+.hero__foot>*{pointer-events:auto}
+/* a text that is too long for the first screen scrolls in its own place */
+.hero__text{max-width:25em;max-height:max(4lh,round(down,100svh - 25rem,1lh));overflow:auto;font-size:max(.9375rem,var(--step-lede)*var(--calm));overflow-wrap:anywhere}
+.hero__actions{display:flex;flex-wrap:wrap;gap:.75rem}
+@media (max-height:640px) and (max-width:48em){.hero__text{font-size:max(.9375rem,1.1rem*var(--calm))}.hero__foot{row-gap:1rem}}
+/* where the words reach far up the photo, on a phone on its side or with very large text, so does the shadow */
+@media (max-height:480px),(max-width:19em){.hero__print::after{opacity:max(var(--help,var(--s)),.86);background:linear-gradient(to top,var(--dark) var(--low),var(--mid) calc(var(--low) + 48lvh),var(--faint) calc(var(--low) + 66lvh),transparent calc(var(--low) + 88lvh))}}
+/* A phone on its side: smaller words, side by side, clear of the site's name. */
+@media (max-height:480px){
+  .hero__title>span{--size:max(1.5rem,min(3.25rem,15svh)*var(--calm));font-size:max(.9375rem,min(var(--size),var(--free)));max-width:none}
+  .hero__words{gap:.7rem;padding-bottom:calc(var(--dock-room) + .25rem)}
+  .hero__text{flex:1 1 14em;font-size:max(.9375rem,var(--step-body)*var(--calm))}
+}
+
+/* The photograph settles as the eye does. Once. */
+@media screen and (prefers-reduced-motion:no-preference){
+  :root:not([data-motion=still],[data-preview]) .hero__print img{animation:hero-settle 2.2s var(--ease-out) both}
+}
+@keyframes hero-settle{from{scale:1.1}}
+/* hero.js: looking around moves the picture a little behind its edge, and nearer prints a little more */
+.hero[data-lean] .hero__print img{scale:1.035;translate:calc(var(--lx,0)*1px) calc(var(--ly,0)*1px)}
+
+/* The wall -------------------------------------------------------------------------------------------------------- */
+.hero{
+  --y0:-2.5lvh;--air:3vw;--room:calc(50vw - var(--mw)/2 - var(--air) - var(--gutter)*.55);
+  --mw:min(48vw,58lvh*var(--r,1.5));--mh:calc(var(--mw)/var(--r,1.5));
+  --k:tan(atan2(var(--mw),var(--pw)));
+}
+.hero__other{
+  --w:min(var(--s)*var(--q),var(--room));--h:calc(var(--w)/var(--r));
+  --side:calc(var(--mw)/2 + var(--air) + var(--w)/2);--rise:calc(var(--mh)/2 + var(--air) + var(--h)/2);
+  /* nearer prints start further out and travel faster; 1 hangs on the same wall as the photograph */
+  --f:calc(var(--d)/var(--k));
+  position:absolute;z-index:3;left:50%;top:50%;width:var(--w);height:var(--h);
+  translate:calc(var(--x) - 50% + var(--lx,0)*var(--d)*-1px) calc(var(--y) + var(--y0) - 50% + var(--ly,0)*var(--d)*-1px);
+}
+/* a print as pale as the wall gets a hairline */
+.hero__other[data-pale]{outline:1px solid color-mix(in srgb,var(--ink) 12%,transparent);outline-offset:-1px}
+.hero__other[data-slot="1"]{--s:18vw;--d:1.12;--x:calc(var(--side)*-1);--y:calc(var(--mh)*-.3)}
+.hero__other[data-slot="2"]{--s:18vw;--d:1.3;--x:var(--side);--y:calc(var(--mh)*.32)}
+.hero__other[data-slot="3"]{--s:14vw;--d:1;--x:var(--side);--y:calc(var(--mh)*-.48)}
+.hero__other[data-slot="4"]{--s:14.5vw;--d:1.55;--x:calc(var(--side)*-1);--y:calc(var(--mh)*.52)}
+.hero__other[data-slot="5"]{--s:16vw;--d:1.05;--x:calc(var(--mw)*-.14);--y:calc(var(--rise)*-1)}
+@media (max-aspect-ratio:1/1){
+  .hero{--air:1.4rem;--y0:-3lvh;--room:47vw;--mw:min(86vw,46lvh*var(--r,1.5))}
+  .hero__other[data-slot="1"]{--s:40vw;--x:-24vw;--y:calc(var(--rise)*-1)}
+  .hero__other[data-slot="2"]{--s:42vw;--x:21vw;--y:calc(var(--rise) + 1.6rem)}
+  .hero__other[data-slot="3"]{--s:31vw;--x:27vw;--y:calc(var(--rise)*-1 - 1.2rem)}
+  .hero__other[data-slot="4"]{--s:32vw;--x:-26vw;--y:calc(var(--rise) + 2.6rem)}
+  .hero__other[data-slot="5"]{--s:34vw;--x:4vw;--y:calc(var(--rise)*-1 - 38vw)}
+}
+/* it lights the wall it hangs on */
+.hero__spill{position:absolute;z-index:0;left:50%;top:calc(50% + var(--y0));width:min(var(--mw)*2.3,100vw);height:min(var(--mh)*2.6,94lvh);translate:-50% -50%;opacity:var(--glow,0)}
+@media (prefers-color-scheme:dark){:root:not([data-mode=light]) .hero{--glow:.34}}
+[data-mode=dark] .hero{--glow:.34}
+.hero__label{position:absolute;z-index:1;left:calc(50% - var(--mw)/2);top:calc(50% + var(--y0) + var(--mh)/2 + .9rem);width:var(--mw);font-size:var(--step-small);line-height:1.35}
+.hero__label b{margin-right:.9em;font-weight:500}
+@media (max-height:34rem){.hero__label{visibility:hidden!important}}
+
+/* Moving. Every part names its keyframes and its share of the way, 0 to 1. A scroll timeline carries it where there is one;
+   everywhere else hero.js writes --t and the same keyframes follow. */
+.hero{--pace:cubic-bezier(.3,.52,.55,1);--from:0;--to:.86}
+.hero__first{--a:hero-first}
+.hero__other{--a:hero-other}
+.hero__words{--a:hero-gone;--pace:linear;--from:.1;--to:.42}
+.hero__foot{--a:hero-gone;--pace:linear;--from:0;--to:.14}
+.hero__print::before{--a:hero-clear;--pace:linear;--from:0;--to:.14}
+.hero__print::after{--a:hero-clear;--pace:linear;--from:.08;--to:.5}
+.hero__label{--a:hero-label;--pace:linear;--from:.74;--to:.88}
+@media screen and (prefers-reduced-motion:no-preference){
+  @supports (animation-timeline:view()){
+    .hero[data-effect=step-back]{
+      height:250lvh;
+      .hero__stage{position:sticky;top:0}
+      :is(.hero__print,.hero__other) img{will-change:transform}
+      .hero__other,.hero__spill,.hero__label{display:block}
+      :is(.hero__first,.hero__other,.hero__words,.hero__foot,.hero__label),.hero__print::before,.hero__print::after{animation:var(--a) linear both;animation-timing-function:var(--pace);animation-timeline:--hero;animation-range:contain calc(var(--from)*100%) contain calc(var(--to)*100%)}
+    }
+  }
+}
+.hero[data-drive]{
+  height:250lvh;
+  .hero__stage{position:sticky;top:0}
+  :is(.hero__print,.hero__other) img{will-change:transform}
+  .hero__other,.hero__spill,.hero__label{display:block}
+  :is(.hero__first,.hero__other,.hero__words,.hero__foot,.hero__label),.hero__print::before,.hero__print::after{animation:var(--a) calc((var(--to) - var(--from))*1s) calc((var(--from) - var(--t,0))*1s) var(--pace) both paused}
+}
+@keyframes hero-first{to{transform:translate3d(calc(var(--cx)*var(--k)*-1),calc(var(--y0) - var(--cy)*var(--k)),0) scale(var(--k))}}
+@keyframes hero-other{from{transform:translate3d(calc(var(--cx) + var(--x)*(var(--f) - 1)),calc(var(--cy) - var(--y0) + var(--y)*(var(--f) - 1)),0) scale(var(--f))}}
+@keyframes hero-gone{to{opacity:0;visibility:hidden}}
+@keyframes hero-clear{to{opacity:0}}
+@keyframes hero-label{from{opacity:0;visibility:hidden}}
+
+/* A narrow window with very large text: the words stay under the site's name. */
+@media (max-width:19em){
+  .hero__title>span{font-size:max(5.6vw,min(13vw*var(--calm),var(--fit)))}
+  .hero__text{font-size:calc(5.6vw*var(--calm));line-height:1.35}
+  .hero__words{gap:.6rem;padding-bottom:calc(var(--dock-room) + .25rem)}
+  .hero__foot{gap:.75rem}
+  .hero__actions{gap:.4rem}
+  .hero__actions .btn{min-height:1.75rem;padding:.3rem 1rem;font-size:5.2vw}
+}

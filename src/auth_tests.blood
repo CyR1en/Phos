@@ -1,0 +1,57 @@
+namespace phos.auth
+
+priv const COOKIE: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+test "a session opens with the right password and slides" {
+    let d = Door.new("light", b"0123")
+    assert d.attempt("light", "", 1000) == Attempt.Welcome
+    assert !d.knows(COOKIE, 1000)
+    d.admit(COOKIE, 1000)
+    assert d.knows(COOKIE, 1000 + SESSION_SECONDS)
+    assert d.knows(COOKIE, 1000 + 2 * SESSION_SECONDS)
+    assert !d.knows(COOKIE, 1001 + 3 * SESSION_SECONDS)
+    d.admit(COOKIE, 5000)
+    d.dismiss(COOKIE)
+    assert !d.knows(COOKIE, 5000)
+}
+
+test "nobody signs in without a password" {
+    let d = Door.new("", b"0123")
+    assert !d.is_open()
+    assert d.attempt("", "", 10) == Attempt.Off
+}
+
+test "wrong passwords slow a client down, then everyone" {
+    let d = Door.new("light", b"0123")
+    for i in 0..4 { assert d.attempt("dark", "10.0.0.1", 1000 + i.to_i64()) == Attempt.Wrong }
+    assert d.attempt("light", "10.0.0.1", 1003) == Attempt.Later(2)
+    assert d.attempt("light", "10.0.0.2", 1003) == Attempt.Welcome
+    assert d.attempt("light", "10.0.0.1", 1006) == Attempt.Welcome
+    for i in 0..9 { assert d.attempt("dark", "", 2000 + i.to_i64()) == Attempt.Wrong }
+    assert d.attempt("light", "", 2008) == Attempt.Later(2)
+    assert d.attempt("light", "", 9000) == Attempt.Welcome
+}
+
+test "the delay grows and stops growing" {
+    assert delay(3, 3, 300) == 0
+    assert delay(4, 3, 300) == 2
+    assert delay(10, 3, 300) == 128
+    assert delay(1000000, 3, 300) == 300
+}
+
+test "odd cookies are refused" {
+    let d = Door.new("light", b"0123")
+    d.admit(COOKIE, 1)
+    assert !d.knows("", 1)
+    assert !d.knows("ü", 1)
+    assert !d.knows(COOKIE.replace("0", "1"), 1)
+}
+
+test "a stranger who guesses does not lock the owner out" {
+    let d = Door.new("light", b"0123")
+    for i in 0..150 { let _any = d.attempt("dark", "10.0.0.1", 1000 + i.to_i64() * 5) }
+    assert d.attempt("light", "10.0.0.2", 1746) == Attempt.Welcome
+    // Two hundred machines guessing together do slow everyone down.
+    for i in 0..201 { assert d.attempt("dark", "10.1.${i / 100}.$i", 3000) == Attempt.Wrong }
+    assert d.attempt("light", "10.0.0.2", 3001) == Attempt.Later(9)
+}

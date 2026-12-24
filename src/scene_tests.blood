@@ -1,0 +1,61 @@
+namespace phos.scene_tests
+
+priv fn photo(id: str) -> phos.Photo {
+    phos.Photo { id: id.clone(), category: "a", key: id.replace("/", "-"), widths: [480, 1200, 1800, 2560], width: 3000, height: 2000, tone: "#c08040" }
+}
+
+priv fn page(atmosphere: str) -> str {
+    let ids: Vec<str> = ["a/1.jpg", "a/2.jpg", "a/3.jpg", "a/4.jpg"]
+    let layers: Vec<phos.Layer> = []
+    for i in 0..4 {
+        let at = i.to_f64()
+        layers.push(phos.Layer { photo: ids[i].clone(), x: 4.0 + at * 22.0, y: 10.0 + at * 14.0, w: 28.0, h: 30.0, z: at * 25.0 })
+    }
+    let one = phos.Scene { id: "one", atmosphere: atmosphere.clone(), text: "Words", desktop: layers.clone(), mobile: layers }
+    let lib = phos.Library { categories: [phos.Category { slug: "a", name: "A", photos: [photo("a/1.jpg"), photo("a/2.jpg"), photo("a/3.jpg"), photo("a/4.jpg")] }] }
+    let site = phos.Site { home: phos.Home { scenes: [one], sections: [phos.Section { id: "one", kind: "scene" }] } }
+    phos.view.home(site, lib, phos.view.Ask { path: "/" })
+}
+
+/// What follows each `mark`, up to `stop`.
+priv fn after(html: str, mark: str, stop: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let first = true
+    for part in html.split(mark) {
+        if !first { out.push(part[0..(part.find(stop) ?? part.len())].clone()) }
+        first = false
+    }
+    out
+}
+
+test "everything that moves in a scene has its keyframes" {
+    for atmosphere in ["stars", "vignette"] {
+        let html = page(atmosphere)
+        let names: u64 = 0
+        for mark in ["--a:", "--v:"] {
+            for rest in after(html, mark, "\"") {
+                // The hero has names of its own, in its style sheet.
+                let name = rest[0..(rest.find(";") ?? rest.len())]
+                assert html.contains("@keyframes $name{")
+                names += 1
+            }
+        }
+        assert names > 20
+    }
+}
+
+test "a print is one picture, and the air around it is painted small" {
+    let stars = page("stars")
+    assert after(stars, "class=\"scene__photo\"", ">").len() == 8
+    assert after(stars, "<canvas class=\"scene__glow\"", ">").len() >= 2
+    assert after(stars, "<canvas class=\"scene__dust\"", ">").len() == 6
+    assert !stars.contains("scene__vignette")
+    let dusk = page("vignette")
+    assert dusk.contains("<canvas class=\"scene__vignette\"")
+    assert !dusk.contains("scene__dust")
+}
+
+test "nothing goes on growing once it is out of sight" {
+    // Growth costs graphics memory, whether anyone sees it or not.
+    for size in after(page("stars"), "scale(", ")") { assert (std.num.parse_f64(size) ?? 99.0) < 8.0 }
+}

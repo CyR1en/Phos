@@ -1,0 +1,119 @@
+/* The scene: a stage pinned inside a tall section, and prints that the visitor flies past.
+   Written still first. The moving version is switched on at the end of the file. Keyframes come
+   with the markup, because every scene has its own. */
+
+.scene {
+  position: relative;
+  isolation: isolate;
+  view-timeline: --scene block;
+}
+.scene__stage {
+  position: relative;
+  overflow-x: clip;
+  pointer-events: none;
+}
+/* The light ends before its box does, so that the box has no visible edge. Both lie over the light and under the prints. */
+.scene__set::before, .scene__set::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  height: 20%;
+  /* eased at both ends, or the eye sees a crease where it stops */
+  background: linear-gradient(var(--paper), color-mix(in srgb, var(--paper) 90%, transparent) 20%, color-mix(in srgb, var(--paper) 72%, transparent) 35%, color-mix(in srgb, var(--paper) 50%, transparent) 50%, color-mix(in srgb, var(--paper) 28%, transparent) 65%, color-mix(in srgb, var(--paper) 10%, transparent) 80%, transparent);
+}
+.scene__set::after { inset: auto 0 0; z-index: 0; scale: 1 -1; }
+.scene__set { position: relative; height: 100svh; }
+.scene__set--wide { display: none; }
+
+/* Light, dust and dusk are canvases: scene.js paints them, and says why. */
+.scene__glow, .scene__dust, .scene__vignette { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.scene__glow, .scene__dust { transform-origin: 50% 52.5%; }
+.scene__dust { color: var(--ink); }
+
+.scene__print {
+  position: absolute;
+  overflow: clip;
+  pointer-events: auto;
+  background: var(--soft) var(--at, 50% 50%) / cover no-repeat;
+}
+.scene__print.is-in { background: none; }
+.scene__photo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  object-fit: cover;
+  object-position: var(--at, 50% 50%);
+  background: none;
+  transform: var(--crop, none);
+}
+.scene__print:focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; }
+
+.scene__vignette {
+  z-index: 101;
+  opacity: 0;
+  color: var(--paper);
+}
+
+.scene__words { position: relative; z-index: 102; padding: var(--gap) var(--gutter) var(--section); }
+.scene__text { text-wrap: balance; }
+.scene__text--short { --size: var(--step-hero); max-width: max(14ch, var(--word, 1) * 1em); }
+.scene__text--medium { --size: var(--step-title); max-width: max(18ch, var(--word, 1) * 1em); line-height: 1; }
+.scene__text--long { --size: var(--step-head); max-width: 27ch; line-height: 1.16; letter-spacing: -.02em; }
+.scene__caption { margin: 1.25em 0 0; max-width: 34em; color: var(--ink-2); font-size: var(--step-body); }
+
+@media (width < 768px) {
+  .scene[data-no-phone] { display: none; }
+}
+@media (width >= 768px) {
+  .scene__set--phone { display: none; }
+  .scene__set--wide { display: block; }
+  .scene[data-no-wide] { display: none; }
+}
+
+/* Moving. One scroll timeline for the whole section, so nothing here needs a script. */
+@supports (animation-timeline: view()) {
+  @media screen and (prefers-reduced-motion: no-preference) {
+    :root:not([data-motion=calm], [data-motion=still]) .scene {
+      height: calc((100 + var(--run)) * 1lvh);
+      .scene__stage { position: sticky; top: 0; height: 100lvh; }
+      .scene__set { position: absolute; inset: 0; height: auto; }
+      .scene__words { position: absolute; inset: 0; display: grid; place-content: center; padding: 0 var(--gutter); text-align: center; }
+      .scene__text, .scene__caption { margin-inline: auto; }
+      :is(.scene__glow, .scene__dust, .scene__print, .scene__line, .scene__vignette) { animation: var(--a) 1s linear both; }
+      .scene__photo { will-change: transform; }
+      .scene__print { animation-name: var(--a), var(--v); translate: calc(var(--px, 0) * var(--n) * 1px) calc(var(--py, 0) * var(--n) * 1px); }
+      :is(.scene__glow, .scene__dust, .scene__print, .scene__line, .scene__vignette) { animation-duration: auto; animation-timeline: --scene; }
+    }
+  }
+}
+
+/* Browsers without scroll timelines: scene.js writes --y, and the same keyframes follow it. */
+.scene[data-drive] {
+  height: calc((100 + var(--run)) * 1lvh);
+  .scene__stage { position: sticky; top: 0; height: 100lvh; }
+  .scene__set { position: absolute; inset: 0; height: auto; }
+  .scene__words { position: absolute; inset: 0; display: grid; place-content: center; padding: 0 var(--gutter); text-align: center; }
+  .scene__text, .scene__caption { margin-inline: auto; }
+  :is(.scene__glow, .scene__dust, .scene__print, .scene__line, .scene__vignette) { animation: var(--a) 1s linear both; }
+  .scene__photo { will-change: transform; }
+  .scene__print { animation-name: var(--a), var(--v); translate: calc(var(--px, 0) * var(--n) * 1px) calc(var(--py, 0) * var(--n) * 1px); }
+  :is(.scene__glow, .scene__dust, .scene__print, .scene__line, .scene__vignette) { animation-play-state: paused; animation-delay: calc(var(--y, 0) * -1s); }
+}
+
+/* Calm: the still layout, and the prints come into focus as they arrive. */
+@supports (animation-timeline: view()) {
+  @media screen and (prefers-reduced-motion: no-preference) {
+    [data-motion=calm] .scene__photo { animation: scene-arrive linear both; animation-timeline: view(); animation-range: cover 5% cover 40%; }
+  }
+}
+@keyframes scene-arrive { from { opacity: 0; } }
+
+/* A narrow window with very large text: the words follow the window and keep their margins. */
+@media (max-width: 19em) {
+  .scene__text--short { --size: 13vw; }
+  .scene__text--medium { --size: 11vw; }
+  .scene__text--long { --size: 9vw; }
+}

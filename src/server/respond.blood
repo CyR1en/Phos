@@ -1,0 +1,75 @@
+namespace phos.server
+
+// Building answers.
+
+/// Kept forever: the address changes when the content does.
+pub const FOREVER: str = "public, max-age=31536000, immutable"
+/// Kept, but checked with the server before every use.
+pub const REVALIDATE: str = "no-cache"
+pub const PRIVATE: str = "no-store"
+
+@derive(std.Json)
+priv struct Problem { error: str }
+
+/// An answer for the admin area or a script.
+pub fn json<T: std.Json>(status: u16, value: T) -> http.Response {
+    http.Response.text(status, std.json.encode(value))
+        .with_content_type("application/json")
+        .with_header("Cache-Control", PRIVATE)
+}
+
+pub fn problem(status: u64, message: str) -> http.Response {
+    let code = if status < 400 || status > 599 { 500 } else { status }
+    json(code.to_u16(), Problem { error: message.clone() })
+}
+
+pub fn plain(status: u16, text: str) -> http.Response {
+    http.Response.text(status, text.clone()).with_header("Cache-Control", PRIVATE)
+}
+
+pub fn redirect(status: u16, to: str) -> http.Response {
+    http.Response.empty(status).with_header("Location", to).with_header("Cache-Control", PRIVATE)
+}
+
+/// Whether the visitor's browser takes gzip. `gzip;q=0` means no, whatever `*` says.
+pub fn takes_gzip(req: http.Request) -> bool {
+    let named: Option<bool> = .None
+    let any = false
+    for part in (req.header("accept-encoding") ?? "").lower().split(",") {
+        let words = part.split(";")
+        let name = (words.get_cloned(0) ?? "").trim()
+        if name != "gzip" && name != "*" { continue }
+        let wanted = true
+        for i in 1..words.len() {
+            let word = (words.get_cloned(i) ?? "").replace(" ", "")
+            if word.starts_with("q=") { wanted = (std.num.parse_f64(word[2..]) ?? 1.0) > 0.0 }
+        }
+        if name == "gzip" { named = .Some(wanted) } else { any = wanted }
+    }
+    named ?? any
+}
+
+/// Whether `If-None-Match` names `etag`.
+pub fn unchanged(req: http.Request, etag: str) -> bool {
+    let .Some(known) = req.header("if-none-match") else { return false }
+    for part in known.split(",") {
+        let tag = part.trim()
+        // Proxies that touch an answer mark its tag as weak.
+        if tag == "*" || (tag.strip_prefix("W/") ?? tag.clone()).trim_matches("\"") == etag { return true }
+    }
+    false
+}
+
+/// Sends `f`, compressed when the browser takes it, or 304 when it already has it.
+pub fn File.reply(f: File, req: http.Request, status: u16, caching: str) -> http.Response {
+    let small = !f.gzip.is_empty() && takes_gzip(req)
+    // The two are different bytes, so each has a tag of its own.
+    let etag = if small { "${f.etag}-gz" } else { f.etag.clone() }
+    let r = if status == 200 && unchanged(req, etag) {
+        http.Response.empty(304)
+    } else {
+        let whole = http.Response.bytes(status, if small { f.gzip.clone() } else { f.plain.clone() }).with_content_type(f.mime)
+        if small { whole.with_header("Content-Encoding", "gzip") } else { whole }
+    }
+    r.with_header("ETag", "\"$etag\"").with_header("Cache-Control", caching).with_header("Vary", "Accept-Encoding")
+}

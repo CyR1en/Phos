@@ -1,0 +1,124 @@
+namespace phos.home_tests
+
+priv fn photo(id: str, category: str, w: u32, h: u32) -> phos.Photo {
+    phos.Photo { id: id.clone(), category: category.clone(), key: id.replace("/", "-"), widths: [480, 1200], width: w, height: h }
+}
+
+priv fn library() -> phos.Library {
+    phos.Library {
+        categories: [
+            phos.Category {
+                slug: "wedding", name: "Wedding & more", offer_service: true,
+                photos: [photo("wedding/a.jpg", "wedding", 3000, 2000), photo("wedding/b.jpg", "wedding", 2000, 3000)],
+            },
+            phos.Category {
+                slug: "cars", name: "Cars", description: "Metal and glass",
+                photos: [photo("cars/a.jpg", "cars", 3000, 2000), phos.Photo { id: "cars/new.jpg", category: "cars" }],
+            },
+            phos.Category { slug: "empty", name: "Empty" },
+        ],
+    }
+}
+
+priv fn page(home: phos.Home) -> str {
+    phos.view.home(phos.Site { home: home.clone() }, library(), phos.view.Ask { path: "/" })
+}
+
+priv fn only(kind: str) -> Vec<phos.Section> { [phos.Section { id: kind.clone(), kind: kind.clone() }] }
+
+test "empty fields leave their section out" {
+    let html = page(phos.Home { sections: [phos.Section { id: "intro", kind: "intro" }, phos.Section { id: "words", kind: "words" }] })
+    assert !html.contains("class=\"intro")
+    assert !html.contains("class=\"words")
+}
+
+test "sections keep the owner's order and a disabled one is absent" {
+    let html = page(phos.Home {
+        intro: "Slowly.",
+        sections: [
+            phos.Section { id: "collections", kind: "collections" },
+            phos.Section { id: "intro", kind: "intro" },
+            phos.Section { id: "work", kind: "work", enabled: false },
+        ],
+    })
+    let stack = html.find("class=\"stack\"") catch { std.NotFound { .. } => 0 }
+    let intro = html.find("class=\"intro ") catch { std.NotFound { .. } => 0 }
+    assert stack > 0 && intro > stack
+    assert !html.contains("class=\"work\"")
+}
+
+test "the owner's words are escaped" {
+    let html = page(phos.Home { intro: "<b>bold</b>", sections: only("intro") })
+    assert html.contains("&lt;b&gt;")
+    assert !html.contains("<b>bold")
+    assert page(phos.Home { sections: only("collections") }).contains("Wedding &amp; more")
+}
+
+test "work picks a mix, skips photos that are not developed, and avoids the hero" {
+    let picked = phos.view.home_mixed(library(), ["wedding/a.jpg"], 2)
+    assert picked.len() == 2
+    assert picked.contains("wedding/b.jpg") && picked.contains("cars/a.jpg")
+    // With nothing else left the hero's photo is better than a short strip.
+    let all = phos.view.home_mixed(library(), ["wedding/a.jpg"], 8)
+    assert all.len() == 3
+    assert !all.contains("cars/new.jpg")
+}
+
+test "collections link to their pages and skip empty categories" {
+    let html = page(phos.Home { sections: only("collections") })
+    assert html.contains("href=\"/galleries/wedding/\"")
+    assert html.contains("view-transition-name:cover-cars")
+    assert html.contains("1 photograph<")
+    assert !html.contains("/galleries/empty/")
+}
+
+test "services list only what can be booked" {
+    let html = page(phos.Home { sections: only("services") })
+    let offers = html[0..(html.find("<footer") ?? 0)].clone()
+    assert offers.contains("class=\"offer\"")
+    assert offers.contains("/galleries/wedding/\"")
+    assert !offers.contains("/galleries/cars/\"")
+}
+
+test "one quote needs no buttons" {
+    let one = phos.Quote { quote: "Lovely.", author: "Sam" }
+    let words = phos.Words { items: [one.clone()] }
+    assert !page(phos.Home { words: words.clone(), sections: only("words") }).contains("data-turn")
+    words.items.push(one.clone())
+    assert page(phos.Home { words: words.clone(), sections: only("words") }).contains("data-turn")
+}
+
+priv fn beside(role: str, photo: str, want: str) -> bool {
+    let one = phos.Quote { quote: "Lovely.", role: role.clone(), photo: photo.clone() }
+    let html = page(phos.Home { hero: phos.Hero { photos: ["wedding/a.jpg"] }, words: phos.Words { items: [one.clone()] }, sections: only("words") })
+    html.contains("words__print\" style=\"--r:1.5\" data-view=\"$want\"") || html.contains("words__print\" style=\"--r:0.667\" data-view=\"$want\"")
+}
+
+test "a quote stands next to a photo that fits it" {
+    assert beside("Car collector", "", "cars/a.jpg")
+    assert beside("Our wedding, 2024", "", "wedding/b.jpg")
+    assert beside("Career coach", "", "wedding/b.jpg")
+    assert beside("Car collector", "wedding/a.jpg", "wedding/a.jpg")
+    assert beside("Car collector", "gone/x.jpg", "cars/a.jpg")
+}
+
+test "invite falls back from a missing photo to the hero, then to the library" {
+    let hero = phos.Hero { photos: ["wedding/a.jpg", "cars/a.jpg"] }
+    let html = page(phos.Home { hero: hero.clone(), invite: phos.Invite { photo: "gone/x.jpg" }, sections: only("invite") })
+    let tail = html.split("invite__stage").get_cloned(1) ?? ""
+    assert tail.contains("/p/cars-a.jpg/")
+}
+
+test "a home page with forty categories shows a few covers and a way to the rest" {
+    let many = phos.Library {}
+    for i in 0..40 { many.categories.push(phos.Category { slug: "c$i", name: "C$i", photos: [photo("c$i/a.jpg", "c$i", 3000, 2000)] }) }
+    let unasked = phos.view.home(phos.Site { home: phos.Home { sections: only("collections") } }, many, phos.view.Ask { path: "/" })
+    assert unasked.split("class=\"stack__item\"").len() == 7
+    assert unasked.contains("See all galleries")
+    // What the owner chose is shown in full.
+    let items: Vec<phos.CollectionItem> = []
+    for i in 0..12 { items.push(phos.CollectionItem { kind: "category", slug: "c$i" }) }
+    let chosen = phos.view.home(phos.Site { home: phos.Home { sections: only("collections"), collections: phos.Collections { items } } }, many, phos.view.Ask { path: "/" })
+    assert chosen.split("class=\"stack__item\"").len() == 13
+    assert !chosen.contains("See all galleries")
+}

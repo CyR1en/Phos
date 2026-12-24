@@ -1,0 +1,71 @@
+namespace phos.view
+
+/// As many full-screen covers as a visitor is asked to pass when the owner has not chosen any.
+priv const UNASKED: u64 = 6
+
+/// Categories and galleries as full-screen photographs that slide over one another.
+pub fn collections_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library) {
+    let items: Vec<phos.CollectionItem> = []
+    let more = false
+    if site.home.collections.items.is_empty() {
+        for c in lib.categories { if home_cover_of(lib, c).is_some() { items.push(phos.CollectionItem { kind: "category", slug: c.slug.clone() }) } }
+        // One or two more than that are shown rather than hidden behind a link.
+        if items.len() > UNASKED + 2 { items.truncate(UNASKED); more = true }
+    } else {
+        items = site.home.collections.items.clone()
+    }
+    let body = http.HtmlBuf.new()
+    let seen: Vec<str> = []
+    for one in items {
+        if seen.contains(one.slug) { continue }
+        if home_panel(mut body, site, lib, one) { seen.push(one.slug.clone()) }
+    }
+    if seen.is_empty() { return }
+    h.raw("<section class=\"stack\"")
+    if site.home.collections.heading != "" {
+        h.raw(" aria-labelledby=\"collections-heading\"><h2 class=\"stack__heading wrap title whole\" id=\"collections-heading\" style=\"${longest_word(site.home.collections.heading)}\">")
+        h.text(site.home.collections.heading)
+        h.raw("</h2>")
+    } else { h.raw(" aria-label=\"Collections\">") }
+    h.raw("<ul class=\"stack__list\">")
+    h.safe((move body).finish())
+    h.raw("</ul>")
+    if more { h.raw("<p class=\"stack__more wrap\"><a class=\"stack__all title\" href=\"/galleries/\">See all galleries</a></p>") }
+    h.raw("</section>\n")
+}
+
+priv fn home_panel(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, one: phos.CollectionItem) -> bool {
+    if one.kind == "category" {
+        let .Some(c) = category(lib, one.slug) else { return false }
+        let .Some(p) = home_cover_of(lib, c) else { return false }
+        let n: u64 = 0
+        for x in c.photos { if x.key != "" { n += 1 } }
+        let name = if one.title != "" { one.title.clone() } else { c.name.clone() }
+        let text = if one.text != "" { one.text.clone() } else { c.description.clone() }
+        home_cover(mut h, p, album_href(site, c.slug), c.slug, name, text, n)
+        return true
+    }
+    for g in site.galleries {
+        if g.slug != one.slug || g.unlisted { continue }
+        let n = spots(lib, g.photos).len()
+        let .Some(p) = find(lib, cover_id(lib, g)) else { return false }
+        let name = if one.title != "" { one.title.clone() } else { g.name.clone() }
+        let text = if one.text != "" { one.text.clone() } else { g.description.clone() }
+        home_cover(mut h, p, gallery_href(g.slug), g.slug, name, text, n)
+        return true
+    }
+    false
+}
+
+priv fn home_cover(mut h: http.HtmlBuf, p: phos.Photo, href: str, slug: str, name: str, text: str, n: u64) {
+    h.raw("<li class=\"stack__item\"><a class=\"stack__panel on-photo\" href=\"${esc(href)}\"${bright(p)} style=\"--tone:${p.tone};--shade:${home_shade(p)};--bright:${num(luma_words(p))};--bright-tall:${num(luma_foot(p))};--lift:${num(lift(p))}\">")
+    // The gallery page gives its first photo the same name, so the browser carries one into the other.
+    h.raw("<span class=\"stack__cover\" style=\"view-transition-name:${cover_name(slug)}\">")
+    img(mut h, p, Img { sizes: covering(p, 45.0), class: "stack__photo", alt: .Some("") })
+    h.raw("</span><canvas class=\"stack__soft\" width=\"1\" height=\"1\" aria-hidden=\"true\"></canvas><span class=\"stack__words\"><span class=\"stack__name display\"${fitted_name(name)}>")
+    h.text(name)
+    h.raw("</span><span class=\"stack__about\">")
+    if text != "" { h.elem("span", [("class", "stack__text lede whole"), ("style", longest_word(text))], text) }
+    h.elem("span", [("class", "stack__count")], home_photographs(n))
+    h.raw("</span></span></a></li>")
+}

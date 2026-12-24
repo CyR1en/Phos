@@ -1,0 +1,343 @@
+namespace phos.contact
+
+// The contact form. A message is on disk before the visitor is thanked; the copy to the owner's
+// mailbox is made afterwards, and nothing that goes wrong with mail can lose the message.
+
+/// Recent messages, to notice someone who sends too many.
+pub struct Pace { pub recent: Vec<(i64, str)> = [] }
+
+priv const HOUR: i64 = 3600
+/// The inbox takes no more beyond this. Messages are never thrown away to make room: only the owner
+/// knows which ones matter.
+priv const MAX_MESSAGES: u64 = 20000
+priv const MAX_TEXT: u64 = 67108864
+
+pub fn is_full(list: Vec<phos.Message>) -> bool {
+    let size: u64 = 0
+    for m in list { size += m.text.len() }
+    list.len() >= MAX_MESSAGES || size >= MAX_TEXT
+}
+
+/// Whether another message may come in now. `client` is empty when the address is unknown.
+pub fn Pace.allows(mut p: Pace, client: str, now: i64) -> bool {
+    p.recent.retain({ r => now - r.0 < HOUR && r.0 <= now })
+    let minute: u64 = 0
+    let same: u64 = 0
+    for r in p.recent {
+        if now - r.0 < 60 { minute += 1 }
+        if client != "" && r.1 == client && now - r.0 < 600 { same += 1 }
+    }
+    if p.recent.len() >= 60 || minute >= 10 || same >= 5 { return false }
+    p.recent.push((now, client.clone()))
+    true
+}
+
+/// What the visitor wrote, tidied, or the sentence that says what to change.
+pub fn read_letter(form: Vec<(str, str)>) -> phos.Message fails { phos.Trouble } {
+    let name = one_line(http.Form.get_cloned(form, "name") ?? "")
+    let email = one_line(http.Form.get_cloned(form, "email") ?? "")
+    let text = paragraphs(http.Form.get_cloned(form, "message") ?? "")
+    if name == "" { fail say("Enter your name.") }
+    if name.len() > 200 { fail say("That name is too long.") }
+    if email == "" { fail say("Enter your email address.") }
+    if email.len() > 254 || !looks_like_email(email) { fail say("Check the address. It should look like name@example.com.") }
+    if text == "" { fail say("Write a message.") }
+    if text.len() > 20000 { fail say("That message is too long. Shorten it and send it again.") }
+    phos.Message { name: move name, email: move email, text: move text }
+}
+
+priv fn say(message: str) -> phos.Trouble { phos.Trouble { status: 400, message: message.clone() } }
+
+/// Without line breaks or other control characters.
+priv fn one_line(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let bad = c < 32 || (c >= 127 && c < 160) || c == 0x2028 || c == 0x2029 || (c >= 0x202a && c <= 0x202e)
+        std.text.push_scalar(mut out, if bad { ' ' } else { c })
+    }
+    out.trim()
+}
+
+/// Keeps line breaks, drops every other control character.
+priv fn paragraphs(text: str) -> str {
+    let out = ""
+    for c in text.replace("\r\n", "\n").replace("\r", "\n").chars() {
+        if c == '\n' || c == '\t' || (c >= 32 && c != 127) { std.text.push_scalar(mut out, c) }
+    }
+    out.trim()
+}
+
+priv fn looks_like_email(text: str) -> bool {
+    let parts = text.split("@")
+    if parts.len() != 2 || text.contains(" ") { return false }
+    let host = parts.get_cloned(1) ?? ""
+    (parts.get_cloned(0) ?? "") != "" && host.contains(".") && !host.starts_with(".") && !host.ends_with(".")
+}
+
+/// `POST /contact`
+pub fn receive(app: phos.server.App, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let script = (req.header("accept") ?? "").contains("json")
+    try {
+        accept(app, req)?
+        if script { phos.server.json(200, Sent {}) } else { phos.server.redirect(303, "/contact/?sent=1") }
+    } catch {
+        phos.Trouble { status, message } => if script { phos.server.problem(status, message) } else { sorry(status, message) }
+    }
+}
+
+@derive(std.Json)
+priv struct Sent { sent: bool = true }
+
+/// The answer for a browser without scripts. Its Back button still has the words.
+priv fn sorry(status: u64, message: str) -> http.Response {
+    let h = http.HtmlBuf.new()
+    h.raw("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"dark light\"><title>Not sent</title><style>body{font:1.125rem/1.5 system-ui,sans-serif;max-width:34em;margin:20vh auto;padding:0 1.5rem}</style></head><body><h1>Your message was not sent</h1><p>")
+    h.text(message)
+    h.raw("</p><p>Go back to change it, or <a href=\"/contact/\">start again</a>.</p></body></html>\n")
+    http.Response.text(status.to_u16(), (move h).finish().into_str())
+        .with_content_type("text/html; charset=utf-8")
+        .with_header("Cache-Control", phos.server.PRIVATE)
+}
+
+priv fn accept(app: phos.server.App, req: http.Request) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { phos.Trouble } {
+    let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
+    // Only a robot fills in the field that people cannot see. It gets thanked like everyone else.
+    if (http.Form.get_cloned(form, "website") ?? "").trim() != "" { return }
+    let letter = read_letter(form)?
+    let now = phos.server.unix()
+    let client = phos.api.client(app, req)
+    if !Shared.with_mutex(app.state, { mut s => s.letters.allows(client, now) }) {
+        fail phos.Trouble { status: 429, message: "Too many messages are arriving. Wait a few minutes and send yours again." }
+    }
+    let random = std.sys.Random.bytes(9) catch { std.os.Errno { .. } => fail unsaved() }
+    letter.id = std.enc.hex_str(random)
+    letter.at = now
+    Shared.with_mutex(app.desk, { mut _d => {
+        let next = Shared.with_mutex(app.state, { mut s => {
+            // Written down with the message, so that a restart does not forget the copy.
+            if s.settings.smtp.host != "" { letter.mail = "waiting" }
+            s.messages.clone()
+        } })
+        if is_full(next) {
+            phos.server.log("the inbox is full, so a contact message was turned away. Delete some messages.")
+            fail phos.Trouble { status: 503, message: "The inbox is full. Please use the email address instead." }
+        }
+        next.insert(0, letter.clone()) ?? ()
+        phos.store.save_messages(app.config.dir, next) catch {
+            phos.Trouble { message, .. } => {
+                phos.server.log("a contact message could not be saved: $message")
+                fail unsaved()
+            }
+        }
+        Shared.with_mutex(app.state, { mut s => {
+            s.messages = next.clone()
+            if letter.mail == "waiting" { s.outbox.push(letter.id.clone()) }
+        } })
+    } })
+    phos.server.log("a contact message arrived")
+}
+
+priv fn unsaved() -> phos.Trouble { phos.Trouble { status: 500, message: "Your message could not be saved. Please try again later." } }
+
+/// The messages whose copy has not been sent yet, oldest first.
+pub fn unsent(list: Vec<phos.Message>) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in list { if m.mail == "waiting" { out.push(m.id.clone()) } }
+    out.reverse()
+    out
+}
+
+/// Sends the copies that are waiting. Runs in the background. Whatever a stop leaves over is sent after the
+/// next start.
+pub fn post(app: phos.server.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
+    let (ids, smtp) = Shared.with_mutex(app.state, { mut s => (std.mem.take(mut s.outbox), s.settings.smtp.clone()) })
+    for id in ids {
+        let found: Option<phos.Message> = Shared.with_mutex(app.state, { mut s => {
+            let out: Option<phos.Message> = .None
+            for m in s.messages { if m.id == id { out = .Some(m.clone()) } }
+            out
+        } })
+        let .Some(letter) = move found else { continue }
+        let why = send(app, smtp, letter)
+        if phos.server.stopping(app) && why is .Some(_) { return }
+        if why is .Some(reason) { phos.server.log("a contact message is in the admin area, but could not be mailed: $reason") }
+        let word = if why is .Some(_) { "failed" } else { "sent" }
+        Shared.with_mutex(app.desk, { mut _d => {
+            Shared.with_mutex(app.state, { mut s => { for m in mut s.messages { if m.id == id { m.mail = word.clone() } } } })
+            phos.api.keep_messages(app) catch { phos.Trouble { message, .. } => phos.server.log(message) }
+        } })
+    }
+}
+
+// -- Mail --------------------------------------------------------------------
+
+/// Strict enough that the result can stand in a mail header or an envelope.
+pub fn is_address(text: str) -> bool {
+    if text.len() > 254 || !looks_like_email(text) { return false }
+    let bytes: [u8] = text
+    for b in bytes {
+        let ok = std.text.is_ascii_alnum(b) || b == '@' || b == '.' || b == '-' || b == '_' || b == '+' || b == '=' || b == '/'
+            || b == '!' || b == '#' || b == '$' || b == '%' || b == '&' || b == '\'' || b == '*' || b == '?' || b == '^' || b == '`' || b == '{' || b == '|' || b == '}' || b == '~'
+        if !ok { return false }
+    }
+    true
+}
+
+/// The addresses in `a@x.com, b@y.com`.
+priv fn addresses(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(",") { if part.trim() != "" { out.push(part.trim()) } }
+    out
+}
+
+priv fn is_plain(text: str, most: u64) -> bool {
+    let bytes: [u8] = text
+    for b in bytes { if b < 32 || b == 127 { return false } }
+    text.len() <= most
+}
+
+/// The sentence that says what to change in the mail settings, or nothing.
+pub fn settings_problem(s: phos.Smtp) -> Option<str> {
+    if s.host == "" { return .None }
+    let bytes: [u8] = s.host
+    for b in bytes {
+        if !(std.text.is_ascii_alnum(b) || b == '.' || b == '-') { return .Some("The mail server should be a name such as smtp.example.com.") }
+    }
+    if s.host.len() > 253 { return .Some("The mail server should be a name such as smtp.example.com.") }
+    if s.port == 0 || s.port > 65535 { return .Some("The port should be a number such as 587 or 465.") }
+    if !is_address(s.from) { return .Some("Check the address that mail comes from. It should look like name@example.com.") }
+    let to = addresses(s.to)
+    if to.is_empty() || to.len() > 10 { return .Some("Enter the address that should receive messages.") }
+    for a in to { if !is_address(a) { return .Some("Check the address that should receive messages. It should look like name@example.com.") } }
+    if !is_plain(s.user, 500) || !is_plain(s.pass, 500) { return .Some("The user name and password cannot contain line breaks.") }
+    .None
+}
+
+/// Text for a mail header, encoded so that it can hold any letter and no line break.
+priv fn encoded_words(text: str) -> str {
+    let out = ""
+    let part = ""
+    for c in text.chars() {
+        std.text.push_scalar(mut part, c)
+        if part.len() >= 39 {
+            if out != "" { out.push("\r\n ") }
+            out.push("=?UTF-8?B?${std.enc.base64_str(part, .Standard)}?=")
+            part = ""
+        }
+    }
+    if part != "" {
+        if out != "" { out.push("\r\n ") }
+        out.push("=?UTF-8?B?${std.enc.base64_str(part, .Standard)}?=")
+    }
+    out
+}
+
+/// The whole mail, ready for the server.
+pub fn compose(s: phos.Smtp, m: phos.Message, token: str, now: std.time.Timestamp) -> str {
+    let out = ""
+    let to = std.text.join(addresses(s.to), ", ")
+    let host = std.text.split_once(s.from, "@") catch { NotFound => std.text.Pair { before: "", after: "localhost" } }
+    out.push("From: ${encoded_words(m.name)}\r\n <${s.from}>\r\n")
+    out.push("To: $to\r\n")
+    if is_address(m.email) { out.push("Reply-To: <${m.email}>\r\n") }
+    out.push("Subject: ${encoded_words("Message from ${m.name}")}\r\n")
+    out.push("Date: ${std.time.format_civil(std.time.utc(now), "%a, %d %b %Y %H:%M:%S +0000")}\r\n")
+    out.push("Message-ID: <$token@${host.after}>\r\n")
+    out.push("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\nAuto-Submitted: auto-generated\r\n\r\n")
+    let words = if m.email == "" { m.text.clone() } else { "${m.name} <${m.email}> wrote:\n\n${m.text}\n" }
+    let body = std.enc.base64_str(words, .Standard)
+    let at: u64 = 0
+    while at < body.len() {
+        let end = std.num.min(at + 76, body.len())
+        out.push(body[at..end])
+        out.push("\r\n")
+        at = end
+    }
+    out
+}
+
+/// A value inside double quotes in a curl config file.
+priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// What curl reads from its standard input. Credentials never appear in the process list.
+pub fn curl_config(s: phos.Smtp, file: str) -> str {
+    let scheme = if s.port == 465 { "smtps" } else { "smtp" }
+    // The path is the name we greet the server with. Without one curl would use the file's.
+    let us = std.text.split_once(s.from, "@") catch { NotFound => std.text.Pair { before: "", after: "localhost" } }
+    let out = "url = ${quoted("$scheme://${s.host}:${s.port}/${us.after}")}\n"
+    // A password only ever travels encrypted.
+    if s.port != 465 { out.push(if s.user == "" { "ssl\n" } else { "ssl-reqd\n" }) }
+    if s.user != "" { out.push("user = ${quoted("${s.user}:${s.pass}")}\n") }
+    out.push("mail-from = ${quoted(s.from)}\n")
+    for a in addresses(s.to) { out.push("mail-rcpt = ${quoted(a)}\n") }
+    out.push("upload-file = ${quoted(file)}\nsilent\nconnect-timeout = 10\nmax-time = 25\n")
+    out
+}
+
+priv fn reason(code: u8) -> str {
+    match code {
+        6 => "The mail server's name was not found."
+        7 => "The mail server did not accept a connection. Check the port."
+        28 => "The mail server did not answer in time."
+        35 | 60 => "A secure connection to the mail server could not be made."
+        55 | 56 => "The mail server refused the message. Check both addresses."
+        64 => "The mail server does not offer encryption on this port. Try 465."
+        67 => "The mail server did not accept the user name and password."
+        _ => "The mail could not be sent (curl error $code)."
+    }
+}
+
+/// Sends `m` with curl. Returns what went wrong, or nothing.
+pub fn send(app: phos.server.App, s: phos.Smtp, m: phos.Message) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let dir = app.config.dir.clone()
+    if s.host == "" { return .Some("No mail server is set.") }
+    if settings_problem(s) is .Some(why) { return .Some(why) }
+    let token = std.enc.hex_str(std.sys.Random.bytes(16) ?? return .Some("The server has no randomness to name the mail with."))
+    let path = std.path.join(dir, ".mail-$token")
+    let absolute = std.sys.Fs.resolve(dir) ?? dir.clone()
+    let mail = compose(s, m, token, std.sys.Clock.wall())
+    let written = try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, mail)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    let result: Option<str> = if written { run_curl(app, curl_config(s, std.path.join(absolute, ".mail-$token"))) } else { .Some("The mail could not be prepared. Check that the config folder is writable.") }
+    std.sys.Fs.remove(path) ?? ()
+    result
+}
+
+/// Runs curl and waits for it, but not longer than the server runs.
+priv fn run_curl(app: phos.server.App, config: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    // First, so that a .curlrc on this machine changes nothing.
+    std.sys.arg(mut cmd, "-q")
+    std.sys.arg(mut cmd, "--config")
+    std.sys.arg(mut cmd, "-")
+    let child = std.sys.spawn_stdin(cmd) catch {
+        std.sys.IoError { kind, .. } => return if kind is .NotFound { .Some("The program curl is missing on this server, so mail cannot be sent.") } else { .Some("The mail program could not be started.") }
+    }
+    let fed = try { child.write_all(config)?; true } catch { std.sys.IoError { .. } => false }
+    child.close_stdin()
+    // It says nothing, so the end of its output is the end of its work.
+    let said = std.bytes.Bytes.with_capacity(256)
+    let quarters: u64 = 0
+    let more = true
+    while more {
+        more = try { child.read_within(mut said, 250000000)? > 0 } catch {
+            std.sys.IoError { kind, .. } => {
+                quarters += 1
+                kind is .TimedOut
+            }
+        }
+        if quarters > 160 || phos.server.stopping(app) {
+            child.abort()
+            return .Some("The mail server did not answer in time.")
+        }
+    }
+    let end = try { child.close_exit()? } catch { std.sys.IoError { .. } => std.sys.Exit.Code(255) }
+    match end {
+        .Code(code) => if code == 0 && fed { .None } else { .Some(reason(code)) }
+        _ => .Some("The mail program stopped before it was done.")
+    }
+}

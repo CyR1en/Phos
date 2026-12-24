@@ -1,0 +1,180 @@
+/* Galleries: the light table, one gallery, and the wall of every photograph. */
+
+/* A photo in a line of photos. Every item grows in proportion to its width / height, so a line ends at one height
+   and nothing is cropped or measured. */
+.frame{display:block;flex:calc(var(--r)*100) 1 0;min-width:0;aspect-ratio:var(--r);-webkit-tap-highlight-color:transparent}
+.frame img{width:100%;height:100%}
+.frame:focus-visible{outline-offset:3px;border-radius:0}
+
+/* -- All galleries ----------------------------------------------------------- */
+/* Every gallery is a strip of its photos, all as high as each other, uncropped, beginning on one line and running off the
+   edge of the window. */
+.reels{--tall:57svh;padding-bottom:clamp(1rem,4vh,3rem)}
+/* in a low window they are lower, so that the name of the first gallery still stands above the dock */
+@media (min-width:760px) and (min-height:34rem){.reels{--tall:clamp(40svh,100svh - 26rem,57svh)}}
+.reels--many{--tall:46svh}
+.reels--most{--tall:36svh}
+.reels__head{margin-bottom:clamp(1.75rem,3.2vw,3rem);overflow-wrap:anywhere}
+.reels__title{--size:var(--step-title);margin-left:-.05em}
+.reels__text{max-width:32em;margin-top:1rem}
+/* The height leaves room for the whole cover and the edge of the next photo. A strip too short to reach the edge of the
+   window grows until it does. */
+.reel{--room:calc(100vw - var(--gutter)*2);--h:max(min(var(--tall),(var(--room) - 1rem)/var(--r)),min(74svh,(var(--room) - var(--gap)*(var(--n) - 1))/var(--sum)))}
+.reel+.reel{margin-top:clamp(4.5rem,12vh,8.5rem)}
+.reel__view{position:relative}
+.reel__roll{display:flex;gap:var(--gap);padding-inline:var(--gutter);overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x proximity;scroll-padding-inline:var(--gutter);scrollbar-width:none;outline:0}
+.reel__roll::-webkit-scrollbar{display:none}
+.reel__print{flex:none;height:var(--h);aspect-ratio:var(--r);scroll-snap-align:start;view-transition-class:cover;-webkit-tap-highlight-color:transparent}
+.reel__print img{width:100%;height:100%}
+.reel__words{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:.55rem 2rem;padding:clamp(1rem,1.7vw,1.6rem) var(--gutter) 0}
+.reel__name{--size:clamp(1.75rem,1.2rem + 2.1vw,3.5rem);font-weight:300;font-variation-settings:"FLAR" var(--flar),"VOLM" var(--volm);letter-spacing:-.03em;line-height:1.05;margin-left:-.03em;overflow-wrap:anywhere}
+.reel__link{text-decoration-color:transparent;text-decoration-thickness:1px;text-underline-offset:.14em;transition:text-decoration-color .2s}
+.reel:hover .reel__link{text-decoration-color:currentColor}
+.reel__text{grid-area:2/1;max-width:38em}
+.reel__count{grid-area:1/2;white-space:nowrap}
+/* one or two photos: the words stand beside them instead of under a hole */
+@media (min-width:760px){
+  .reel--short{--h:min(var(--tall),(var(--room) - 1rem)/var(--r));display:flex;align-items:flex-end}
+  .reel--short .reel__view{flex:none}
+  .reel--short .reel__roll{padding-right:0}
+  .reel--short .reel__words{flex:1;display:block;min-width:0;padding:0 var(--gutter) 0 clamp(1.5rem,3vw,3rem)}
+  .reel--short .reel__text{margin-top:.6rem}
+  .reel--short .reel__count{margin-top:.6rem}
+}
+@media (max-width:760px){
+  .reel__words{display:block}
+  .reel__text{margin-top:.55rem}
+  .reel__count{margin-top:.4rem}
+}
+/* Buttons for a mouse, which cannot push sideways. gallery.js adds them. */
+.reel__pull{position:absolute;z-index:2;top:50%;right:calc(var(--gutter)*.5);display:grid;place-items:center;width:3.25rem;height:3.25rem;translate:0 -50%;opacity:0;visibility:hidden;transition:opacity .25s,visibility 0s .25s,scale .5s var(--spring)}
+.reel__pull--back{right:auto;left:calc(var(--gutter)*.5)}
+.reel__pull svg{width:1.25rem;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.reel__pull--back svg{rotate:180deg}
+.reel__pull:active{scale:.94}
+@media (hover:hover) and (pointer:fine){.reel__view:hover .reel__pull:not([hidden]){opacity:1;visibility:visible;transition:opacity .25s,visibility 0s,scale .5s var(--spring)}}
+
+/* -- One gallery ------------------------------------------------------------- */
+main:has(.gal__cover){padding-top:0}
+.gal__cover{position:relative;display:grid;min-height:max(100svh,26rem);overflow:clip;background:#000}
+.gal__print{position:absolute;inset:0;display:block;view-transition-class:cover}
+.gal__print img{width:100%;height:100%}
+.gal__print:focus-visible{outline-offset:-6px}
+/* the foot of the photo falls into its own shadow so that the name can be read, and takes it along to the next page */
+.gal__shade::after{content:"";position:absolute;inset:20% 0 0;pointer-events:none;--s:var(--shade);--dark:var(--foot,color-mix(in oklab,var(--tone) 16%,#000));background:radial-gradient(ellipse 80% 94% at 12% 100%,color-mix(in srgb,var(--dark) 82%,transparent),color-mix(in srgb,var(--dark) 55%,transparent) 54%,transparent),linear-gradient(to top,var(--dark),transparent 62%);opacity:var(--help,var(--s))}
+@media (max-aspect-ratio:1/1){.gal__shade::after{--s:var(--shade-tall)}}
+/* and the top a little into the opposite of the name's colour, when the sky is neither bright nor dark */
+.gal__shade::before{content:"";position:absolute;z-index:1;inset:0 0 auto;height:17rem;pointer-events:none;background:var(--sky-veil)}
+/* A phone on its side shows only a strip of the photo, and the words fill half of it. So does very large text. */
+@media (max-height:480px),(max-width:19em){
+  .gal__shade::after{inset:0;opacity:max(var(--help,var(--s)),.88);background:linear-gradient(to top,var(--dark) 20%,color-mix(in srgb,var(--dark) 74%,transparent) 56%,transparent 90%)}
+}
+@media (max-height:480px){
+  .gal__shade::before{background:var(--sky-veil),linear-gradient(rgb(var(--veil-ink)/.24),transparent 60%)}
+}
+.gal__words{position:relative;z-index:1;align-self:end;min-width:0;pointer-events:none;padding-top:clamp(6rem,4.5rem + 3vw,8rem);padding-bottom:calc(var(--dock-room) + .5rem);view-transition-name:gal-words}
+.gal__name{--size:calc(min(var(--step-hero),17svh)*var(--calm,1));max-width:max(9em/var(--calm,1),var(--word,1)*1em);margin-left:-.05em}
+.gal__text{max-width:21em;margin-top:1.25rem}
+.gal__count{margin-top:.5rem;color:var(--ink-2)}
+.gal__plain{padding-top:clamp(7rem,18vh,12rem)}
+.gal__none{margin-top:2rem}
+
+/* a phone on its side: smaller words */
+@media (max-height:480px){.gal__name{--size:calc(clamp(2.5rem,17svh,4.5rem)*var(--calm,1))}.gal__text{margin-top:.6rem;font-size:var(--step-body)}.gal__count{margin-top:.2rem}}
+
+/* The sequence. Lines of photos lie close together and all reach the margins of the page. A photo that fills the window, and
+   a tall one on its own, have air above and below. */
+.gal__sequence{--air:clamp(2.5rem,6.4vw,7rem);display:flex;flex-direction:column;gap:var(--gap);padding-top:var(--air)}
+.line{display:flex;gap:var(--gap);width:min(100% - var(--gutter)*2,var(--sum)*116svh);margin-inline:auto}
+.line--bleed{width:min(100%,var(--sum)*116svh)}
+.line--solo{width:min(100% - var(--gutter)*2,var(--sum)*90svh)}
+:is(.line--bleed,.line--solo)+.line,.line+:is(.line--bleed,.line--solo){margin-top:calc(var(--air) - var(--gap))}
+@media (max-width:700px){
+  .gal__sequence{--air:2.25rem}
+  .line{flex-wrap:wrap}
+  .line .frame{flex-basis:calc(var(--r)*52vw)}
+  .line--bleed,.line--solo{width:100%}
+}
+
+/* The next gallery: its first screen, exactly as its own page shows it, so that following the link moves nothing. */
+.next{padding-top:var(--section)}
+.next__link{text-decoration:none}
+.next__words{view-transition-name:none}
+.next__what{display:block;margin-bottom:.9rem}
+.next__name{display:block}
+.next__link:hover .next__name{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.1em}
+.next__link:focus-visible{outline-offset:-6px}
+.next__all{display:inline-block;padding-block:.6rem;font-size:var(--step-lede)}
+
+/* -- Every photograph --------------------------------------------------------- */
+.wall__title{--size:var(--step-title)}
+.wall__text{max-width:30em;margin-top:1.1rem}
+.wall__count{margin-top:.75rem}
+/* `lines` in gallery.blood decides where a line ends in a window of each size, so that all of them reach the same edge. A cut
+   is as wide as the wall and pushes what follows to the next line. */
+.wall__rows{display:flex;flex-wrap:wrap;gap:calc(var(--gap)/2) var(--gap);padding-block:clamp(1.5rem,2.6vw,2.5rem) clamp(1rem,4vh,3rem)}
+/* frames have their size without their contents, so far-away ones cost nothing and nothing jumps */
+.wall__rows .frame{content-visibility:auto}
+.cut{flex:0 0 100%;height:0}
+[class^=cut--]{flex:calc(var(--r)*100) 1 0}
+.cut--m,.cut--s{display:none}
+@media (max-width:1100px){.cut--l{display:none}.cut--m{display:block}}
+@media (max-width:700px){.cut--m{display:none}.cut--s{display:block}}
+
+.switch{position:sticky;z-index:30;top:max(.875rem,env(safe-area-inset-top));width:fit-content;max-width:calc(100% - var(--gutter)*2 + .625rem);margin:clamp(1.5rem,3vw,2.75rem) calc(var(--gutter) - .3125rem) 0;padding:.3125rem;view-transition-name:switch;view-transition-class:glass}
+.switch__list{display:flex;overflow-x:auto;scrollbar-width:none;border-radius:inherit;overscroll-behavior-x:contain}
+/* names run out softly where the pane is narrower than the list */
+@supports (animation-timeline:scroll()){
+  .switch__list{-webkit-mask:linear-gradient(90deg,transparent,#000 var(--fade-in) calc(100% - var(--fade-out)),transparent);mask:linear-gradient(90deg,transparent,#000 var(--fade-in) calc(100% - var(--fade-out)),transparent);animation:switch-fade linear both;animation-timeline:scroll(self inline)}
+}
+.switch__link{position:relative;display:block;padding:.6875rem 1.125rem;border-radius:99px;font-size:.9688rem;font-weight:450;line-height:1.35;letter-spacing:-.006em;white-space:nowrap;text-decoration:none;-webkit-tap-highlight-color:transparent}
+.switch__link[aria-current]{background:light-dark(rgb(0 0 0/.075),rgb(255 255 255/.1))}
+/* On bare paper there is nothing for glass to do: the names are plain text until photographs pass beneath them. */
+@media (scripting:enabled){
+  .switch.switch--rest{background:none;-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:none}
+  .switch.switch--rest::before{opacity:0}
+}
+.switch__link:focus-visible{outline-offset:-3px;border-radius:99px}
+
+.bare{display:grid;gap:1rem;justify-items:start;padding-block:clamp(2rem,6vw,5rem) var(--section)}
+.bare .quiet{max-width:34em}
+.bare__link{display:inline-block;padding-block:.6rem;font-size:var(--step-lede)}
+
+/* A narrow window with very large text (this width counts in the reader's own letters): names follow the window, so that
+   whole words fit on a line. */
+@media (max-width:19em){
+  .reels__title,.gal__name{--size:14vw}
+  .reel__name,.wall__title{--size:12vw}
+  .gal__cover{min-height:100svh}
+}
+
+/* Without a script a link still shows its photo, as large as the screen allows. */
+@media (scripting:none){
+  .frame:target{flex:none;order:0;width:min(100%,var(--r)*100svh);margin-inline:auto;scroll-margin:0;content-visibility:visible;outline:0}
+}
+
+/* One steps up to a full-bleed photo, and the cover sinks behind what follows. */
+@supports (animation-timeline:view()){
+  @media screen and (prefers-reduced-motion:no-preference){
+    :root:where([data-motion=full]) .line--bleed .frame{animation:line-near linear both;animation-timeline:view();animation-range:entry 0% cover 42%}
+    :root:where([data-motion=full]) .reel+.reel .reel__view{animation:reel-pull cubic-bezier(.2,.7,.3,1) both;animation-timeline:view();animation-range:entry 0% cover 44%}
+    :root:where([data-motion=full]) .gal__print img{animation:cover-sink linear both;animation-timeline:view();animation-range:exit 0% exit 100%}
+  }
+}
+@property --fade-in{syntax:"<length>";inherits:false;initial-value:0px}
+@property --fade-out{syntax:"<length>";inherits:false;initial-value:0px}
+@keyframes switch-fade{from{--fade-in:0px;--fade-out:2.5rem}to{--fade-in:2.5rem;--fade-out:0px}}
+@keyframes reel-pull{from{transform:translateX(min(17vw,20rem))}to{transform:none}}
+@keyframes line-near{from{transform:scale(.84)}to{transform:none}}
+@keyframes cover-sink{to{transform:translateY(22%) scale(1.05)}}
+
+/* A cover travels from its link to the page it opens and is recut on the way, never squashed. */
+::view-transition-group(.cover){animation-duration:.62s;animation-timing-function:cubic-bezier(.3,.8,.2,1)}
+::view-transition-old(.cover),::view-transition-new(.cover){width:100%;height:100%;object-fit:cover}
+/* words stay put and appear once the photo is under them */
+::view-transition-group(gal-words){animation:none}
+::view-transition-old(gal-words){display:none}
+::view-transition-new(gal-words){animation:.45s .22s var(--ease-out) both gal-words}
+@keyframes gal-words{from{opacity:0}}
+::view-transition-group(.print){animation-duration:.5s;animation-timing-function:cubic-bezier(.3,.8,.2,1)}
+html[data-motion=still]::view-transition-group(*),html[data-motion=still]::view-transition-old(*),html[data-motion=still]::view-transition-new(*){animation-duration:1ms}

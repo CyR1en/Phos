@@ -1,0 +1,319 @@
+namespace phos.legacy
+
+const FIXTURES: str = "tests/fixtures"
+
+/// Copies one fixture to a folder, under the names 1.x used.
+priv fn copy_of(fixture: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list("$FIXTURES/$fixture")? {
+        let _ = std.sys.Fs.copy_file("$FIXTURES/$fixture/${e.name}", std.path.join(to, e.name.replace("sqlite", "db")))?
+    }
+}
+
+/// Every name, size, time and byte in a folder, as one string to compare.
+priv fn fingerprint(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = ""
+    for e in std.sys.Fs.list(dir)? {
+        let path = std.path.join(dir, e.name)
+        let st = std.sys.Fs.stat(path)?
+        out.push("${e.name} ${st.len} ${st.modified.ns} ${st.changed.ns} ${std.text.to_hex(std.sys.Fs.read(path)?).len()}\n")
+        out.push(std.text.to_hex(std.sys.Fs.read(path)?))
+    }
+    out
+}
+
+priv fn shown(s: phos.Site) -> str {
+    let out = ""
+    for x in s.home.sections { out.push(if x.enabled { "${x.id}+ " } else { "${x.id}- " }) }
+    out.trim()
+}
+
+test "a 1.x database becomes a site, and its folder is not touched" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-legacy")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        copy_of("legacy", t.path())?
+        let before = fingerprint(t.path())?
+        let .Some(got) = import(t.path())? else { fail NotFound {} }
+        assert fingerprint(t.path())? == before
+        let s = phos.store.clean(move got.site)
+
+        assert s.identity.name == "Ana Reyes" && s.identity.description == "Photographs"
+        assert s.identity.language == "pt-PT" && s.identity.share_photo == "wedding/sample-01.jpg"
+        assert s.look.palette == "rose-pine" && s.look.mode == "auto"
+        assert s.social.len() == 2 && s.social[0].platform == "flickr"
+
+        let h = s.home.clone()
+        assert h.seo.title == "Ana Reyes, photographer" && h.seo.description == "Weddings and portraits"
+        assert h.hero.heading == "Light, kept" && h.hero.text == "" && h.intro == "Based in Lisbon."
+        assert h.hero.primary == "View galleries" && h.hero.secondary == "Write to me"
+        assert h.hero.effect == "step-back" && h.hero.dim == 0.2
+        assert std.text.join(h.hero.photos, " ") == "wedding/sample-04.jpg wedding/sample-05.jpg"
+        assert shown(s) == "intro+ work- collections- scene-1+ words+ invite+ services+"
+        assert h.work.photos.len() == 3
+        assert h.collections.heading == "Collections" && h.collections.items.len() == 2
+        assert h.collections.items[0].kind == "gallery" && h.collections.items[0].text == "A few favourites"
+        assert h.collections.items[1].kind == "category" && h.collections.items[1].title == "Weddings"
+        assert h.services.heading == "What I do" && h.services.text == "Whole days."
+        assert h.words.heading == "" && h.words.items[0].quote == "It’s us."
+        assert h.invite.heading == "" && h.invite.text == "Tell me about it."
+
+        assert s.about.name == "Ana Reyes" && s.about.bio == "One.\n\nTwo." && s.about.gear[0] == "Leica M6"
+        assert s.about.photo == "portrait/me now.jpg"
+        assert s.about.invite_heading == "Say hello" && s.about.invite_button == "Write"
+        assert s.contact.heading == "Write to me" && s.contact.button == "Send" && s.contact.seo.title == "Contact"
+        assert s.not_found.heading == "Lost" && s.not_found.text == "Nothing here." && s.not_found.button == "View galleries"
+        assert s.galleries_page.heading == "Galleries" && s.galleries_page.seo.title == "Galleries by Ana"
+
+        assert s.galleries.len() == 2
+        assert s.galleries[0].slug == "best-of" && s.galleries[0].cover == "wedding/sample-02.jpg"
+        assert std.text.join(s.galleries[0].photos, " ") == "cars/sample-01.jpg wedding/sample-03.jpg"
+        assert s.galleries[1].slug == "later" && s.galleries[1].description == ""
+
+        let m = got.settings.smtp.clone()
+        assert m.host == "mail.example.com" && m.port == 465 && m.user == "ana" && m.pass == "s3cret \"x\""
+        assert m.from == "site@example.com" && m.to == "ana@example.com"
+    }
+}
+
+test "scene positions survive exactly, and gaps are where 1.x drew them" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-legacy")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        copy_of("legacy", t.path())?
+        let .Some(got) = import(t.path())? else { fail NotFound {} }
+        let s = phos.store.clean(move got.site).home.scenes[0].clone()
+        assert s.caption == "Portfolio" && s.text == "A different way of seeing."
+        assert s.intensity == "balanced" && s.length == "long" && s.atmosphere == "none"
+        let d = s.desktop.clone()
+        assert d.len() == 4
+        assert d[0].photo == "wedding/sample-01.jpg"
+        assert d[0].x == -26.398 && d[0].y == -34.174 && d[0].w == 44.0 && d[0].h == 22.0 && d[0].z == 20.0
+        assert d[0].radius == 12.0 && d[0].crop_x == 31.5 && d[0].crop_y == 70.0 && d[0].crop_zoom == 1.35
+        assert d[1].x == 5.0 && d[1].y == -23.0 && d[1].w == 42.0 && !d[1].hidden
+        assert d[2].hidden && d[2].x == 5.5 && d[2].y == 7.0 && d[2].z == 3.0
+        assert d[3].x == 32.0 && d[3].h == 22.5
+        let m = s.mobile.clone()
+        assert m.len() == 7
+        assert m[0].x == -22.0 && m[0].y == -28.0
+        assert m[5].photo == "wedding/sample-06.jpg" && !m[5].hidden
+        assert m[6].hidden
+    }
+}
+
+test "a crowded 1.x scene shows the front photos that exist, as it did" {
+    let photos: Vec<str> = []
+    for i in 0..10u64 { photos.push("a/$i.jpg") }
+    let layers = layers_of(photos, .Null, true)
+    // Nothing is hidden here. The page picks, and so does the editor.
+    for l in layers { assert !l.hidden }
+    let shown = ""
+    // Depths are 30 20 10 30 20 10 40 30 20 10, and the photo at 6 is gone: of the last two, one gets its place.
+    let known: Vec<bool> = []
+    for i in 0..10u64 { known.push(i != 6) }
+    for p in phos.motion.arrange(layers, known, false) { shown.push("${p.index} ") }
+    assert shown == "0 1 2 3 4 5 7 8 "
+}
+
+test "changes that are only in the write-ahead log are imported" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-legacy")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        copy_of("legacy-wal", t.path())?
+        let before = fingerprint(t.path())?
+        let .Some(got) = import(t.path())? else { fail NotFound {} }
+        assert got.site.identity.name == "Ana, later"
+        assert got.site.galleries.len() == 3 && got.site.galleries[0].slug == "new"
+        assert fingerprint(t.path())? == before
+        // An empty log is what a clean stop leaves.
+        std.sys.write_text(std.path.join(t.path(), "site.db-wal"), "")?
+        let _ = std.sys.Fs.copy_file("$FIXTURES/legacy/site.sqlite", std.path.join(t.path(), "site.db"))?
+        let .Some(plain) = import(t.path())? else { fail NotFound {} }
+        assert plain.site.identity.name == "Ana Reyes"
+    }
+}
+
+test "site-config.json is used when there is no database" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-legacy")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        assert import(t.path())? is .None
+        let json = r#"{"site":{"theme":"theme-modern-elegant","title":"","og":{"locale":"en_US","image":"https://cdn.example.com/a.jpg"},"social":[{"platform":"x"}, 5]},
+            "home":{"hero":{"heading":null,"overlay_opacity":0.5,"slideshow_interval":"fast"},"layout":"none"},
+            "about":{"intro":"Old place","photographer":{"name":"Bo"},"photo":"portrait/me.jpg"},
+            "contact":{"smtp":{"host":"h","port":2525}}}"#
+        std.sys.write_text(std.path.join(t.path(), "site-config.json"), json)?
+        let .Some(got) = import(t.path())? else { fail NotFound {} }
+        let s = phos.store.clean(move got.site)
+        assert s.identity.name == "Phos" && s.identity.language == "en" && s.identity.share_photo == ""
+        assert s.look.palette == "phos"
+        assert s.home.hero.heading == "Light through the lens" && s.home.hero.dim == 0.35
+        assert shown(s) == "intro+ scene-1- work+ collections+ services- words- invite+"
+        assert s.home.scenes[0].desktop.len() == 7 && s.home.scenes[0].desktop[0].photo == ""
+        assert s.about.name == "Bo" && s.about.intro == "Old place" && s.about.photo == "portrait/me.jpg"
+        assert s.social.len() == 2 && s.social[0].url == ""
+        assert got.settings.smtp.port == 2525
+    }
+}
+
+test "a damaged 1.x site is a clear failure and stays as it is" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-legacy")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for (name, text) in [("site.db", "SQLite format 3\u{0} and then nothing"), ("site.db", "not a database at all"), ("site-config.json", "{ half")] {
+            let path = std.path.join(t.path(), name)
+            std.sys.write_text(path, text)?
+            let r: Result<Option<Imported>, phos.Trouble> = try import(t.path())
+            assert r is .Err(e) && e.message.contains(name)
+            assert std.sys.Fs.read_text(path)? == text
+            std.sys.Fs.remove(path)?
+        }
+    }
+}
+
+test "opening the store imports once and remembers" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-legacy")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        copy_of("legacy", t.path())?
+        let first = phos.store.open(t.path())?
+        assert first.live.identity.name == "Ana Reyes"
+        assert first.settings.smtp.host == "mail.example.com"
+        assert std.sys.Fs.stat(std.path.join(t.path(), "settings.json"))?.mode % 512 == 384
+        // Its photos have to be looked at before it can count as published.
+        assert first.imported && first.live.moved == phos.moves.OLD_NAMES && phos.store.versions(t.path()).is_empty()
+        let _version = phos.store.publish(t.path(), mut first.live)?
+        assert phos.store.versions(t.path()).len() == 1
+        std.sys.Fs.remove(std.path.join(t.path(), "site.db"))?
+        let again = phos.store.open(t.path())?
+        assert !again.imported
+        assert std.json.encode(again.live) == std.json.encode(first.live)
+        assert again.settings.smtp.pass == "s3cret \"x\""
+    }
+}
+
+/// Categories with photos: `folder: a b` for each.
+priv fn shelf(rows: [str]) -> phos.Library {
+    let lib = phos.Library {}
+    for row in rows {
+        let parts = row.split(":")
+        let c = phos.Category { slug: parts.get_cloned(0) ?? "" }
+        for file in (parts.get_cloned(1) ?? "").split(" ") {
+            if file != "" { c.photos.push(phos.Photo { id: "${c.slug}/$file.jpg", category: c.slug.clone(), file: "$file.jpg", key: "k$file", widths: [480, 800] }) }
+        }
+        lib.categories.push(move c)
+    }
+    lib
+}
+
+test "references follow folders whose names 1.x had changed" {
+    let lib = shelf(["Street Photos:a", "wedding:b", "Été 2024:c", "Cars:d", "cars:x"])
+    let s = phos.Site { moved: phos.moves.OLD_NAMES }
+    s.home.hero.photos = ["street-photos/a.jpg", "wedding/b.jpg", "t-2024/c.jpg", "cars/d.jpg", "gone/e.jpg", "odd", "t-2024/later.jpg"]
+    s.home.collections.items.push(phos.CollectionItem { slug: "street-photos" })
+    s.home.collections.items.push(phos.CollectionItem { kind: "gallery", slug: "street-photos" })
+    s.home.words.items = [phos.Quote { photo: "street-photos/a.jpg" }]
+    s.galleries.push(phos.Gallery { cover: "street-photos/a.jpg", photos: ["street-photos/a.jpg"] })
+    s.home.scenes.push(phos.Scene { mobile: [phos.Layer { photo: "street-photos/a.jpg", x: 3.0 }] })
+    let lines = match_folders(mut s, lib)
+    // `cars` exists, but the photo is in `Cars`, which 1.x called the same.
+    assert std.text.join(s.home.hero.photos, " ") == "Street Photos/a.jpg wedding/b.jpg Été 2024/c.jpg Cars/d.jpg gone/e.jpg odd Été 2024/later.jpg"
+    assert s.home.collections.items[0].slug == "Street Photos" && s.home.collections.items[1].slug == "street-photos"
+    assert s.galleries[0].cover == "Street Photos/a.jpg" && s.galleries[0].photos[0] == "Street Photos/a.jpg"
+    assert s.home.scenes[0].mobile[0].photo == "Street Photos/a.jpg" && s.home.scenes[0].mobile[0].x == 3.0
+    assert s.home.words.items[0].photo == "Street Photos/a.jpg"
+    assert s.moved == 0
+    assert lines.len() == 1 && lines[0].starts_with("3 photos of the 1.x site are not in the photos folder: gone/e.jpg, odd, Été 2024/later.jpg.")
+}
+
+test "where two folders fit, only the one that has the photo is taken" {
+    let lib = shelf(["Street Photos:a both", "street_photos:b both"])
+    let s = phos.Site { moved: phos.moves.OLD_NAMES }
+    s.home.hero.photos = ["street-photos/a.jpg", "street-photos/b.jpg", "street-photos/both.jpg", "street-photos/none.jpg"]
+    s.home.collections.items.push(phos.CollectionItem { slug: "street-photos" })
+    let lines = match_folders(mut s, lib)
+    assert std.text.join(s.home.hero.photos, " ") == "Street Photos/a.jpg street_photos/b.jpg street-photos/both.jpg street-photos/none.jpg"
+    assert s.home.collections.items[0].slug == "street-photos"
+    assert lines.len() == 2 && lines[0].contains("more than one folder could be meant: Street Photos, street_photos.")
+}
+
+test "photo ids and the addresses of 1.x" {
+    for (was, now) in [
+        ("wedding/a.jpg", "wedding/a.jpg"), ("full/a.png", "full/a.png"), ("cars/50%20.jpg", "cars/50%20.jpg"), ("a: b/c.jpg", "a: b/c.jpg"),
+        ("/photos/full/wedding/me%20now.jpg", "wedding/me now.jpg"), ("/photos/wedding/a.jpg", "wedding/a.jpg"),
+        ("https://example.com/photos/og/wedding/a.jpg?v=2", "wedding/a.jpg"), ("/photos/full/full/a.png", "full/a.png"),
+        ("https://cdn.example.com/a.jpg", ""), ("https://cdn.example.com/x/photos/a/b.jpg", ""), ("https://cdn.example.com", ""), ("/og.png", ""),
+        ("data:image/png;base64,AA/BB", ""), ("a.jpg", ""), ("../a.jpg", ""), ("a//b.jpg", ""), ("/photos/a/b/c/d.jpg", ""), ("", ""),
+    ] { assert photo_ref(was) == now }
+}
+
+test "addresses of 1.x find their folder and their photo" {
+    let lib = shelf(["Street Photos:a b.c", "wedding:x", "Two:1", "two:2"])
+    assert folder_named(lib, "street-photos") is .Some(f) && f == "Street Photos"
+    assert folder_named(lib, "two") is .Some(f) && f == "two"
+    assert folder_named(lib, "nope") is .None && folder_named(lib, "") is .None
+    assert photo_at(lib, "/photos/full/street-photos/a.jpg") is .Some(p) && p.key == "ka"
+    assert photo_at(lib, "/photos/thumbs/street-photos/b.c.webp") is .Some(p) && p.key == "kb.c"
+    assert photo_at(lib, "/photos/wedding/x.jpg") is .Some(p) && p.key == "kx"
+    for no in ["/photos/full/street-photos/b.jpg", "/photos/full/x.jpg", "/photos/", "/photos/a/b/c/x.jpg", "/other/wedding/x.jpg"] { assert photo_at(lib, no) is .None }
+}
+
+@derive(std.Json)
+priv struct Hung { desktop: bool, ratios: Vec<f64>, places: Vec<Vec<f64>> }
+
+test "a wall has the same numbers as in the scene editor" {
+    provide { std.sys.Host } {
+        // web/admin/js/scene/layouts.test.mjs reads the same file.
+        let all: Vec<Hung> = std.json.decode(std.sys.Fs.read_text("$FIXTURES/walls.json")?)?
+        assert all.len() > 5
+        for one in all {
+            let layers: Vec<phos.Layer> = []
+            for _ in one.ratios { layers.push(phos.Layer { crop_zoom: 2.0, radius: 4.0 }) }
+            phos.wall.hang(mut layers, one.ratios, one.desktop)
+            for i in 0..layers.len() {
+                let l = layers[i].clone()
+                let is = [l.x, l.y, l.w, l.h, l.z]
+                for k in 0..5u64 { assert (is[k] - one.places[i][k]).abs() < 0.0015 }
+                assert l.crop_zoom == 1.0 && l.radius == 4.0
+            }
+        }
+    }
+}
+
+/// A 1.x site with three photos on its home page, and what was saved about their places.
+priv fn collage(dir: str, places: str) -> phos.Scene needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, phos.Trouble, NotFound } {
+    let photos = r#"["street-photos/a.jpg","wedding/b.jpg","wedding/c.jpg"]"#
+    std.sys.write_text(std.path.join(dir, "site-config.json"), "{\"home\":{\"immersiveGallery\":{\"enabled\":true,\"desktopPhotos\":$photos,\"mobilePhotos\":$photos$places}}}")?
+    let .Some(got) = import(dir)? else { fail NotFound {} }
+    phos.store.clean(move got.site).home.scenes[0].clone()
+}
+
+test "an arrangement nobody touched becomes a wall of whole photos, and any other stays" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-legacy")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        // Without the sizes 1.x had measured there is nothing to go by.
+        assert collage(t.path(), "")?.desktop[0].w == 30.0
+        std.sys.write_text(std.path.join(t.path(), "photos-cache.json"), r#"{"files":{"Street Photos/a.jpg":{"width":2000,"height":3000},"wedding/b.jpg":{"width":3000,"height":2000},"wedding/c.jpg":{"width":4000,"height":3000}}}"#)?
+        let s = collage(t.path(), "")?
+        let both: Vec<(Vec<phos.Layer>, f64)> = [(s.desktop.clone(), 1440.0 / 810.0), (s.mobile.clone(), 390.0 / 844.0)]
+        let shapes: Vec<(u64, f64)> = [(0, 2.0 / 3.0), (1, 1.5), (2, 4.0 / 3.0)]
+        for (layers, screen) in both {
+            for (i, shape) in shapes {
+                let l = layers[i].clone()
+                assert (l.w / l.h * screen / shape - 1.0).abs() < 0.01
+            }
+            assert layers[0].photo == "street-photos/a.jpg"
+        }
+        // One photo was moved on phones, so that arrangement is the owner's. The other one is not.
+        let moved = collage(t.path(), ",\"mobilePositions\":[null,{\"x\":21,\"y\":-16,\"w\":40,\"h\":20,\"z\":10}]")?
+        assert moved.mobile[1].x == 21.0 && moved.mobile[1].w == 40.0 && moved.mobile[0].w == 44.0
+        assert moved.desktop[0].w == s.desktop[0].w && moved.desktop[0].w != 30.0
+        // 1.x measured every photo it had. One without a size was gone, so the wall does without it.
+        std.sys.write_text(std.path.join(t.path(), "photos-cache.json"), r#"{"files":{"Street Photos/a.jpg":{"width":2000,"height":3000},"wedding/b.jpg":{"width":3000,"height":2000},"wedding/c.jpg":{"width":0,"height":"x"}}}"#)?
+        let two = collage(t.path(), "")?
+        assert two.desktop[2].hidden && !two.desktop[0].hidden && two.desktop[0].w != s.desktop[0].w
+        // With one photo there is no wall.
+        std.sys.write_text(std.path.join(t.path(), "photos-cache.json"), r#"{"files":{"wedding/b.jpg":{"width":3000,"height":2000}}}"#)?
+        assert collage(t.path(), "")?.desktop[0].w == 30.0
+    }
+}

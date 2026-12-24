@@ -1,0 +1,55 @@
+namespace phos.view
+
+// The end of every page: ways on, the name as large as the window, and whose photographs these are.
+
+/// More galleries than this are a list of their own, on the page of all galleries.
+priv const NAMED: u64 = 6
+
+priv fn footer(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask, doc: Doc) {
+    h.raw("<footer class=\"foot\">\n<div class=\"foot__ways wrap\">")
+    let sets = albums(site, lib)
+    if !sets.is_empty() {
+        h.raw("<nav aria-label=\"Galleries\"><ul class=\"foot__list\">")
+        let some = if sets.len() > NAMED { NAMED - 1 } else { sets.len() }
+        for i in 0..some {
+            let .Some(one) = sets.get_view(i) else { break }
+            way(mut h, one.href, one.name, one.href == doc.path)
+        }
+        if some < sets.len() { way(mut h, "/galleries/", "All ${sets.len()} galleries", doc.path == "/galleries/") }
+        if sets.len() > 1 { way(mut h, "/photos/all/", "All photographs", doc.path == "/photos/all/") }
+        h.raw("</ul></nav>")
+    }
+    let reach = http.HtmlBuf.new()
+    if doc.kind != "contact" { way(mut reach, "/contact/", if site.contact.heading.trim() == "" { "Contact" } else { site.contact.heading }, false) }
+    if is_mail(site.about.email) {
+        reach.raw("<li>")
+        mail_link(mut reach, site.about.email, "foot__way")
+        reach.raw("</li>")
+    }
+    for s in site.social {
+        if s.url == "" || s.platform.trim() == "" { continue }
+        reach.raw("<li><a class=\"foot__way\" rel=\"me noopener\"")
+        let _ok = reach.attr_url("href", s.url)
+        reach.raw(">")
+        reach.text(s.platform)
+        reach.raw("</a></li>")
+    }
+    h.raw("<ul class=\"foot__list foot__list--reach\">")
+    h.safe((move reach).finish())
+    h.raw("</ul></div>\n")
+    // The line below says the name already.
+    h.raw("<p${sign_attrs(site, ask, "foot__sign")} aria-hidden=\"true\">")
+    sign(mut h, site, ask)
+    h.raw("</p>\n<div class=\"foot__base wrap\"><p class=\"foot__mine\">©&nbsp;")
+    if ask.year > 0 { h.raw("${ask.year} ") }
+    h.text(site.identity.name)
+    h.raw("</p><a class=\"foot__top\" href=\"#top\">Back to top</a></div>\n</footer>\n")
+}
+
+priv fn way(mut h: http.HtmlBuf, href: str, label: str, here: bool) {
+    h.raw("<li><a class=\"foot__way\" href=\"${esc(href)}\"")
+    if here { h.raw(" aria-current=\"page\"") }
+    h.raw(">")
+    h.text(label)
+    h.raw("</a></li>")
+}

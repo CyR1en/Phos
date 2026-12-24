@@ -1,0 +1,151 @@
+namespace phos.config
+
+// Everything the environment decides, read once at start.
+
+pub struct Config {
+    pub host: str = "127.0.0.1"
+    /// `host` as the number the socket wants.
+    pub addr: u32 = 2130706433
+    pub port: u16 = 8080
+    pub photos: str = "./photos"
+    pub dir: str = "./config"
+    pub cache: str = "./config/cache"
+    pub web: str = "./web"
+    /// `https://example.com`, or empty when unknown. No trailing slash.
+    pub origin: str = ""
+    pub https: bool = false
+    /// Empty when the admin area is off.
+    pub password: str = ""
+    /// Why the admin area is off, or empty.
+    pub admin_off: str = ""
+    /// Extra Content-Security-Policy sources, space separated.
+    pub csp_extra: str = ""
+    /// How many photos to develop at once. 0 lets the server choose.
+    pub workers: u64 = 0
+    /// Behind a reverse proxy that sets `X-Forwarded-For`.
+    pub trust_proxy: bool = false
+    /// Watch `web` and pick up edits. For working on Phos itself.
+    pub dev: bool = false
+}
+
+priv fn first(names: [str]) -> str needs { std.sys.Env } {
+    for name in names {
+        let value = (std.sys.Env.var(name) ?? "").trim()
+        if value != "" { return value }
+    }
+    ""
+}
+
+priv fn flag(name: str) -> bool needs { std.sys.Env } {
+    let v = (std.sys.Env.var(name) ?? "").trim().lower()
+    v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
+/// Reads the environment. Fails with a sentence that names the variable to fix.
+pub fn load() -> Config needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { phos.Trouble } {
+    let c = Config {}
+    let host = first(["HOST"])
+    if host != "" { c.host = host.clone() }
+    c.addr = address(c.host)?
+    // The 1.x compose file gives PORT to the host side and LISTEN_PORT to the container.
+    let port = first(["LISTEN_PORT", "PORT"])
+    if port != "" { c.port = parse_port(port)? }
+    let photos = first(["PHOTOS_PATH", "PHOTOS_SOURCE"])
+    if photos != "" { c.photos = photos.clone() }
+    let dir = first(["CONFIG_DIR"])
+    if dir != "" { c.dir = dir.clone() }
+    let cache = first(["CACHE_DIR"])
+    c.cache = if cache != "" { cache.clone() } else { std.path.join(c.dir, "cache") }
+    c.web = web_dir(first(["WEB_DIR"]))
+    let site = first(["PUBLIC_SITE_URL"])
+    if site != "" {
+        c.origin = origin(site)?
+        c.https = c.origin.starts_with("https://")
+    }
+    let password = std.sys.Env.var("ADMIN_PASSWORD") ?? ""
+    if password.trim() == "" {
+        c.admin_off = "Set ADMIN_PASSWORD to turn on the admin area."
+    } else if password == "admin" && !flag("ADMIN_ALLOW_DEFAULT") {
+        c.admin_off = "The password \"admin\" is not allowed. Choose another ADMIN_PASSWORD, or set ADMIN_ALLOW_DEFAULT=1."
+    } else {
+        c.password = password.clone()
+    }
+    c.csp_extra = csp_sources(first(["CSP_EXTRA"]))
+    let workers = first(["WORKERS"])
+    if workers != "" {
+        let n = std.text.parse_u64(workers) ?? 0
+        if n == 0 || n > 64 { fail phos.Trouble { status: 500, message: "WORKERS must be a number from 1 to 64, not \"$workers\"." } }
+        c.workers = n
+    }
+    c.trust_proxy = flag("TRUST_PROXY")
+    c.dev = flag("PHOS_DEV")
+    c
+}
+
+pub fn address(host: str) -> u32 fails { phos.Trouble } {
+    if host == "localhost" { return 2130706433 }
+    if host == "*" || host == "::" { return 0 }
+    let parts = host.split(".")
+    let out: u32 = 0
+    if parts.len() == 4 {
+        let good = true
+        for p in parts {
+            let n = std.text.parse_u64(p) ?? 256
+            if n > 255 { good = false }
+            out = (out << 8) | (n & 255).to_u32()
+        }
+        if good { return out }
+    }
+    fail phos.Trouble { status: 500, message: "HOST must be an IPv4 address such as 0.0.0.0, not \"$host\"." }
+}
+
+pub fn parse_port(text: str) -> u16 fails { phos.Trouble } {
+    let n = std.text.parse_u64(text) ?? 0
+    if n == 0 || n > 65535 {
+        fail phos.Trouble { status: 500, message: "PORT must be a number from 1 to 65535, not \"$text\"." }
+    }
+    n.to_u16()
+}
+
+/// `https://Example.com/` becomes `https://example.com`.
+pub fn origin(url: str) -> str fails { phos.Trouble } {
+    let clean = url.trim().trim_matches("/")
+    let good = clean.starts_with("https://") || clean.starts_with("http://")
+    let at = (clean.find("://") ?? 0) + 3
+    let host = if good { clean[at..].clone() } else { "" }
+    if host == "" { good = false }
+    let bytes: [u8] = host
+    for b in bytes {
+        let ok = std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == ':' || b == '[' || b == ']'
+        if !ok { good = false }
+    }
+    if !good {
+        fail phos.Trouble { status: 500, message: "PUBLIC_SITE_URL must look like https://example.com, not \"$url\"." }
+    }
+    clean.lower()
+}
+
+/// Keeps hosts such as `https://stats.example.com` and drops anything that could end the directive.
+pub fn csp_sources(text: str) -> str {
+    let kept: Vec<str> = []
+    for word in text.replace(",", " ").split(" ") {
+        if word == "" { continue }
+        let good = true
+        let bytes: [u8] = word
+        for b in bytes {
+            let ok = std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == ':' || b == '/' || b == '*' || b == '_'
+            if !ok { good = false }
+        }
+        if good { kept.push(word.clone()) }
+    }
+    std.text.join(kept, " ")
+}
+
+priv fn web_dir(wanted: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if wanted != "" { return wanted.clone() }
+    if std.sys.Fs.exists("./web") ?? false { return "./web" }
+    let me = std.sys.Process.self_path() ?? ""
+    let beside = std.path.join(std.path.parent(std.sys.Fs.resolve(me) ?? me) ?? ".", "web")
+    if std.sys.Fs.exists(beside) ?? false { return beside }
+    "./web"
+}

@@ -1,0 +1,155 @@
+namespace phos.server
+
+// Work that nobody waits for: developing photos, copying messages to a mailbox, and keeping the
+// files on disk up to date with memory.
+
+/// Takes the next photo that needs developing. The hero's photos come first, because a new
+/// site is judged by them.
+priv fn next_photo(app: App) -> Option<phos.Photo> {
+    Shared.with_mutex(app.state, { mut s => {
+        let best: Option<phos.Photo> = .None
+        let rank: i64 = -1
+        if !s.stopping {
+            for c in s.library.categories {
+                for p in c.photos {
+                    if p.key != "" || p.problem != "" || s.busy.contains(p.id) { continue }
+                    let mine = std.num.max(p.priority, 0i64)
+                    if mine > rank {
+                        rank = mine
+                        best = .Some(p.clone())
+                    }
+                }
+            }
+            if best is .Some(p) { s.busy.push(p.id.clone()) }
+        }
+        best
+    } })
+}
+
+pub fn stopping(app: App) -> bool { Shared.with_mutex(app.state, { mut s => s.stopping }) }
+
+pub fn stop(app: App) { Shared.with_mutex(app.state, { mut s => { s.stopping = true } }) }
+
+/// Develops one photo in a process of its own, `phos develop`. The hundreds of megabytes it takes
+/// go back to the system at once, and a file that breaks the decoder, or that needs more memory
+/// than there is, cannot take the server with it. Nothing when the server is stopping.
+pub fn develop_apart(app: App, photo: phos.Photo) -> Option<phos.Photo> needs { std.sys.Fs, std.sys.Process } {
+    let me = std.sys.Process.self_path() ?? ""
+    let cmd = std.sys.command(me)
+    std.sys.arg(mut cmd, "develop")
+    std.sys.arg(mut cmd, app.config.photos)
+    std.sys.arg(mut cmd, app.config.cache)
+    let child = std.sys.spawn_stdin(cmd) catch {
+        // No second process on this system, so do it here.
+        std.sys.IoError { .. } => return .Some(phos.develop.develop(app.config.photos, app.config.cache, photo)),
+    }
+    let _fed = try { child.write_all(std.json.encode(photo))?; true } catch { std.sys.IoError { .. } => false }
+    child.close_stdin()
+    let said = std.bytes.Bytes.with_capacity(8192)
+    let quarters: u64 = 0
+    let more = true
+    while more {
+        more = try { child.read_within(mut said, 250000000)? > 0 } catch {
+            std.sys.IoError { kind, .. } => {
+                quarters += 1
+                kind is .TimedOut
+            }
+        }
+        if stopping(app) {
+            child.abort()
+            return .None
+        }
+        if quarters > 1200 {
+            child.abort()
+            return .Some(refused(photo, "Developing this photo took longer than five minutes."))
+        }
+    }
+    let end = try { child.close_exit()? } catch { std.sys.IoError { .. } => std.sys.Exit.Code(255) }
+    if end is .Signal(9) { return .Some(refused(photo, "This photo needs more memory than the server has. Upload a smaller version.")) }
+    .Some(std.json.decode_bytes<phos.Photo>(said.view_of()) catch {
+        std.json.Bad => refused(photo, "This photo could not be developed. Save it again as a JPEG and upload that.")
+    })
+}
+
+priv fn refused(photo: phos.Photo, why: str) -> phos.Photo {
+    let out = photo.clone()
+    out.key = ""
+    out.widths = []
+    out.problem = why.clone()
+    out
+}
+
+/// Develops photos one after the other until the server stops.
+pub fn develop_all(app: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
+    while !stopping(app) {
+        let .Some(photo) = next_photo(app) else {
+            std.sys.Clock.sleep(std.time.millis(400))
+            continue
+        }
+        let .Some(done) = develop_apart(app, photo) else { return }
+        // Without this, a photo that came back with nothing would be tried again for ever.
+        if done.key == "" && done.problem == "" { done.problem = "This photo could not be developed." }
+        let left = Shared.with_mutex(app.state, { mut s => {
+            s.busy.retain({ id => id != photo.id })
+            // The file may have been replaced, moved or deleted meanwhile, and the owner may have
+            // edited its words. Only take over what developing found out.
+            if s.photo(photo.id) is .Some(now) && phos.library.same_file(now, photo) {
+                let merged = now.clone()
+                phos.library.take_over(mut merged, done)
+                let _there = s.put_photo(merged)
+                s.developed += 1
+                s.library_dirty = true
+                s.changed()
+            }
+            s.waiting()
+        } })
+        if done.problem != "" { log("${photo.id}: ${done.problem}") }
+        if left == 0 { log("all photos are developed") }
+    }
+}
+
+/// How many photos to develop at once: all cores but one, which goes on serving visitors. Three at
+/// most unless WORKERS says otherwise, because a large photo takes about 500 MB while it is developed.
+pub fn hands(app: App) -> u64 needs { std.tasks.Tasks } {
+    if app.config.workers > 0 { return app.config.workers }
+    std.num.clamp(std.num.max(std.tasks.Tasks.width(), 2u64) - 1, 1u64, 3u64)
+}
+
+/// Small jobs on a timer until the server stops.
+pub fn keep_house(app: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process } {
+    let turn: u64 = 0
+    while !stopping(app) {
+        std.sys.Clock.sleep(std.time.millis(250))
+        turn += 1
+        phos.contact.post(app)
+        // Every few seconds while photos arrive, and at once when the last one has.
+        let due = Shared.with_mutex(app.state, { mut s => s.library_dirty && s.busy.is_empty() && s.waiting() == 0 })
+        if due || turn % 20 == 0 { phos.api.save_dirty_library(app) }
+        if turn % 12 == 0 { load_snippets(app) }
+        if turn % 240 == 1 { turn_year(app) }
+        if app.config.dev && turn % 2 == 0 { reload_assets(app) }
+        if turn % 2400 == 0 {
+            let now = unix()
+            Shared.with_mutex(app.state, { mut s => s.door.prune(now) })
+        }
+    }
+    phos.api.save_dirty_library(app)
+}
+
+/// Pages say the year in their last line, and some servers run over New Year.
+pub fn turn_year(app: App) needs { std.sys.Clock } {
+    let now = std.time.utc(std.sys.Clock.wall()).date.year.to_i64()
+    Shared.with_mutex(app.state, { mut s => { if s.year != now { s.year = now; s.changed() } } })
+}
+
+/// Picks up edits below `web/`. Only with `PHOS_DEV=1`.
+priv fn reload_assets(app: App) needs { std.sys.Fs } {
+    let now = signature(app.config.web)
+    let same = Shared.with_mutex(app.state, { mut s => s.assets.signature == now })
+    if same { return }
+    let fresh = load_assets(app.config.web)
+    Shared.with_mutex(app.state, { mut s => {
+        s.assets = fresh.clone()
+        s.changed()
+    } })
+}

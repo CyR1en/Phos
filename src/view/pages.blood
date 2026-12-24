@@ -1,0 +1,356 @@
+namespace phos.view
+
+// About, contact and the "not found" page.
+
+// -- About -------------------------------------------------------------------
+
+pub fn about(site: phos.Site, lib: phos.Library, ask: Ask) -> str {
+    let a = site.about
+    let name = if a.name.trim() != "" { a.name.trim() } else if site.identity.name.trim() != "" { site.identity.name.trim() } else { "About" }
+    let own = find(lib, a.photo) is .Some(_)
+    let id = if own { a.photo.clone() } else { stand_in(site, lib) }
+    let doc = Doc {
+        kind: "about",
+        title: if a.seo.title != "" { a.seo.title.clone() } else { name.clone() },
+        description: if a.seo.description != "" { a.seo.description.clone() } else { introduced(name, a.intro) },
+        photo: if a.seo.photo != "" { a.seo.photo.clone() } else { id.clone() },
+        path: "/about/",
+        tone: tone_of(lib, id),
+        json_ld: person(site, lib, ask, name, if own { id.clone() } else { "" }),
+    }
+    let h = http.HtmlBuf.with_capacity(32768)
+    open_page(mut h, site, lib, ask, doc)
+
+    let shape = "none"
+    if find(lib, id) is .Some(p) { shape = if p.width > p.height { "wide" } else { "tall" } }
+    h.raw("<article class=\"about about--$shape\" data-pages=\"about\"")
+    if find(lib, id) is .Some(p) {
+        h.raw(" style=\"--ratio:${num(ratio_of(p))};${glow(p)}\"")
+    }
+    h.raw(">\n")
+    if find(lib, id) is .Some(p) {
+        h.raw("<div class=\"about__light\" aria-hidden=\"true\"></div>\n<figure class=\"about__photo\">")
+        // A portrait without words of its own is still a portrait of someone.
+        let says: Option<str> = if own && alt(p) == "" { .Some(name.clone()) } else { .None }
+        img(mut h, p, Img {
+            sizes: if shape == "tall" { "(min-width: 60em) min(56vw, ${num(ratio_of(p) * 100.0)}vh), 100vw" } else { "(min-width: 60em) min(100vw, ${num(ratio_of(p) * 64.0)}vh), 100vw" },
+            class: "about__print",
+            eager: true,
+            alt: says,
+        })
+        h.raw("</figure>\n")
+    }
+    h.raw("<div class=\"about__words\">\n<h1 class=\"about__name display whole\" style=\"${longest_word(name)}\">")
+    h.text(name)
+    h.raw("</h1>\n")
+    if a.intro.trim() != "" {
+        h.raw("<p class=\"about__intro lede\">")
+        h.text(a.intro.trim())
+        h.raw("</p>\n")
+    }
+    if a.bio.trim() != "" {
+        h.raw("<div class=\"about__bio prose\">\n")
+        h.raw(markdown(a.bio))
+        h.raw("</div>\n")
+    }
+    mail_link(mut h, a.email, "about__mail")
+    h.raw("</div>\n</article>\n")
+
+    gear(mut h, a)
+
+    if a.invite_heading.trim() != "" || a.invite_button.trim() != "" {
+        h.raw("<section class=\"about__invite wrap\"")
+        if a.invite_heading.trim() != "" { h.raw(" aria-labelledby=\"invite\"") }
+        h.raw(">")
+        if a.invite_heading.trim() != "" {
+            h.raw("<h2 class=\"about__ask display whole\" id=\"invite\" style=\"${longest_word(a.invite_heading)}\">")
+            h.text(a.invite_heading.trim())
+            h.raw("</h2>")
+        }
+        button(mut h, "/contact/", a.invite_button.trim(), "about__go")
+        h.raw("</section>\n")
+    }
+    close_page(mut h, site, lib, ask, doc)
+    (move h).finish().into_str()
+}
+
+/// The gear, as a plain list set large.
+priv fn gear(mut h: http.HtmlBuf, a: phos.About) {
+    let count: u64 = 0
+    for g in a.gear { if g.trim() != "" { count = count + 1 } }
+    if count == 0 { return }
+    let titled = a.gear_heading.trim() != ""
+    h.raw("<section class=\"gear wrap\"")
+    if titled { h.raw(" aria-labelledby=\"gear\"") }
+    h.raw(">\n")
+    if titled {
+        h.raw("<h2 class=\"gear__title head whole\" id=\"gear\" style=\"${longest_word(a.gear_heading)}\">")
+        h.text(a.gear_heading.trim())
+        h.raw("</h2>\n")
+    }
+    h.raw("<ul class=\"gear__list whole\" style=\"${longest_word(std.text.join(a.gear, " "))}\">\n")
+    for g in a.gear {
+        if g.trim() == "" { continue }
+        h.raw("<li>")
+        h.text(g.trim())
+        h.raw("</li>\n")
+    }
+    h.raw("</ul>\n</section>\n")
+}
+
+/// Markdown to HTML. Raw HTML in the text is escaped, and headings start below the page's `<h1>`.
+priv fn markdown(src: str) -> str {
+    md.to_html_with(src, md.Options { heading_ids: false })
+        .replace("<h2>", "<h3>").replace("</h2>", "</h3>")
+        .replace("<h1>", "<h2>").replace("</h1>", "</h2>")
+}
+
+/// "a photographer in Oslo" reads on from the name; "I photograph boats." stands alone.
+priv fn introduced(name: str, intro: str) -> str {
+    let text = intro.trim()
+    if text == "" { return "" }
+    for article in ["a ", "an ", "the "] {
+        if text.starts_with(article) { return "$name, $text" }
+    }
+    text
+}
+
+priv fn person(site: phos.Site, lib: phos.Library, ask: Ask, name: str, photo: str) -> str {
+    let a = site.about
+    let out = "{\"@context\":\"https://schema.org\",\"@type\":\"Person\",\"name\":${std.json.encode(name)}"
+    if a.intro.trim() != "" { out.push(",\"description\":${std.json.encode(introduced(name, a.intro))}") }
+    if is_mail(a.email) { out.push(",\"email\":${std.json.encode("mailto:${a.email.trim()}")}") }
+    if ask.origin != "" {
+        out.push(",\"url\":${std.json.encode("${ask.origin}/about/")}")
+        if find(lib, photo) is .Some(p) { out.push(",\"image\":${std.json.encode("${ask.origin}${src(p, width_near(p, 1200))}")}") }
+    }
+    let links: Vec<str> = []
+    for s in site.social { if is_web(s.url) { links.push(s.url.trim()) } }
+    if !links.is_empty() { out.push(",\"sameAs\":${std.json.encode(links)}") }
+    out.push("}")
+    out
+}
+
+// -- Contact -----------------------------------------------------------------
+
+pub fn contact(site: phos.Site, lib: phos.Library, ask: Ask) -> str {
+    let c = site.contact
+    let heading = if c.heading.trim() != "" { c.heading.trim() } else { "Contact" }
+    let id = calmest(site, lib)
+    let doc = Doc {
+        kind: "contact",
+        title: if c.seo.title != "" { c.seo.title.clone() } else { heading.clone() },
+        description: if c.seo.description != "" { c.seo.description.clone() } else { c.text.trim() },
+        photo: if c.seo.photo != "" { c.seo.photo.clone() } else { id.clone() },
+        path: "/contact/",
+        tone: tone_of(lib, id),
+        noindex: ask.sent,
+    }
+    let h = http.HtmlBuf.with_capacity(24576)
+    open_page(mut h, site, lib, ask, doc)
+
+    let bare = id == ""
+    h.raw(if bare { "<div class=\"write write--bare\" data-pages=\"contact\">\n" } else { "<div class=\"write on-photo\" data-pages=\"contact\">\n" })
+    if find(lib, id) is .Some(p) {
+        h.raw("<div class=\"write__stage\" style=\"--shade:${shade(p)};--dim:${num(dim(p))}\">")
+        img(mut h, p, Img { sizes: covering(p, 45.0), class: "write__photo", eager: true, alt: .Some("") })
+        h.raw("</div>\n")
+    }
+    h.raw("<div class=\"write__body\">\n<div class=\"write__intro\">\n<h1 class=\"write__heading display whole\" style=\"${longest_word(heading)}\">")
+    h.text(heading)
+    h.raw("</h1>\n")
+    if c.text.trim() != "" {
+        h.raw("<p class=\"write__text lede\">")
+        h.text(c.text.trim())
+        h.raw("</p>\n")
+    }
+    ways(mut h, site)
+    h.raw("</div>\n")
+
+    let words = if c.sent.trim() != "" { c.sent.trim() } else { "Your message has been sent." }
+    h.raw(if bare { "<div class=\"write__pane\">\n" } else { "<div class=\"write__pane glass glass--pane\">\n" })
+    if ask.sent {
+        sent(mut h, words, false)
+    } else {
+        form(mut h, if c.button.trim() != "" { c.button.trim() } else { "Send message" })
+        sent(mut h, words, true)
+    }
+    h.raw("</div>\n</div>\n</div>\n")
+    close_page(mut h, site, lib, ask, doc)
+    (move h).finish().into_str()
+}
+
+priv fn form(mut h: http.HtmlBuf, label: str) {
+    h.raw("<form class=\"write__form\" method=\"post\" action=\"/contact\" data-contact>\n")
+    h.raw("<div class=\"field\"><label class=\"field__label\" for=\"name\">Your name</label><input class=\"field__input\" id=\"name\" name=\"name\" type=\"text\" autocomplete=\"name\" maxlength=\"200\" required></div>\n")
+    h.raw("<div class=\"field\"><label class=\"field__label\" for=\"email\">Your email</label><input class=\"field__input\" id=\"email\" name=\"email\" type=\"email\" inputmode=\"email\" autocomplete=\"email\" autocapitalize=\"off\" spellcheck=\"false\" maxlength=\"254\" required></div>\n")
+    h.raw("<div class=\"field\"><label class=\"field__label\" for=\"message\">Message</label><textarea class=\"field__input field__input--long\" id=\"message\" name=\"message\" rows=\"4\" maxlength=\"5000\" required></textarea></div>\n")
+    // People never see this field. Programs that fill in every field give themselves away.
+    h.raw("<div class=\"write__trap\" aria-hidden=\"true\"><label for=\"website\">Leave this empty</label><input id=\"website\" name=\"website\" type=\"text\" tabindex=\"-1\" autocomplete=\"off\"></div>\n")
+    h.raw("<button class=\"write__send btn\" type=\"submit\"><span>")
+    h.text(label)
+    h.raw("</span></button>\n<p class=\"write__trouble\" role=\"alert\"></p>\n</form>\n")
+}
+
+priv fn sent(mut h: http.HtmlBuf, words: str, hidden: bool) {
+    h.raw("<div class=\"write__sent\" tabindex=\"-1\" data-sent")
+    if hidden { h.raw(" hidden") }
+    h.raw("><p class=\"write__thanks head\">")
+    h.text(words)
+    h.raw("</p><p><a class=\"write__again\" href=\"/contact/\">Write another message</a></p></div>\n")
+}
+
+/// The other ways to reach the owner.
+priv fn ways(mut h: http.HtmlBuf, site: phos.Site) {
+    let any = is_mail(site.about.email)
+    for s in site.social { if is_web(s.url) && s.platform.trim() != "" { any = true } }
+    if !any { return }
+    h.raw("<ul class=\"write__ways\">")
+    if is_mail(site.about.email) {
+        h.raw("<li>")
+        mail_link(mut h, site.about.email, "write__way")
+        h.raw("</li>")
+    }
+    for s in site.social {
+        if !is_web(s.url) || s.platform.trim() == "" { continue }
+        h.raw("<li><a class=\"write__way\" rel=\"me noopener\"")
+        let _ok = h.attr_url("href", s.url.trim())
+        h.raw(">")
+        h.text(s.platform.trim())
+        h.raw("</a></li>")
+    }
+    h.raw("</ul>\n")
+}
+
+// -- Not found ---------------------------------------------------------------
+
+/// A dark room. The visitor's pointer moves the light that falls through a window.
+pub fn missing(site: phos.Site, lib: phos.Library, ask: Ask) -> str {
+    let n = site.not_found
+    let heading = if n.heading.trim() != "" { n.heading.trim() } else { "Page not found" }
+    let id = worth_finding(lib, calmest(site, lib))
+    let doc = Doc { kind: "missing", title: heading.clone(), path: ask.path.clone(), tone: tone_of(lib, id), noindex: true }
+    let h = http.HtmlBuf.with_capacity(16384)
+    open_page(mut h, site, lib, ask, doc)
+    h.raw("<div class=\"room on-photo\" data-pages=\"missing\"")
+    if find(lib, id) is .Some(p) { h.raw(" style=\"--shade:${shade(p)}\"") }
+    h.raw(">\n")
+    if find(lib, id) is .Some(p) {
+        // The same photo twice: the whole room, and the part of it the light falls on.
+        h.raw("<div class=\"room__stage\" aria-hidden=\"true\">")
+        img(mut h, p, Img { sizes: covering(p, 45.0), class: "room__photo", eager: true, alt: .Some("") })
+        h.raw("<div class=\"room__light\">")
+        img(mut h, p, Img { sizes: covering(p, 45.0), class: "room__photo room__seen", eager: true, alt: .Some("") })
+        h.raw("</div></div>\n")
+    }
+    h.raw("<div class=\"room__words wrap\">\n<h1 class=\"room__heading display whole\" style=\"${longest_word(heading)}\">")
+    h.text(heading)
+    h.raw("</h1>\n")
+    if n.text.trim() != "" {
+        h.raw("<p class=\"room__text lede\">")
+        h.text(n.text.trim())
+        h.raw("</p>\n")
+    }
+    button(mut h, "/galleries/", if n.button.trim() != "" { n.button.trim() } else { "View galleries" }, "room__out")
+    h.raw("</div>\n</div>\n")
+    close_page(mut h, site, lib, ask, doc)
+    (move h).finish().into_str()
+}
+
+// -- Choosing photos ---------------------------------------------------------
+
+/// The photo that stands in for a missing portrait: the owner's first hero photo, or the one they rank highest.
+priv fn stand_in(site: phos.Site, lib: phos.Library) -> str {
+    for id in site.home.hero.photos { if find(lib, id) is .Some(_) { return id.clone() } }
+    let best = ""
+    let rank: i64 = 0
+    for c in lib.categories {
+        for p in c.photos {
+            if p.key == "" { continue }
+            if best == "" || p.priority > rank {
+                best = p.id.clone()
+                rank = p.priority
+            }
+        }
+    }
+    best
+}
+
+/// The photo with the darkest lower part, where words and glass will lie. Landscapes first, and
+/// photos the visitor has just seen in the hero last.
+priv fn calmest(site: phos.Site, lib: phos.Library) -> str {
+    let best = ""
+    let least = 1000.0
+    for c in lib.categories {
+        for p in c.photos {
+            if p.key == "" { continue }
+            let score = p.luma_bottom
+            if p.height > p.width { score = score + 0.2 }
+            for id in site.home.hero.photos { if id == p.id { score = score + 0.15 } }
+            if score < least {
+                least = score
+                best = p.id.clone()
+            }
+        }
+    }
+    best
+}
+
+/// The photo hidden in the dark room: neither so dark that a light shows nothing, nor so bright
+/// that it glares. `not` is left out unless it is the only one.
+priv fn worth_finding(lib: phos.Library, not: str) -> str {
+    let best = not.clone()
+    let least = 1000.0
+    for c in lib.categories {
+        for p in c.photos {
+            if p.key == "" || p.id == not { continue }
+            let off = p.luma - 0.42
+            let score = if off < 0.0 { 0.0 - off } else { off }
+            if p.height > p.width { score = score + 0.2 }
+            if score < least {
+                least = score
+                best = p.id.clone()
+            }
+        }
+    }
+    best
+}
+
+priv fn tone_of(lib: phos.Library, id: str) -> str {
+    if find(lib, id) is .Some(p) { p.tone.clone() } else { "" }
+}
+
+/// The photo's own shadow, for the scrim under words.
+priv fn shade(p: phos.Photo) -> str { p.palette.get_cloned(0) ?? "#000000" }
+
+/// How much black a photo needs over it before white words are easy to read: none when it is dark.
+priv fn dim(p: phos.Photo) -> f64 {
+    let bright = if p.luma > p.luma_bottom { p.luma } else { p.luma_bottom }
+    let need = (bright - 0.2) * 0.9
+    if need < 0.0 { 0.0 } else if need > 0.6 { 0.6 } else { need }
+}
+
+priv fn ratio_of(p: phos.Photo) -> f64 {
+    if p.width == 0 || p.height == 0 { 0.75 } else { ratio(p) }
+}
+
+/// The light a photo throws on the page: its overall tone, and its brightest colour.
+priv fn glow(p: phos.Photo) -> str {
+    let bright = p.palette.get_cloned(p.palette.len().saturating_sub(1)) ?? p.tone
+    "--tone:${p.tone};--bright:$bright"
+}
+
+// -- Words -------------------------------------------------------------------
+
+priv fn mail_link(mut h: http.HtmlBuf, email: str, class: str) {
+    if !is_mail(email) { return }
+    h.raw("<a class=\"$class\"")
+    let _ok = h.attr_url("href", "mailto:${email.trim()}")
+    h.raw(">")
+    h.text(email.trim())
+    h.raw("</a>\n")
+}
+
+priv fn is_mail(s: str) -> bool { s.contains("@") }
+
+priv fn is_web(s: str) -> bool { s.trim().starts_with("https://") || s.trim().starts_with("http://") }

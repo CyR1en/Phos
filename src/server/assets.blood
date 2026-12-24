@@ -1,0 +1,115 @@
+namespace phos.server
+
+// Everything under `web/`, read once at start and kept in memory, compressed where that helps.
+// One hash over all of it names the version in every URL, so browsers may keep files forever.
+
+priv const STYLES: [str; 10] = ["tokens", "base", "glass", "dock", "hero", "scene", "home", "gallery", "viewer", "pages"]
+priv const MAX_ASSET: u64 = 33554432
+
+/// One thing ready to send.
+pub struct File {
+    pub mime: str
+    pub etag: str
+    pub plain: Vec<u8>
+    /// Empty when compressing does not help.
+    pub gzip: Vec<u8> = []
+}
+
+pub struct Assets {
+    pub version: str = "none"
+    /// By path below `web/`, such as `site/js/main.js`.
+    pub files: Map<str, File> = Map.new()
+    /// Changes when a file is added, edited or removed.
+    pub signature: str = ""
+}
+
+pub fn mime_of(path: str) -> str {
+    let parts = path.split(".")
+    let ext = (parts.pop() ?? "").lower()
+    match ext {
+        "html" => "text/html; charset=utf-8"
+        "css" => "text/css; charset=utf-8"
+        "js" | "mjs" => "text/javascript; charset=utf-8"
+        "json" | "map" => "application/json"
+        "webmanifest" => "application/manifest+json"
+        "svg" => "image/svg+xml"
+        "png" => "image/png"
+        "jpg" | "jpeg" => "image/jpeg"
+        "webp" => "image/webp"
+        "avif" => "image/avif"
+        "ico" => "image/x-icon"
+        "woff2" => "font/woff2"
+        "txt" | "glsl" | "vert" | "frag" | "md" => "text/plain; charset=utf-8"
+        "xml" => "application/xml; charset=utf-8"
+        _ => "application/octet-stream"
+    }
+}
+
+priv fn is_text(mime: str) -> bool {
+    mime.starts_with("text/") || mime.contains("json") || mime.contains("xml")
+}
+
+/// The first 24 hex digits of the BLAKE3 hash.
+pub fn fingerprint(bytes: [u8]) -> str {
+    let digest = std.hash.blake3(bytes).to_vec()
+    std.enc.hex_str(digest.view_of()[0..12])
+}
+
+pub fn File.of(mime: str, move bytes: Vec<u8>) -> File {
+    let gzip: Vec<u8> = []
+    if is_text(mime) && bytes.len() > 512 {
+        gzip = std.compress.gzip.compress_level(bytes, 6)
+        if gzip.len() + 64 >= bytes.len() { gzip.clear() }
+    }
+    File { mime: mime.clone(), etag: fingerprint(bytes), plain: move bytes, gzip: move gzip }
+}
+
+/// Files below `dir` that may be served, as paths relative to it. Names with a leading dot,
+/// and everything inside such a folder, stay private.
+priv fn listing(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries = std.fs_ops.walk_dir(dir) ?? []
+    for e in entries {
+        if e.is_dir { continue }
+        let rel = std.path.relative(dir, e.path)
+        if rel.starts_with(".") || rel.contains("/.") { continue }
+        out.push(move rel)
+    }
+    out
+}
+
+/// Sizes and times of every file, to notice edits without reading them.
+pub fn signature(dir: str) -> str needs { std.sys.Fs } {
+    let h = std.hash.Blake3.new()
+    for rel in listing(dir) {
+        let path = std.path.join(dir, rel)
+        if (try std.sys.Fs.stat(path)).ok() is .Some(st) {
+            h.update("$rel ${st.len} ${st.modified.ns}\n")
+        }
+    }
+    std.enc.hex_str(h.finish().to_vec())
+}
+
+pub fn load_assets(dir: str) -> Assets needs { std.sys.Fs } {
+    let a = Assets { signature: signature(dir) }
+    let h = std.hash.Blake3.new()
+    for rel in listing(dir) {
+        let bytes = std.sys.Fs.read(std.path.join(dir, rel)) ?? continue
+        if bytes.len() > MAX_ASSET { continue }
+        h.update(rel)
+        h.update(std.hash.blake3(bytes).to_vec())
+        a.files.insert(rel.clone(), File.of(mime_of(rel), move bytes))
+    }
+    let css = std.bytes.Bytes.new()
+    for name in STYLES {
+        if a.files.get_view_str("site/css/$name.css") is .Some(f) {
+            css.push_bytes(f.plain)
+            css.push_byte('\n')
+        }
+    }
+    h.update(css)
+    a.files.insert("site.css", File.of("text/css; charset=utf-8", css.into_vec()))
+    let digest = h.finish().to_vec()
+    a.version = std.enc.hex_str(digest.view_of()[0..5])
+    a
+}

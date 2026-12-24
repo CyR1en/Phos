@@ -1,0 +1,723 @@
+namespace phos.legacy
+
+// Moves a 1.x site into this version. Its files are only ever read: the database is opened from a
+// copy in memory, because opening one in place rewrites the `-shm` file next to it.
+//
+// Everything with a home in the new model comes along. Words that were still the ones 1.x shipped
+// with become the ones this version ships with; anything the owner wrote is kept as it was.
+
+/// What a 1.x site turned into.
+pub struct Imported {
+    pub site: phos.Site
+    pub settings: phos.Settings
+}
+
+/// What was found, whichever file it came from.
+priv struct Found {
+    /// The whole configuration, shaped like `site-config.json`.
+    config: str = "{}"
+    /// Whether an owner ever saved anything in it.
+    used: bool = false
+    galleries: Vec<phos.Gallery> = []
+    plugins: u64 = 0
+    /// Pages whose JSON was damaged and had to be left out.
+    lost: Vec<str> = []
+}
+
+/// Reads the 1.x site in `dir`: `site.db`, or `site-config.json` when there is no database or
+/// nothing was ever saved in it. `.None` when there is neither.
+pub fn import(dir: str) -> Option<Imported> needs { std.sys.Fs, std.sys.Stdio } fails { phos.Trouble } {
+    let found = Found {}
+    let source = "site.db"
+    if snapshot(dir)? is .Some(files) {
+        found = read_database(files) catch {
+            e => fail unreadable("site.db", "$e"),
+        }
+    }
+    if !found.used {
+        let path = std.path.join(dir, "site-config.json")
+        let bytes: Option<Vec<u8>> = try_read(path)?
+        if bytes is .Some(b) {
+            let whole: std.json.Value = std.json.Value.parse_bytes(b) catch {
+                e => fail unreadable("site-config.json", e.format()),
+            }
+            if whole.is_object() {
+                found.config = std.text.from_utf8_lossy(b)
+                found.used = true
+                source = "site-config.json"
+            }
+        }
+    }
+    if !found.used && found.galleries.is_empty() { return .None }
+    let root: std.json.Value = std.json.Value.parse(found.config) catch {
+        e => fail unreadable(source, e.format()),
+    }
+    let site = site_of(root)
+    site.galleries = std.mem.take(mut found.galleries)
+    let strays = strays_of(root, site)
+    let rehung = hang_untouched(mut site, dir)
+    let settings = phos.Settings { smtp: smtp_of(if at(root, "smtp").is_object() { at(root, "smtp") } else { at(at(root, "contact"), "smtp") }) }
+
+    let photos: u64 = 0
+    for s in site.home.scenes {
+        for l in s.desktop { if l.photo != "" { photos += 1 } }
+    }
+    let line = "phos: imported the 1.x site from $source: $photos scene photos, ${site.galleries.len()} galleries and ${site.social.len()} social links. The old files were not changed."
+    if rehung { line.push(" Nobody had changed the standard arrangement of the immersive gallery, so its photos now hang whole and side by side.") }
+    if found.plugins > 0 { line.push(" Settings of ${found.plugins} plugins have no place here and stay in site.db.") }
+    if !found.lost.is_empty() { line.push(" These pages were damaged and start over: ${std.text.join(found.lost, ", ")}.") }
+    std.sys.Stdio.eprintln(line)
+    for one in strays { std.sys.Stdio.eprintln("phos: $one") }
+    .Some(Imported { site, settings })
+}
+
+/// A sentence for every picture that 1.x showed from an address outside its photos. Those have no place
+/// here, and nobody should have to find that out from an empty page.
+priv fn strays_of(root: std.json.Value, site: phos.Site) -> Vec<str> {
+    let out: Vec<str> = []
+    let about = at(root, "about")
+    let was = text(at(about, "photographer"), "photo") ?? text(about, "photo") ?? ""
+    if was.trim() != "" && site.about.photo == "" { out.push("The photo on the About page was at $was, which is not one of your photos. Choose one in the admin area.") }
+    let shared = text(at(at(root, "site"), "og"), "image") ?? text(at(root, "site"), "og_image") ?? ""
+    if shared.trim() != "" && site.identity.share_photo == "" { out.push("The picture for shared links was at $shared, which is not one of your photos. Choose one in the admin area.") }
+    out
+}
+
+priv fn unreadable(file: str, why: str) -> phos.Trouble {
+    phos.Trouble {
+        status: 500,
+        message: "The 1.x site in $file could not be read ($why). Nothing was changed. Put back a working copy, or move $file out of the config folder to start a new site.",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The database
+// ---------------------------------------------------------------------------
+
+priv struct Files {
+    main: Vec<u8>
+    wal: Vec<u8>
+    journal: Vec<u8>
+}
+
+priv fn try_read(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { phos.Trouble } {
+    let bytes: Vec<u8> = std.sys.Fs.read(path) catch {
+        e => {
+            if e.kind is .NotFound { return .None }
+            fail phos.store.trouble(e, "read the 1.x site")
+        }
+    }
+    .Some(bytes)
+}
+
+/// The size and time of a file, to notice that it changed while it was being read.
+priv fn mark(path: str) -> (u64, i64) needs { std.sys.Fs } {
+    let st: std.sys.Stat = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return (0, 0) }
+    (st.len, st.modified.ns)
+}
+
+/// The database with its write-ahead log, where the latest changes may still be.
+priv fn snapshot(dir: str) -> Option<Files> needs { std.sys.Fs } fails { phos.Trouble } {
+    let main = std.path.join(dir, "site.db")
+    let wal = std.path.join(dir, "site.db-wal")
+    let journal = std.path.join(dir, "site.db-journal")
+    for _ in 0..5u64 {
+        let before = [mark(main), mark(wal), mark(journal)]
+        let .Some(m) = try_read(main)? else { return .None }
+        let files = Files {
+            main: m,
+            wal: try_read(wal)? ?? [],
+            journal: try_read(journal)? ?? [],
+        }
+        let after = [mark(main), mark(wal), mark(journal)]
+        let still = true
+        for i in 0..3u64 { if before[i].0 != after[i].0 || before[i].1 != after[i].1 { still = false } }
+        if still {
+            // SQLite makes the file before it writes to it.
+            if files.main.is_empty() && files.wal.is_empty() { return .None }
+            return .Some(files)
+        }
+    }
+    fail phos.Trouble { status: 500, message: "The 1.x site is still running and changing its database. Stop it, then start Phos again." }
+}
+
+priv fn read_database(files: Files) -> Found fails { bsqlite.Error } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/site.db", files.main) catch { std.sys.IoError { .. } => fail bsqlite.Error.Io }
+        if !files.wal.is_empty() {
+            std.sys.Fs.write("/site.db-wal", files.wal) catch { std.sys.IoError { .. } => fail bsqlite.Error.Io }
+        }
+        if !files.journal.is_empty() {
+            std.sys.Fs.write("/site.db-journal", files.journal) catch { std.sys.IoError { .. } => fail bsqlite.Error.Io }
+        }
+        read_tables()?
+    }
+}
+
+priv fn read_tables() -> Found needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db: bsqlite.Database = bsqlite.Database.open("/site.db")?
+    defer bsqlite.Database.close(move db)
+    let found = Found {}
+    let tables: Set<str> = Set.new<str>()
+    let names = db.query("SELECT name FROM sqlite_schema WHERE type = 'table'")?
+    for i in 0..names.len() { let _ = tables.insert(cell(names, i, 0)) }
+
+    // Rebuilt as the JSON that 1.x exported, so that both sources are read the same way.
+    let config = "{\"site\":{"
+    if tables.contains("site") {
+        let rows = db.query("SELECT key, value FROM site")?
+        if rows.len() > 0 { found.used = true }
+        for i in 0..rows.len() {
+            member(mut config, cell(rows, i, 0), std.json.encode(cell(rows, i, 1)))
+        }
+    }
+    let social = "["
+    if tables.contains("social_links") {
+        let rows = db.query("SELECT platform, url FROM social_links ORDER BY position, id")?
+        for i in 0..rows.len() {
+            if i > 0 { social.push(",") }
+            social.push("{\"platform\":${std.json.encode(cell(rows, i, 0))},\"url\":${std.json.encode(cell(rows, i, 1))}}")
+        }
+    }
+    social.push("]")
+    member(mut config, "social", social)
+    config.push("}")
+    if tables.contains("page_config") {
+        let rows = db.query("SELECT page, data FROM page_config")?
+        if rows.len() > 0 { found.used = true }
+        for i in 0..rows.len() {
+            let page = cell(rows, i, 0)
+            let data = cell(rows, i, 1)
+            if (try std.json.Value.parse(data)).ok() is .Some(_) {
+                member(mut config, page, data)
+            } else {
+                found.lost.push(page)
+            }
+        }
+    }
+    if tables.contains("contact_smtp") {
+        let rows = db.query("SELECT host, port, user, pass, from_email, to_email FROM contact_smtp WHERE id = 1")?
+        if rows.len() > 0 {
+            let smtp = "{"
+            for (i, key) in [(0u64, "host"), (1, "port"), (2, "user"), (3, "pass"), (4, "fromEmail"), (5, "toEmail")] {
+                member(mut smtp, key, std.json.encode(cell(rows, 0, i)))
+            }
+            smtp.push("}")
+            member(mut config, "smtp", smtp)
+        }
+    }
+    config.push("}")
+    found.config = config
+
+    if tables.contains("plugin_config") { found.plugins = db.query("SELECT name FROM plugin_config")?.len() }
+    if tables.contains("galleries") {
+        let rows = db.query("SELECT id, slug, name, description, cover FROM galleries ORDER BY order_num, created_at, id")?
+        let at_id: Map<str, u64> = Map.new()
+        for i in 0..rows.len() {
+            at_id.insert(cell(rows, i, 0), i)
+            found.galleries.push(phos.Gallery {
+                slug: cell(rows, i, 1),
+                name: cell(rows, i, 2),
+                description: cell(rows, i, 3),
+                cover: photo_ref(cell(rows, i, 4)),
+            })
+        }
+        if tables.contains("gallery_photos") {
+            let photos = db.query("SELECT gallery_id, category, filename FROM gallery_photos ORDER BY gallery_id, position")?
+            for i in 0..photos.len() {
+                let .Some(g) = at_id.get_cloned(cell(photos, i, 0)) else { continue }
+                found.galleries[g].photos.push("${cell(photos, i, 1)}/${cell(photos, i, 2)}")
+            }
+        }
+    }
+    found
+}
+
+/// Adds `"key":value` to an object that is still open.
+priv fn member(mut object: str, key: str, value: str) {
+    if !object.ends_with("{") { object.push(",") }
+    object.push(std.json.encode(key))
+    object.push(":")
+    object.push(value)
+}
+
+/// A cell as text. NULL and what is not there are empty.
+priv fn cell(rows: bsqlite.RowSet, row: u64, column: u64) -> str {
+    let .Some(v) = rows.cell(row, column) else { return "" }
+    match v {
+        .Null | .Blob(_) => "",
+        .Int(n) => "$n",
+        .Real(f) => "$f",
+        .Text(b) => std.text.from_utf8_lossy(b),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The mapping
+// ---------------------------------------------------------------------------
+
+priv fn site_of(root: std.json.Value) -> phos.Site {
+    let out = phos.Site {}
+    let site = at(root, "site")
+    carry(mut out.identity.name, site, "title", [""])
+    carry(mut out.identity.description, site, "description", [])
+    // `site.db` has flat keys where the JSON file has `og`.
+    let og = at(site, "og")
+    out.identity.language = language(text(og, "locale") ?? text(site, "og_locale") ?? "")
+    out.identity.share_photo = photo_ref(text(og, "image") ?? text(site, "og_image") ?? "")
+    out.look.palette = palette(text(site, "theme") ?? "")
+    for i in 0..count(at(site, "social")) {
+        let one = item(at(site, "social"), i)
+        out.social.push(phos.Social { platform: text(one, "platform") ?? "", url: text(one, "url") ?? "" })
+    }
+
+    home_of(mut out.home, at(root, "home"))
+    out.galleries_page.seo = seo_of(at(root, "portfolio"))
+
+    let about = at(root, "about")
+    let person = at(about, "photographer")
+    let closing = at(about, "call_to_action")
+    carry(mut out.about.name, person, "name", [])
+    carry(mut out.about.email, person, "email", [])
+    // The first releases kept these next to `photographer`, not in it.
+    out.about.intro = text(person, "intro") ?? text(about, "intro") ?? ""
+    out.about.bio = text(person, "bio") ?? text(about, "bio") ?? ""
+    out.about.photo = photo_ref(text(person, "photo") ?? text(about, "photo") ?? "")
+    carry(mut out.about.invite_heading, about, "ctaHeading", [])
+    carry(mut out.about.invite_heading, closing, "heading", [])
+    carry(mut out.about.invite_button, about, "ctaLink", [])
+    carry(mut out.about.invite_button, closing, "link", [])
+    let gear = at(about, "gear")
+    carry(mut out.about.gear_heading, gear, "heading", [])
+    out.about.gear = strings(at(gear, "equipment"))
+    out.about.seo = seo_of(about)
+
+    let contact = at(root, "contact")
+    let form = at(contact, "format")
+    carry(mut out.contact.heading, form, "heading", [])
+    carry(mut out.contact.text, form, "subheading", [])
+    carry(mut out.contact.button, form, "submitBtn", [])
+    out.contact.seo = seo_of(contact)
+
+    let missing = at(root, "notFound")
+    carry(mut out.not_found.heading, missing, "heading", [])
+    carry(mut out.not_found.text, missing, "message", [])
+    carry(mut out.not_found.button, missing, "button", ["View photographs", "Back to home"])
+    out
+}
+
+priv fn home_of(mut out: phos.Home, home: std.json.Value) {
+    out.seo = seo_of(home)
+
+    let hero = at(home, "hero")
+    carry(mut out.hero.heading, hero, "heading", [])
+    carry(mut out.hero.primary, hero, "cta1", ["View portfolio"])
+    carry(mut out.hero.secondary, hero, "cta2", [])
+    out.hero.photos = strings(at(hero, "photos"))
+    out.hero.effect = "step-back"
+    // 0.5, and 0.85 before that, were never a choice. They darkened one edge; `dim` is even.
+    if number(hero, "overlay_opacity") is .Some(x) && x != 0.5 && x != 0.85 { out.hero.dim = x }
+    // 1.x showed this under the hero, as a section of its own.
+    carry(mut out.intro, hero, "subheading", [])
+
+    let work = at(home, "selectedWork")
+    carry(mut out.work.heading, work, "heading", [])
+    out.work.photos = strings(at(work, "photos"))
+
+    let showcase = at(home, "showcase")
+    carry(mut out.collections.heading, showcase, "heading", ["Showcase"])
+    for i in 0..count(at(showcase, "items")) {
+        let one = item(at(showcase, "items"), i)
+        out.collections.items.push(phos.CollectionItem {
+            kind: if (text(one, "type") ?? "") == "gallery" { "gallery" } else { "category" },
+            slug: text(one, "slug") ?? "",
+            title: text(one, "title") ?? "",
+            text: text(one, "description") ?? "",
+        })
+    }
+
+    let services = at(home, "services")
+    carry(mut out.services.heading, services, "heading", [])
+    carry(mut out.services.text, services, "subheading", [])
+
+    let words = at(home, "testimonials")
+    carry(mut out.words.heading, words, "heading", ["Testimonials"])
+    for i in 0..count(at(words, "testimonials")) {
+        let one = item(at(words, "testimonials"), i)
+        out.words.items.push(phos.Quote {
+            quote: text(one, "quote") ?? "",
+            author: text(one, "author") ?? "",
+            role: text(one, "role") ?? "",
+        })
+    }
+
+    let invite = at(home, "cta")
+    carry(mut out.invite.heading, invite, "heading", [])
+    carry(mut out.invite.text, invite, "body", [])
+    carry(mut out.invite.button, invite, "button", [])
+
+    let gallery = at(home, "immersiveGallery")
+    out.scenes.push(scene_of(gallery))
+    out.sections = sections_of(home)
+}
+
+/// 1.x's name for every section, this version's, and whether one it knows nothing about shows.
+const SECTIONS: [(str, str, bool); 7] = [
+    ("subheading", "intro", true),
+    ("selectedWork", "work", true),
+    ("showcase", "collections", true),
+    ("services", "services", false),
+    ("testimonials", "words", false),
+    ("cta", "invite", true),
+    ("immersiveGallery", "scene", false),
+]
+
+/// The order 1.x would have shown, including where it put sections that a layout did not name.
+priv fn sections_of(home: std.json.Value) -> Vec<phos.Section> {
+    let order = strings(at(home, "layout"))
+    if order.is_empty() {
+        order = ["subheading", "immersiveGallery", "selectedWork", "showcase", "services", "testimonials", "cta"]
+    }
+    if !order.contains("subheading") { order.push("subheading") }
+    if !order.contains("selectedWork") {
+        let after = order.index_of("subheading") ?? 0
+        order.insert(after + 1, "selectedWork") catch { NotFound => {} }
+    }
+    for (old, _, _) in SECTIONS {
+        if !order.contains(old) { order.push(old.clone()) }
+    }
+    let out: Vec<phos.Section> = []
+    for name in order {
+        for (old, kind, unsaid) in SECTIONS {
+            if old != name { continue }
+            let on = if kind == "intro" { true } else { flag(at(home, old), "enabled") ?? unsaid }
+            out.push(phos.Section { id: if kind == "scene" { "scene-1" } else { kind.clone() }, kind: kind.clone(), enabled: on })
+        }
+    }
+    out
+}
+
+priv fn scene_of(g: std.json.Value) -> phos.Scene {
+    let out = phos.Scene { id: "scene-1" }
+    carry(mut out.caption, g, "eyebrow", [])
+    carry(mut out.text, g, "text", [])
+    carry(mut out.intensity, g, "intensity", [])
+    carry(mut out.length, g, "scrollLength", [])
+    carry(mut out.atmosphere, g, "atmosphere", [])
+    out.mobile = layers_of(strings(at(g, "mobilePhotos")), at(g, "mobilePositions"), false)
+    out.desktop = layers_of(strings(at(g, "desktopPhotos")), at(g, "desktopPositions"), true)
+    out
+}
+
+/// Pairs photos with their positions. A position, or any part of one, that was never set is where
+/// 1.x would have drawn it. With no photos at all, the standard composition waits for some. Of more photos
+/// than fit, 1.x drew the front ones that existed, and `phos.motion.arrange` still does.
+priv fn layers_of(photos: Vec<str>, positions: std.json.Value, desktop: bool) -> Vec<phos.Layer> {
+    let out: Vec<phos.Layer> = []
+    if photos.is_empty() {
+        for i in 0..(if desktop { 7u64 } else { 6u64 }) { out.push(phos.store.default_layer(desktop, i)) }
+        return out
+    }
+    for i in 0..photos.len() {
+        let p = item(positions, i)
+        let l = phos.store.default_layer(desktop, i)
+        l.photo = photos.get_cloned(i) ?? ""
+        // 1.x hid a photo by giving it no size, and did so to the seventh photo on phones.
+        let w = number(p, "w") ?? (if l.hidden { 0.0 } else { l.w })
+        let h = number(p, "h") ?? (if l.hidden { 0.0 } else { l.h })
+        l.hidden = w == 0.0 && h == 0.0
+        if !l.hidden {
+            l.w = w
+            l.h = h
+        }
+        l.x = number(p, "x") ?? l.x
+        l.y = number(p, "y") ?? l.y
+        l.z = number(p, "z") ?? l.z
+        l.radius = number(p, "br") ?? l.radius
+        l.crop_x = number(p, "cropX") ?? l.crop_x
+        l.crop_y = number(p, "cropY") ?? l.crop_y
+        l.crop_zoom = number(p, "cropZoom") ?? l.crop_zoom
+        out.push(move l)
+    }
+    out
+}
+
+/// The arrangement 1.x started with cut its photos to boxes made for others, heads and all. Where the
+/// owner never moved one of them, those that 1.x showed hang whole instead, and the others step back.
+/// Whatever was moved stays where it is.
+priv fn hang_untouched(mut site: phos.Site, dir: str) -> bool needs { std.sys.Fs } {
+    let shapes: Option<Map<str, f64>> = .None
+    let any = false
+    for s in mut site.home.scenes {
+        for desktop in [true, false] {
+            let layers = if desktop { s.desktop.clone() } else { s.mobile.clone() }
+            let untouched = !layers.is_empty()
+            for i in 0..layers.len() {
+                let .Some(l) = layers.get_view(i) else { break }
+                if l.hidden { continue }
+                let was = phos.store.default_layer(desktop, i)
+                let same = l.x == was.x && l.y == was.y && l.w == was.w && l.h == was.h && l.z == was.z && l.crop_x == was.crop_x && l.crop_y == was.crop_y && l.crop_zoom == was.crop_zoom
+                if l.photo == "" || !same { untouched = false }
+            }
+            if !untouched { continue }
+            if shapes is .None { shapes = .Some(photo_shapes(dir)) }
+            // 1.x measured every photo it had, so one without a size was gone.
+            let ratios: Vec<f64> = []
+            let known: Vec<bool> = []
+            for l in layers {
+                let r: Option<f64> = if shapes is .Some(all) { all.get_cloned(l.photo) } else { .None }
+                known.push(r is .Some(_))
+                ratios.push(r ?? 1.0)
+            }
+            let shown: Vec<u64> = []
+            for p in phos.motion.arrange(layers, known, !desktop) { shown.push(p.index) }
+            if shown.len() < 2 { continue }
+            let front: Vec<phos.Layer> = []
+            let front_ratios: Vec<f64> = []
+            for i in shown {
+                front.push(layers.get_cloned(i) ?? phos.Layer {})
+                front_ratios.push(ratios.get_cloned(i) ?? 1.0)
+            }
+            phos.wall.hang(mut front, front_ratios, desktop)
+            for l in mut layers { l.hidden = true }
+            for k in 0..shown.len() { layers[shown[k]] = front.get_cloned(k) ?? phos.Layer {} }
+            if desktop { s.desktop = move layers } else { s.mobile = move layers }
+            any = true
+        }
+    }
+    any
+}
+
+/// Width / height of the photos 1.x had measured, by the ids it used for them.
+priv fn photo_shapes(dir: str) -> Map<str, f64> needs { std.sys.Fs } {
+    let out: Map<str, f64> = Map.new()
+    let bytes = std.sys.Fs.read(std.path.join(dir, "photos-cache.json")) catch { std.sys.IoError { .. } => return out }
+    let cache = std.json.Value.parse_bytes(bytes) catch { _ => return out }
+    let files = at(cache, "files")
+    if files is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let w = number(values[i], "width") ?? 0.0
+            let h = number(values[i], "height") ?? 0.0
+            if !(w > 0.0 && h > 0.0) { continue }
+            let id = keys[i].clone()
+            out.insert(id.clone(), w / h)
+            // Its pages called the folder `Street Photos` `street-photos`.
+            let slash = id.find("/") ?? 0
+            let folder = old_slug(id[0..slash])
+            if slash > 0 && folder != "" { out.insert("$folder${id[slash..id.len()]}", w / h) }
+        }
+    }
+    out
+}
+
+priv fn seo_of(page: std.json.Value) -> phos.Seo {
+    phos.Seo { title: text(page, "og_title") ?? "", description: text(page, "og_description") ?? "" }
+}
+
+priv fn smtp_of(n: std.json.Value) -> phos.Smtp {
+    let out = phos.Smtp {}
+    carry(mut out.host, n, "host", [])
+    carry(mut out.user, n, "user", [])
+    carry(mut out.pass, n, "pass", [])
+    carry(mut out.from, n, "fromEmail", [])
+    carry(mut out.to, n, "toEmail", [])
+    // The database gives text, the JSON file a number.
+    let port = number(n, "port") ?? (std.num.parse_f64(text(n, "port") ?? "") ?? 0.0)
+    if port >= 1.0 && port <= 65_535.0 { out.port = port.to_u32() }
+    out
+}
+
+priv fn palette(theme: str) -> str {
+    let name = theme.strip_prefix("theme-") ?? theme
+    match name {
+        "nord" | "noir" | "slate" | "rose-pine" | "everforest" | "solarized" | "bone" => name.clone(),
+        _ => "phos",
+    }
+}
+
+/// `de_DE` as `<html lang>` wants it. 1.x shipped `en_US` and called every page `en`.
+priv fn language(locale: str) -> str {
+    let t = locale.trim().replace("_", "-")
+    if t == "" || t == "en-US" { "en" } else { t }
+}
+
+/// A photo id from what 1.x stored: an id, or the address of a photo it served. Empty when it points
+/// anywhere else.
+priv fn photo_ref(s: str) -> str {
+    let path = s.trim()
+    // An id is taken as it is: `%20` is part of the name of a file there.
+    let own = path.clone()
+    let host = if path.starts_with("https://") || path.starts_with("http://") { path.find("://") ?? 0 } else { 0 }
+    let from = if host > 0 { host + 3 + (path[host + 3..].find("/") ?? return "") } else { 0 }
+    if path[from..].starts_with("/photos/") {
+        // `/photos/full/<category>/<file>`, or another folder for each size.
+        let rest = path[from + 8..].clone().split("?").get_cloned(0) ?? ""
+        let steps = rest.split("/")
+        if steps.len() == 3 { steps.remove(0) ?? "" }
+        own = unescape(std.text.join(steps, "/"))
+    } else if host > 0 || path.starts_with("/") || path.starts_with("data:") { return "" }
+    let parts = own.split("/")
+    if parts.len() != 2 || parts.contains("") || parts.contains(".") || parts.contains("..") { return "" }
+    own
+}
+
+/// `%20` and its like as the characters they stand for.
+priv fn unescape(s: str) -> str {
+    if !s.contains("%") { return s.clone() }
+    let b: [u8] = s
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() && std.text.is_ascii_hexdigit(b[i + 1]) && std.text.is_ascii_hexdigit(b[i + 2]) {
+            out.push(hex(b[i + 1]) * 16 + hex(b[i + 2]))
+            i += 3
+        } else {
+            out.push(b[i])
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn hex(c: u8) -> u8 {
+    if c <= '9' { c - '0' } else { std.text.ascii_lower(c) - 'a' + 10 }
+}
+
+// ---------------------------------------------------------------------------
+// Folder names
+// ---------------------------------------------------------------------------
+
+/// Points a site from 1.x at the folders it means, once. 1.x called the folder `Street Photos`
+/// `street-photos` in everything it stored; here a folder is called what it is called. Where more than one
+/// folder fits, the one that has the photo is meant. Returns a line for the log about whatever is still
+/// open: nothing here is a guess.
+pub fn match_folders(mut site: phos.Site, lib: phos.Library) -> Vec<str> {
+    let here: Set<str> = Set.new<str>()
+    let slugs: Set<str> = Set.new<str>()
+    let folders: Map<str, Vec<str>> = Map.new()
+    for c in lib.categories {
+        let _ = slugs.insert(c.slug.clone())
+        for p in c.photos { let _ = here.insert(p.id.clone()) }
+        let old = old_slug(c.slug)
+        let same = folders.get_cloned(old) ?? []
+        same.push(c.slug.clone())
+        folders.insert(old, move same)
+    }
+    let unclear: Vec<str> = []
+    let missing: Vec<str> = []
+    phos.moves.each_photo(mut site) { mut id =>
+        if !here.contains(id) {
+            let slash = id.find("/") ?? 0
+            let name = id[0..slash].clone()
+            let file = id[slash..].clone()
+            let fits = folders.get_cloned(name) ?? []
+            let have: Vec<str> = []
+            for f in fits { if here.contains("$f$file") { have.push(f.clone()) } }
+            // Without the photo, a folder is only sure when it is the only one.
+            if have.is_empty() && !slugs.contains(name) { have = move fits }
+            if have.len() == 1 { id = "${have[0]}$file" }
+            if have.len() > 1 && !unclear.contains(name) { unclear.push(name.clone()) }
+            if !here.contains(id) && !missing.contains(id) { missing.push(id.clone()) }
+        }
+        true
+    }
+    for item in mut site.home.collections.items {
+        if item.kind != "category" || slugs.contains(item.slug) { continue }
+        let fits = folders.get_cloned(item.slug) ?? []
+        if fits.len() == 1 { item.slug = fits[0].clone() }
+        if fits.len() > 1 && !unclear.contains(item.slug) { unclear.push(item.slug.clone()) }
+    }
+    site.moved = 0
+
+    let lines: Vec<str> = []
+    for name in unclear {
+        lines.push("the 1.x site calls a category \"$name\", and more than one folder could be meant: ${std.text.join(folders.get_cloned(name) ?? [], ", ")}. Choose it again in the admin area.")
+    }
+    if !missing.is_empty() {
+        let n = missing.len()
+        let some = missing.clone()
+        some.truncate(5)
+        lines.push("${if n == 1 { "1 photo" } else { "$n photos" }} of the 1.x site ${if n == 1 { "is" } else { "are" }} not in the photos folder: ${std.text.join(some, ", ")}${if n > 5 { " and more" } else { "" }}. They show again once the files are back.")
+    }
+    lines
+}
+
+/// The folder that `name` stands for in an address: the one that is called so, or the only one that 1.x
+/// would have called so.
+pub fn folder_named(lib: phos.Library, name: str) -> Option<str> {
+    let found: Vec<str> = []
+    for c in lib.categories {
+        if c.slug == name { return .Some(name.clone()) }
+        if old_slug(c.slug) == name { found.push(c.slug.clone()) }
+    }
+    if found.len() == 1 { (try found.pop()).ok() } else { .None }
+}
+
+/// The photo that an address of 1.x showed: `/photos/full/<category>/<file>`, or a copy of it in another
+/// size and format, whose name differs only in its ending.
+pub fn photo_at(lib: phos.Library, path: str) -> Option<phos.Photo> {
+    let steps = (path.strip_prefix("/photos/") ?? return .None).split("/")
+    if steps.len() == 3 { steps.remove(0) ?? "" }
+    if steps.len() != 2 { return .None }
+    let .Some(folder) = folder_named(lib, steps[0]) else { return .None }
+    let file = steps[1].clone()
+    let twins: Vec<phos.Photo> = []
+    for c in lib.categories {
+        if c.slug != folder { continue }
+        for p in c.photos {
+            if p.key == "" { continue }
+            if p.file == file { return .Some(p.clone()) }
+            if stem(p.file) == stem(file) { twins.push(p.clone()) }
+        }
+    }
+    if twins.len() == 1 { (try twins.pop()).ok() } else { .None }
+}
+
+priv fn stem(file: str) -> str { file[0..(std.text.rfind(file, ".") ?? file.len())].clone() }
+
+/// How 1.x made a slug: everything but a to z and digits became a dash.
+priv fn old_slug(name: str) -> str {
+    let out = ""
+    for c in name.lower().chars() {
+        if c < 128 && std.text.is_ascii_alnum(c.to_u8()) { std.text.push_scalar(mut out, c) }
+        else if !out.ends_with("-") { out.push("-") }
+    }
+    out.trim_matches("-")
+}
+
+// ---------------------------------------------------------------------------
+// Reading JSON that may hold anything
+// ---------------------------------------------------------------------------
+
+/// What stands at `key`, or null. A copy, which is nothing for a file of a few kilobytes.
+priv fn at(n: std.json.Value, key: str) -> std.json.Value { n.get(key) ?? .Null }
+
+priv fn item(n: std.json.Value, i: u64) -> std.json.Value { n.at(i) ?? .Null }
+
+priv fn count(n: std.json.Value) -> u64 { if n.is_array() { n.len() } else { 0 } }
+
+priv fn text(n: std.json.Value, key: str) -> Option<str> { at(n, key).as_str() }
+
+priv fn number(n: std.json.Value, key: str) -> Option<f64> {
+    let .Some(f) = at(n, key).as_f64() else { return .None }
+    if f.is_finite() { .Some(f) } else { .None }
+}
+
+priv fn flag(n: std.json.Value, key: str) -> Option<bool> { at(n, key).as_bool() }
+
+priv fn strings(n: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..count(n) {
+        if item(n, i).as_str() is .Some(s) { out.push(s) }
+    }
+    out
+}
+
+/// Takes the text at `key`, unless there is none or it is what 1.x shipped with.
+priv fn carry(mut into: str, n: std.json.Value, key: str, shipped: [str]) {
+    let .Some(s) = text(n, key) else { return }
+    for old in shipped {
+        if old == s { return }
+    }
+    into = s
+}

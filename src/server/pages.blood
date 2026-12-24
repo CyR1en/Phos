@@ -1,0 +1,102 @@
+namespace phos.server
+
+// The public pages: which paths exist, and a cache of the finished HTML.
+
+/// What one request asks of a page.
+pub struct Wish {
+    /// Decoded path with its trailing slash.
+    pub path: str
+    pub cat: str = ""
+    pub sent: bool = false
+    pub preview: bool = false
+}
+
+priv const MISSING: str = "/404/"
+
+/// Whether `path` is a page of the live site. Galleries and categories share one address space, and a
+/// gallery comes first.
+pub fn is_page(path: str, site: phos.Site, lib: phos.Library) -> bool {
+    if path == "/" || path == "/about/" || path == "/contact/" || path == "/galleries/" || path == "/photos/all/" { return true }
+    let slug = (path.strip_prefix("/galleries/") ?? "").trim_matches("/")
+    if slug == "" || path != "/galleries/$slug/" { return false }
+    for g in site.galleries { if g.slug == slug { return true } }
+    phos.view.category(lib, slug).is_some()
+}
+
+/// The page for `wish`, from the cache when it is there. Rendering happens outside the lock.
+pub fn page(app: App, wish: Wish) -> (u16, File) {
+    if wish.preview { return preview(app, wish) }
+    let (known, cat): (bool, str) = Shared.with_mutex(app.state, { mut s =>
+        (is_page(wish.path, s.live, s.library), known_category(s.library, wish.cat))
+    })
+    let path = if known { wish.path.clone() } else { MISSING }
+    let key = if path == "/photos/all/" && cat != "" { "$path?$cat" } else if path == "/contact/" && wish.sent { "$path!" } else { path.clone() }
+    let file = kept(app, key) { now =>
+        let ask = now.ask.clone()
+        ask.path = path.clone()
+        if path == "/photos/all/" { ask.cat = cat.clone() }
+        ask.sent = path == "/contact/" && wish.sent
+        File.of("text/html; charset=utf-8", std.bytes.of_str(phos.view.render(now.site, now.lib, ask).html))
+    }
+    (if known { 200 } else { 404 }, move file)
+}
+
+/// What a page is drawn from, all of one moment.
+pub struct Now {
+    pub site: phos.Site
+    pub lib: phos.Library
+    pub ask: phos.view.Ask
+}
+
+/// What `draw` makes of the live site, or the same as last time while nothing has changed. Drawing happens
+/// outside the lock.
+pub fn kept(app: App, key: str, draw: |Now| -> File) -> File {
+    let hit: Option<File> = Shared.with_mutex(app.state, { mut s => s.pages.lookup_str(key) })
+    if move hit is .Some(f) { return f }
+    let (epoch, now) = Shared.with_mutex(app.state, { mut s =>
+        (s.epoch, Now { site: s.live.clone(), lib: s.library.clone(), ask: ask_of(s, app.config.origin) })
+    })
+    let file = draw(now)
+    let copy = file.clone()
+    Shared.with_mutex(app.state, { mut s =>
+        if s.epoch == epoch && s.pages.len() < 2000 { s.pages.insert(key.clone(), copy.clone()) }
+    })
+    file
+}
+
+/// What every page needs to know from the server.
+priv fn ask_of(s: State, origin: str) -> phos.view.Ask {
+    phos.view.Ask {
+        path: "/",
+        assets: "/assets/${s.assets.version}",
+        origin: origin.clone(),
+        logo: s.logo_look.clone(),
+        logo_src: s.logo_src.clone(),
+        logo_ratio: s.logo_ratio,
+        year: s.year,
+        head_html: s.head_html.clone(),
+        body_html: s.body_html.clone(),
+    }
+}
+
+/// The category a visitor asks for. Every unknown one becomes the same name, which no folder can have, so
+/// that made-up addresses share one cached page.
+priv fn known_category(lib: phos.Library, slug: str) -> str {
+    if slug == "" { return "" }
+    for c in lib.categories { if c.slug == slug { return c.slug.clone() } }
+    "/"
+}
+
+/// Unpublished changes, for the signed-in owner. Never cached.
+priv fn preview(app: App, wish: Wish) -> (u16, File) {
+    let (site, lib, ask) = Shared.with_mutex(app.state, { mut s => (s.desk_site(), s.library.clone(), ask_of(s, app.config.origin)) })
+    ask.path = wish.path.clone()
+    ask.cat = wish.cat.clone()
+    ask.sent = wish.sent
+    ask.preview = true
+    // The owner's own HTML may count visitors, and this is not one.
+    ask.head_html = ""
+    ask.body_html = ""
+    let done = phos.view.render(site, lib, ask)
+    (done.status.to_u16(), File { mime: "text/html; charset=utf-8", etag: "", plain: std.bytes.of_str(done.html) })
+}

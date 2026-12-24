@@ -1,0 +1,338 @@
+namespace phos.develop
+
+// Reading and rewriting the entropy-coded part of a JPEG. The image package writes every file with
+// the example Huffman tables from the standard. Fitting the tables to each photo loses nothing
+// and saves 5 to 10 %, and it is what lets the blurred stand-in fit in a few hundred bytes.
+
+priv struct Damaged { at: u64 = 0 }
+
+/// The order in which a block's 64 frequencies are stored.
+priv const ZIGZAG: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+    12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+/// A place in the entropy-coded data. `padding` counts bits invented after its end.
+@derive(Copy)
+priv struct Bits { at: u64, buffer: u64 = 0, count: u64 = 0, padding: u64 = 0 }
+
+/// Tops the buffer up to at least 32 bits, stopping in front of any marker.
+priv fn refill(d: [u8], mut b: Bits) {
+    while b.count <= 48 {
+        let byte: u64 = 0
+        let real = false
+        if b.at < d.len() {
+            let c = d[b.at]
+            if c != 0xff { byte = c.to_u64(); real = true; b.at += 1 }
+            else if b.at + 1 < d.len() && d[b.at + 1] == 0 { byte = 255; real = true; b.at += 2 }
+        }
+        if !real { b.padding += 8 }
+        b.buffer = ((b.buffer & 0x00ff_ffff_ffff_ffff) << 8) | byte
+        b.count += 8
+    }
+}
+
+/// Whether more bits were used than the file had.
+@inline
+priv fn ran_out(b: Bits) -> bool { b.padding > b.count }
+
+@inline
+priv fn take(d: [u8], mut b: Bits, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    if b.count < n { refill(d, mut b) }
+    b.count -= n
+    (b.buffer >> b.count) & ((1u64 << n) - 1)
+}
+
+/// A Huffman table ready for decoding. `fast` answers codes of up to 9 bits: length, then symbol.
+priv struct Codes {
+    ok: bool = false
+    fast: Vec<u16> = []
+    /// For each length, one past its last code, and what to add to a code to find its symbol.
+    past: [u64; 18] = [0; 18]
+    shift: [i64; 18] = [0; 18]
+    symbols: Vec<u8> = []
+}
+
+priv fn build_codes(counts: [u8], symbols: [u8]) -> Codes fails { Damaged } {
+    let t = Codes { ok: true, fast: Vec.filled(512, 0), symbols: symbols.to_vec() }
+    let code: u64 = 0
+    let used: u64 = 0
+    for len in 1..17u64 {
+        let n = byte_at(counts, len - 1)
+        if used + n > symbols.len() || code + n > (1u64 << len) { fail Damaged {} }
+        t.shift[len] = used.to_i64() - code.to_i64()
+        if len <= 9 {
+            for i in 0..n {
+                let first = (code + i) << (9 - len)
+                for k in first..first + (1u64 << (9 - len)) { t.fast[k] = ((len << 8) | symbols[used + i].to_u64()).to_u16() }
+            }
+        }
+        code += n
+        used += n
+        t.past[len] = code
+        code <<= 1
+    }
+    t
+}
+
+@inline
+priv fn symbol(d: [u8], mut b: Bits, t: view Codes) -> u64 fails { Damaged } {
+    if b.count < 16 { refill(d, mut b) }
+    let peek = (b.buffer >> (b.count - 16)) & 0xffff
+    let hit = t.fast[peek >> 7].to_u64()
+    if hit != 0 { b.count -= hit >> 8; return hit & 255 }
+    for len in 10..17u64 {
+        let code = peek >> (16 - len)
+        if code < t.past[len] {
+            let i = code.to_i64() + t.shift[len]
+            if i < 0 || i.to_u64() >= t.symbols.len() { fail Damaged { at: b.at } }
+            b.count -= len
+            return t.symbols[i.to_u64()].to_u64()
+        }
+    }
+    fail Damaged { at: b.at }
+}
+
+// ---------------------------------------------------------------------------
+// Fitting the tables
+// ---------------------------------------------------------------------------
+
+/// Code lengths for one table, as a JPEG stores them.
+priv struct Fit { counts: [u8; 16], symbols: Vec<u8>, code: [u32; 256], size: [u8; 256] }
+
+/// The method of the JPEG standard (K.2): Huffman's, with one code kept back because a code of
+/// only ones is not allowed, then shortened to 16 bits.
+priv fn fit(seen: [u64]) -> Fit {
+    let freq = [0u64; 257]
+    for i in 0..256u64 { freq[i] = seen[i] }
+    freq[256] = 1
+    let depth = [0u64; 257]
+    let next = [-1i64; 257]
+    loop {
+        let one: i64 = -1
+        let two: i64 = -1
+        for i in 0..257u64 {
+            if freq[i] == 0 { continue }
+            if one < 0 || freq[i] <= freq[one.to_u64()] { two = one; one = i.to_i64() }
+            else if two < 0 || freq[i] <= freq[two.to_u64()] { two = i.to_i64() }
+        }
+        if two < 0 { break }
+        let (a, b) = (one.to_u64(), two.to_u64())
+        freq[a] += freq[b]
+        freq[b] = 0
+        depth[a] += 1
+        while next[a] >= 0 { a = next[a].to_u64(); depth[a] += 1 }
+        next[a] = b.to_i64()
+        depth[b] += 1
+        while next[b] >= 0 { b = next[b].to_u64(); depth[b] += 1 }
+    }
+    let many = [0u64; 260]
+    for i in 0..257u64 { if depth[i] > 0 { many[depth[i]] += 1 } }
+    let len: u64 = 258
+    while len > 16 {
+        while many[len] > 0 {
+            let j = len - 2
+            while j > 1 && many[j] == 0 { j -= 1 }
+            many[len] -= 2
+            many[len - 1] += 1
+            many[j + 1] += 2
+            many[j] -= 1
+        }
+        len -= 1
+    }
+    while len > 1 && many[len] == 0 { len -= 1 }
+    if many[len] > 0 { many[len] -= 1 }
+    let out = Fit { counts: [0; 16], symbols: [], code: [0; 256], size: [0; 256] }
+    for i in 1..17u64 { out.counts[i - 1] = many[i].to_u8() }
+    for size in 1..258u64 {
+        for i in 0..256u64 { if depth[i] == size { out.symbols.push(i.to_u8()) } }
+    }
+    let code: u32 = 0
+    let at: u64 = 0
+    for size in 1..17u64 {
+        for _ in 0..many[size] {
+            let s = out.symbols[at].to_u64()
+            out.code[s] = code
+            out.size[s] = size.to_u8()
+            code += 1
+            at += 1
+        }
+        code <<= 1
+    }
+    out
+}
+
+priv struct Packer { out: Vec<u8>, buffer: u64 = 0, count: u64 = 0 }
+
+@inline
+priv fn Packer.put(mut p: Packer, bits: u64, n: u64) {
+    p.buffer = (p.buffer << n) | bits
+    p.count += n
+    while p.count >= 8 {
+        p.count -= 8
+        let byte = ((p.buffer >> p.count) & 255).to_u8()
+        p.out.push(byte)
+        if byte == 0xff { p.out.push(0) }
+    }
+    p.buffer &= (1u64 << p.count) - 1
+}
+
+/// Rewrites a baseline JPEG made by the image package with tables of its own, and with `icc`
+/// attached. Pixels stay exactly the same. If anything is unexpected the file is left as it was.
+priv fn finish_jpeg(jpg: [u8], icc: [u8], keep_jfif: bool) -> Vec<u8> {
+    finish_jpeg_or_fail(jpg, icc, keep_jfif) catch { Damaged { .. } => attach_icc(jpg, icc) }
+}
+
+/// ICC profiles go into APP2 segments of at most 64 KB, numbered from 1.
+priv fn push_icc(mut out: Vec<u8>, icc: [u8]) {
+    if icc.is_empty() { return }
+    let room: u64 = 65519
+    let parts = (icc.len() + room - 1) / room
+    if parts > 255 { return }
+    for i in 0..parts {
+        let part = icc[i * room..std.num.min<u64>(icc.len(), (i + 1) * room)]
+        let size = part.len() + 16
+        out.push_bytes([0xff, 0xe2, (size >> 8).to_u8(), (size & 255).to_u8()])
+        out.push_bytes(b"ICC_PROFILE\0")
+        out.push((i + 1).to_u8())
+        out.push(parts.to_u8())
+        out.push_bytes(part)
+    }
+}
+
+priv fn attach_icc(jpg: [u8], icc: [u8]) -> Vec<u8> {
+    if icc.is_empty() || jpg.len() < 4 { return jpg.to_vec() }
+    let skip = if be16(jpg, 2) == 0xffe0 { std.num.min<u64>(jpg.len(), 4 + be16(jpg, 4)) } else { 2 }
+    let out: Vec<u8> = Vec.with_capacity(jpg.len() + icc.len() + 64)
+    out.push_bytes(jpg[0..skip])
+    push_icc(mut out, icc)
+    out.push_bytes(jpg[skip..jpg.len()])
+    out
+}
+
+priv struct Scan { quants: Vec<u8>, frame: Vec<u8>, jfif: Vec<u8>, tables: Vec<Codes>, w: u64, h: u64, across: u64, start: u64 }
+
+priv fn read_own(jpg: [u8]) -> Scan fails { Damaged } {
+    let s = Scan { quants: [], frame: [], jfif: [], tables: [Codes {}, Codes {}, Codes {}, Codes {}], w: 0, h: 0, across: 0, start: 0 }
+    let at: u64 = 2
+    while at + 4 <= jpg.len() {
+        let code = be16(jpg, at)
+        let to = at + 2 + be16(jpg, at + 2)
+        if code < 0xffc0 || to > jpg.len() || to < at + 4 { fail Damaged { at } }
+        match code {
+            0xffe0 => { s.jfif = cut(jpg, at, to) },
+            0xffdb => { s.quants.push_bytes(jpg[at..to]) },
+            0xffc0 => {
+                s.frame = cut(jpg, at, to)
+                s.h = be16(jpg, at + 5)
+                s.w = be16(jpg, at + 7)
+                s.across = byte_at(jpg, at + 11) >> 4
+                if byte_at(jpg, at + 9) != 3 || (s.across != 1 && s.across != 2) || (byte_at(jpg, at + 11) & 15) != s.across { fail Damaged { at } }
+            },
+            0xffc4 => {
+                let p = at + 4
+                while p + 17 <= to {
+                    let id = byte_at(jpg, p)
+                    let n: u64 = 0
+                    for i in 0..16u64 { n += byte_at(jpg, p + 1 + i) }
+                    if p + 17 + n > to || (id & 0xee) != 0 { fail Damaged { at } }
+                    s.tables[(id >> 4) * 2 + (id & 1)] = build_codes(jpg[p + 1..p + 17], jpg[p + 17..p + 17 + n])?
+                    p += 17 + n
+                }
+            },
+            0xffda => { s.start = to; return s },
+            _ => fail Damaged { at },
+        }
+        at = to
+    }
+    fail Damaged { at }
+}
+
+priv fn finish_jpeg_or_fail(jpg: [u8], icc: [u8], keep_jfif: bool) -> Vec<u8> fails { Damaged } {
+    let s = read_own(jpg)?
+    for t in s.tables { if !t.ok { fail Damaged {} } }
+    if s.w == 0 || s.h == 0 || s.frame.is_empty() { fail Damaged {} }
+    let mcu = s.across * 8
+    let units = ((s.w + mcu - 1) / mcu) * ((s.h + mcu - 1) / mcu)
+    let lumas = s.across * s.across
+    // Table order: DC luma, DC chroma, AC luma, AC chroma.
+    let seen: Vec<Vec<u64>> = [Vec.filled(256, 0u64), Vec.filled(256, 0u64), Vec.filled(256, 0u64), Vec.filled(256, 0u64)]
+    let b = Bits { at: s.start }
+    for _ in 0..units {
+        for k in 0..lumas + 2 {
+            let c: u64 = if k < lumas { 0 } else { 1 }
+            count_block(jpg, mut b, s.tables[c], s.tables[2 + c], mut seen, c)?
+        }
+        if ran_out(b) { fail Damaged {} }
+    }
+    let fits: Vec<Fit> = [fit(seen[0]), fit(seen[1]), fit(seen[2]), fit(seen[3])]
+
+    let p = Packer { out: Vec.with_capacity(jpg.len() + icc.len() + 1024) }
+    p.out.push_bytes([0xff, 0xd8])
+    if keep_jfif { p.out.push_bytes(s.jfif) }
+    push_icc(mut p.out, icc)
+    p.out.push_bytes(s.quants)
+    p.out.push_bytes(s.frame)
+    let size: u64 = 2
+    for f in fits { size += 17 + f.symbols.len() }
+    p.out.push_bytes([0xff, 0xc4, (size >> 8).to_u8(), (size & 255).to_u8()])
+    let ids = [0u8, 1, 0x10, 0x11]
+    for i in 0..4u64 {
+        p.out.push(ids[i])
+        p.out.push_bytes(fits[i].counts)
+        p.out.push_bytes(fits[i].symbols)
+    }
+    p.out.push_bytes([0xff, 0xda, 0, 12, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0])
+    let b = Bits { at: s.start }
+    for _ in 0..units {
+        for k in 0..lumas + 2 {
+            let c: u64 = if k < lumas { 0 } else { 1 }
+            copy_block(jpg, mut b, s.tables[c], s.tables[2 + c], mut p, fits[c], fits[2 + c])?
+        }
+    }
+    if p.count > 0 {
+        let left = 8 - p.count
+        p.put((1u64 << left) - 1, left)
+    }
+    p.out.push_bytes([0xff, 0xd9])
+    p.out
+}
+
+priv fn count_block(d: [u8], mut b: Bits, dc: view Codes, ac: view Codes, mut seen: Vec<Vec<u64>>, c: u64) fails { Damaged } {
+    let s = symbol(d, mut b, dc)?
+    seen[c][s] += 1
+    let _ = take(d, mut b, s & 15)
+    let k: u64 = 1
+    while k < 64 {
+        let rs = symbol(d, mut b, ac)?
+        seen[2 + c][rs] += 1
+        if (rs & 15) == 0 {
+            if rs != 0xf0 { break }
+            k += 16
+            continue
+        }
+        let _ = take(d, mut b, rs & 15)
+        k += (rs >> 4) + 1
+    }
+}
+
+priv fn copy_block(d: [u8], mut b: Bits, dc: view Codes, ac: view Codes, mut p: Packer, to_dc: view Fit, to_ac: view Fit) fails { Damaged } {
+    let s = symbol(d, mut b, dc)?
+    p.put(to_dc.code[s].to_u64(), to_dc.size[s].to_u64())
+    p.put(take(d, mut b, s & 15), s & 15)
+    let k: u64 = 1
+    while k < 64 {
+        let rs = symbol(d, mut b, ac)?
+        p.put(to_ac.code[rs].to_u64(), to_ac.size[rs].to_u64())
+        if (rs & 15) == 0 {
+            if rs != 0xf0 { break }
+            k += 16
+            continue
+        }
+        p.put(take(d, mut b, rs & 15), rs & 15)
+        k += (rs >> 4) + 1
+    }
+}
