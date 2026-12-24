@@ -77,6 +77,9 @@ node --test 'web/**/*.test.mjs'                 # test the admin's scripts
 tests/smoke.sh build/phos                       # test the whole thing from outside, or an image
 ```
 
+Some server tests let a disk fail at every single step. If they time out on your machine, give them more than the usual
+30 seconds: `BLOOD_TEST_TIMEOUT_MS=180000 blood test`.
+
 [Architecture](docs/architecture.md) says where things are.
 
 ## Limits

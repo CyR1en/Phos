@@ -75,7 +75,10 @@ jobs:
           git diff --exit-code package.lock
 
       - run: blood check
+      # Some tests let a disk fail at every single step. Here they need longer than the usual 30 seconds.
       - run: blood test
+        env:
+          BLOOD_TEST_TIMEOUT_MS: 180000
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
