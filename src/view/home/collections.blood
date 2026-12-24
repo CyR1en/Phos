@@ -3,6 +3,9 @@ namespace phos.view
 /// As many full-screen covers as a visitor is asked to pass when the owner has not chosen any.
 priv const UNASKED: u64 = 6
 
+/// A name longer than this, in the size of the type, can need more than the window on a phone.
+const ENDLESS: f64 = 120.0
+
 /// Categories and galleries as full-screen photographs that slide over one another.
 pub fn collections_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library) {
     let items: Vec<phos.CollectionItem> = []
@@ -58,7 +61,9 @@ priv fn home_panel(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, one:
 }
 
 priv fn home_cover(mut h: http.HtmlBuf, p: phos.Photo, href: str, slug: str, name: str, text: str, n: u64) {
-    h.raw("<li class=\"stack__item\"><a class=\"stack__panel on-photo\" href=\"${esc(href)}\"${bright(p)} style=\"--tone:${p.tone};--shade:${home_shade(p)};--bright:${num(luma_words(p))};--bright-tall:${num(luma_foot(p))};--lift:${num(lift(p))}\">")
+    // Such a panel grows, so it cannot stand still while the next one slides over it.
+    let long = if run_length(name) > ENDLESS { " stack__item--long" } else { "" }
+    h.raw("<li class=\"stack__item$long\"><a class=\"stack__panel on-photo\" href=\"${esc(href)}\"${bright(p)} style=\"--tone:${p.tone};--shade:${home_shade(p)};--bright:${num(luma_words(p))};--bright-tall:${num(luma_foot(p))};--lift:${num(lift(p))}\">")
     // The gallery page gives its first photo the same name, so the browser carries one into the other.
     h.raw("<span class=\"stack__cover\" style=\"view-transition-name:${cover_name(slug)}\">")
     img(mut h, p, Img { sizes: covering(p, 45.0), class: "stack__photo", alt: .Some("") })

@@ -27,9 +27,9 @@ fits, whichever is less. The server knows how wide each letter is and works out 
 two, on three (`src/view/fit.blood`), so no script measures anything and nothing jumps. A long headline is
 set smaller, and the photo gets darker behind it as far up as it reaches.
 
-The names in Collections and the heading over the selected work fill the room they have in the same way.
-Other headings are never larger than what keeps their longest word on one line, so `Hochzeitsfotografie`
-stays whole on a phone too.
+Where the words do not fit, nothing is squeezed. The first screen gets taller than the window and scrolls to its
+end, over a photo that stays where it is, and only then does the photo step back. That happens with a lot of text
+on a phone that lies on its side, and with a word that has no end.
 
 ## Galleries
 
@@ -105,6 +105,22 @@ photos. The device emulation in the developer tools enlarges the picture but not
 Commissioner is the typeface of everything there is to read, and Look offers three forms of it. The name of the
 site is set in Playfair Display, beside the logo, and nothing else is. Type is always plain ink.
 
+The names in Collections and the heading over the selected work fill the room they have, like the headline of the
+first screen. Other headings are never larger than what keeps their longest word on one line, so
+`Unternehmenskommunikation` stays whole on the smallest phone.
+
+There is a least size for everything: headings are never smaller than the text around them, and nothing is smaller
+than 14 px. A word may only break when it is longer than 15 times the size of its letters, which no ordinary word is.
+Then it takes the lines it needs, and its section grows.
+
+Words that do not fit a pinned section leave it. The words of the selected work stand beside the first photo. When
+they are too long for that place they stand above the photos instead and scroll by, and the photos start to travel
+once they have passed. A name without an end in Collections makes its panel taller, and that one scrolls by too.
+
+The buttons under the quotes stand close to the quote that is shown, however long the others are. The space changes
+while one quote gives way to the next, and what a visitor reads further down does not move. Without JavaScript there
+are no buttons, and the longest quote sets the height.
+
 ## How pages adapt
 
 | When | Then |
@@ -115,5 +131,6 @@ site is set in Playfair Display, beside the logo, and nothing else is. Type is a
 | Look is set to calm | Gentle fades stay. Travel and pinned sections go |
 | The device asks for less transparency, or glass is set to solid | Glass becomes an opaque surface |
 | The browser has no scroll-driven animations | A small script moves the first screen and the scenes. Other sections stand still |
+| Words do not fit the window | The first screen gets taller, and the words of the selected work stand above its photos |
 | JavaScript is off | All photos, words and links are there |
 | A photo is not loaded yet | Its blurred version and colour hold the place |

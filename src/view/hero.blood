@@ -49,6 +49,37 @@ pub fn hero_company(site: phos.Site, lib: phos.Library, first: str) -> Vec<str> 
     out
 }
 
+/// On which phones the words can need more room than the window has: ` data-tall="low"` on one that lies on its side,
+/// `"all"` on any. hero.css lets the first screen scroll to its end there before the photo steps back. This adds up roughly
+/// what stands on a phone of 320 by 568 points, in points, and rather a little too much than too little.
+priv fn tall(site: phos.Site, ask: Ask, heading: str) -> str {
+    let words = site.home.hero
+    let size = std.num.max(24.0, 32.0 * calm(heading, 14.0, 0.5))
+    let buttons: Vec<f64> = []
+    for label in [words.primary.clone(), words.secondary.clone()] { if label != "" { buttons.push(run_length(label) * 17.8 + 56.0) } }
+    let lying = {
+        let text = lines_in_room(words.text, 23.0).to_f64() * 24.0
+        let act = stand(buttons, 518.0)
+        // A short pair of buttons stands beside the text.
+        let beside = act < 60.0 && stand(buttons, 250.0) < 60.0
+        lines_in_room(heading, 518.0 / size).to_f64() * size * 1.05 + if beside { std.num.max(text, act) } else { text + act + 12.0 }
+    }
+    let upright = {
+        let name = (sign_room(site, ask).wide * 20.0 / 280.0).ceil() * 22.0
+        // A long text scrolls in its own place there.
+        let text = std.num.min(lines_in_room(words.text, 16.5).to_f64() * 22.0, 170.0)
+        name + lines_in_room(heading, 16.4).to_f64() * 19.0 + text + stand(buttons, 280.0)
+    }
+    if upright > 350.0 { " data-tall=\"all\"" } else if lying > 140.0 { " data-tall=\"low\"" } else { "" }
+}
+
+/// How high buttons of these widths stand in a line of `room`.
+priv fn stand(buttons: Vec<f64>, room: f64) -> f64 {
+    let run = 0.0
+    for wide in buttons { run += wide + 12.0 }
+    if buttons.is_empty() { 0.0 } else if run - 12.0 <= room { 52.0 } else { buttons.len().to_f64() * 64.0 - 12.0 }
+}
+
 /// The first screen of the home page.
 pub fn hero(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask) {
     let words = site.home.hero
@@ -58,6 +89,8 @@ pub fn hero(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask) {
     h.raw("<section class=\"hero\" data-hero data-section=\"hero\" data-effect=\"")
     h.raw(if moves { "step-back" } else { "still" })
     h.raw("\"")
+    let heading = if words.heading == "" { site.identity.name } else { words.heading }
+    h.raw(tall(site, ask, heading))
     if find(lib, first) is .Some(p) {
         h.raw(" style=\"--r:${num(ratio(p))};--fx:${num(p.focus_x / 100.0)};--fy:${num(p.focus_y / 100.0)};--tone:${p.tone}\"")
     }
@@ -69,15 +102,15 @@ pub fn hero(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask) {
         h.raw("<div class=\"hero__first\">\n")
     }
     if find(lib, first) is .Some(p) {
-        h.raw("<a class=\"hero__print\" tabindex=\"-1\" data-sky=\"${sky(p)}\" style=\"--scrim:${num(scrim_for(words.dim, luma_words(p)))};--scrim-tall:${num(scrim_for(words.dim, luma_foot(p)))};--glare:${num(glare(luma_words(p)))};--glare-tall:${num(glare(luma_foot(p)))};--veil:${num(sky_veil(p))}\"${view_attrs(p, "")}>")
+        h.raw("<div class=\"hero__sky\"><a class=\"hero__print\" tabindex=\"-1\" data-sky=\"${sky(p)}\" style=\"--scrim:${num(scrim_for(words.dim, luma_words(p)))};--scrim-tall:${num(scrim_for(words.dim, luma_foot(p)))};--glare:${num(glare(luma_words(p)))};--glare-tall:${num(glare(luma_foot(p)))};--veil:${num(sky_veil(p))}\"${view_attrs(p, "")}>")
         // A phone with three dots to the pixel gets about two of them: the difference cannot be seen, and it is half the bytes.
         img(mut h, p, Img { sizes: covering(p, 60.0), eager: true })
-        h.raw("</a>\n")
+        h.raw("</a></div>\n")
     }
-    // The logo and the name once more, out of sight: they keep their own room free, however tall they are.
-    h.raw("<div class=\"hero__words wrap\">\n<span${sign_attrs(site, ask, "hero__mast")} aria-hidden=\"true\">")
+    // The logo and the name once more, out of sight: they keep their own room free, however tall they are. The heading does the
+    // same in its least size.
+    h.raw("<div class=\"hero__words wrap\" data-heading=\"${esc(heading)}\" style=\"${shape(heading)}\">\n<span${sign_attrs(site, ask, "hero__mast")} aria-hidden=\"true\">")
     sign(mut h, site, ask)
-    let heading = if words.heading == "" { site.identity.name } else { words.heading }
     h.raw("</span>\n<h1 class=\"hero__title\"><span class=\"display\"${fitted(heading)}>")
     h.text(heading)
     h.raw("</span></h1>\n")

@@ -122,3 +122,29 @@ test "a home page with forty categories shows a few covers and a way to the rest
     assert chosen.split("class=\"stack__item\"").len() == 13
     assert !chosen.contains("See all galleries")
 }
+
+priv fn work(heading: str, text: str) -> str {
+    page(phos.Home { work: phos.Work { heading: heading.clone(), text: text.clone() }, sections: only("work") })
+}
+
+test "selected work tells the style sheet how high its words stand" {
+    let html = work("", "")
+    // The words stand beside the photos when both together are lower than the place there.
+    assert html.contains(";--head:min(2.07rem*") && html.contains(";--body:0rem\"")
+    let text = "Photographs from the last two years. ".repeat(12)
+    let long = work("Everything we saw between the first snow and the last", text)
+    assert long.contains(";--head:${phos.view.height_in("Everything we saw between the first snow and the last", "2.25rem", "2.07rem", 11.5, 34.0)};--body:min(max(var(--step-lede)*1.38*")
+    // Much text is set in two columns once it stands above them.
+    assert long.contains("work__text work__text--much lede quiet") && !work("", "Short.").contains("work__text--much")
+}
+
+test "words without an end are marked, and ordinary long ones are not" {
+    assert work("W".repeat(500), "").contains("work__heading--long")
+    assert !work("Unternehmenskommunikation und Hochzeitsfotografie", "").contains("work__heading--long")
+    let endless = library()
+    endless.categories[0].name = "W".repeat(200)
+    let html = phos.view.home(phos.Site { home: phos.Home { sections: only("collections") } }, endless, phos.view.Ask { path: "/" })
+    // Only the panel that grows stops standing still.
+    assert html.count("stack__item--long") == 1
+    assert !page(phos.Home { sections: only("collections") }).contains("stack__item--long")
+}

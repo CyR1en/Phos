@@ -37,8 +37,9 @@ hr{border:0;border-top:1px solid var(--line)}
 .head{--size:var(--step-head);font-size:var(--size);font-weight:340;font-variation-settings:"FLAR" calc(var(--flar)*.6),"VOLM" var(--volm);letter-spacing:-.022em;line-height:1.08}
 .lede{--size:var(--step-lede);font-size:var(--size);font-weight:360;letter-spacing:-.011em;line-height:1.38}
 /* A word never breaks because the type is too large for it. --word is how wide the longest one runs at a size of 1, from
-   `longest_word` in fit.blood, --room-w how wide its line is, --size how large the heading would like to be. */
-.whole{font-size:min(var(--size),calc(var(--room-w,(100vw - var(--gutter)*2))/var(--word,1)))}
+   `longest_word` in fit.blood, --room-w how wide its line is, --size how large the heading would like to be. Below 14 points
+   nobody reads it, so there it does break. */
+.whole{font-size:max(14px,min(var(--size),calc(var(--room-w,(100vw - var(--gutter)*2))/var(--word,1))))}
 .mark{font:400 var(--step-mark)/1.3 var(--font);letter-spacing:.005em;font-variant-numeric:tabular-nums}
 .quiet{color:var(--ink-2)}
 .prose{max-width:34em}

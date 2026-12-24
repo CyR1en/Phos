@@ -1,5 +1,8 @@
 namespace phos.view
 
+/// A text with more letters than this is set in two columns where it stands above the photos.
+priv const MUCH: u64 = 320
+
 /// Selected photographs hung from one line, like prints drying in a darkroom.
 pub fn work_section(mut h: http.HtmlBuf, home: phos.Home, lib: phos.Library) {
     let ids = if home.work.photos.is_empty() { home_mixed(lib, home.hero.photos, 8) } else { home.work.photos.clone() }
@@ -22,15 +25,19 @@ pub fn work_section(mut h: http.HtmlBuf, home: phos.Home, lib: phos.Library) {
     if shown == 0 { return }
     run = run + 60.0
 
-    h.raw("<section class=\"work\" aria-labelledby=\"work-heading\" style=\"--sum:${num(sum)};--count:$shown\"><div class=\"work__stage\"><div class=\"work__scroller\" tabindex=\"0\" role=\"group\" aria-labelledby=\"work-heading\"><div class=\"work__strip\">")
     let heading = if home.work.heading == "" { "Selected work" } else { home.work.heading.clone() }
+    // How high the words stand, with the heading at the least size that still looks like one. home.css weighs that against the
+    // room beside the photos, and puts the words above them when it is not enough.
+    let head = height_in(heading, "2.25rem", "2.07rem", 11.5, 34.0)
+    let body = height_in(home.work.text, "var(--step-lede)", "var(--step-lede)*1.38", 17.0, 24.0)
+    h.raw("<section class=\"work\" aria-labelledby=\"work-heading\" style=\"--sum:${num(sum)};--count:$shown;--head:$head;--body:$body\"><div class=\"work__stage\"><div class=\"work__scroller\" tabindex=\"0\" role=\"group\" aria-labelledby=\"work-heading\"><div class=\"work__strip\">")
     // About how high the text stands: what is left is for the heading.
     let lines = home.work.text.len() / 58 + 1
     let say = if home.work.text == "" { "" } else { " style=\"--say:${num(lines.to_f64() * 2.15 + 1.25)}rem\"" }
-    h.raw("<div class=\"work__lead\"$say><h2 class=\"work__heading display\" id=\"work-heading\"${fitted_name(heading)}>")
+    h.raw("<div class=\"work__lead\"$say><h2 class=\"work__heading${if run_length(heading) > ENDLESS { " work__heading--long" } else { "" }} display\" id=\"work-heading\"${fitted_name(heading)}>")
     h.text(heading)
     h.raw("</h2>")
-    if home.work.text != "" { h.elem("p", [("class", "work__text lede quiet")], home.work.text) }
+    if home.work.text != "" { h.elem("p", [("class", if home.work.text.len() > MUCH { "work__text work__text--much lede quiet" } else { "work__text lede quiet" })], home.work.text) }
     h.raw("</div><ul class=\"work__frames\" data-view-set=\"work\">")
     let at = lead
     let i: u64 = 0

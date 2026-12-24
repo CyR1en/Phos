@@ -27,10 +27,12 @@ function followFocus(work) {
     // Where the strip scrolls by itself, snapping would pull it back to the photo before.
     if (getComputedStyle(stage).position !== 'sticky') return e.target.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'instant' })
     const at = e.target.getBoundingClientRect(), along = at.left + at.width / 2 - strip.getBoundingClientRect().left
-    const travel = strip.offsetWidth - innerWidth, runway = work.offsetHeight - innerHeight
+    // Words that stand above the photos have to pass first.
+    const over = Math.max(0, stage.offsetHeight - innerHeight)
+    const travel = strip.offsetWidth - innerWidth, runway = work.offsetHeight - innerHeight - over
     if (travel <= 0) return
     const part = Math.min(1, Math.max(0, (along - innerWidth / 2) / travel))
-    scrollTo({ top: work.getBoundingClientRect().top + scrollY + part * runway, behavior: 'smooth' })
+    scrollTo({ top: work.getBoundingClientRect().top + scrollY + over + part * runway, behavior: 'smooth' })
   })
 }
 
@@ -178,23 +180,77 @@ function rake(lit) {
   addEventListener('resize', () => { clearTimeout(later); later = setTimeout(both, 160) }, { passive: true })
 }
 
-// Quotes scroll sideways by themselves. This adds the buttons.
+// Quotes scroll sideways by themselves. This adds the buttons, and gives the section the height of the quote that is shown,
+// where the page alone keeps room for the tallest. The height follows the turn, whether a finger or a button moves it, so there
+// is nothing to time, and a turn without motion is a single step. The list itself keeps its size, or browsers stop scrolling
+// it: what lies below the quote is clipped, and what comes after moves up. Room that the least height of the section has
+// anyway stays free, so that the buttons keep their place under quotes of ordinary length.
 function turn(words) {
   const list = words.querySelector('.words__list'), items = [...list.children], bar = words.querySelector('.words__turn')
   if (items.length < 2 || !bar) return
   bar.hidden = false
+  words.classList.add('is-turning')
   const buttons = [...bar.querySelectorAll('[data-turn]')]
-  let frame = 0
+  let frame = 0, tall = [], most = 0, less = 0
+  // The quote a turn began with, how far above the window its beginning was, and how much of that has been made up.
+  let from = 0, above = null, made = 0
+  // Somebody who comes back is put where they were by the browser, usually before this runs. That place was measured with the
+  // quote they had chosen, so it is chosen again, and the page does not move with the height until they touch it.
+  let back = performance.getEntriesByType('navigation')[0]?.type !== 'navigate'
+  for (const touch of ['wheel', 'pointerdown', 'keydown']) addEventListener(touch, () => { back = false }, { passive: true, once: true })
+  const place = () => Math.min(items.length - 1, Math.max(0, list.scrollLeft / (list.clientWidth || 1)))
+  const set = at => {
+    const i = Math.floor(at), next = tall[i + 1] ?? tall[i]
+    less = Math.max(0, most - tall[i] - (next - tall[i]) * (at - i))
+    bar.style.marginTop = -less.toFixed(2) + 'px'
+    list.style.clipPath = less ? `inset(0 0 ${less.toFixed(2)}px)` : ''
+  }
   const draw = () => {
     frame = 0
-    const now = Math.round(list.scrollLeft / (list.clientWidth || 1))
+    const at = place(), now = Math.round(at)
     buttons[0].setAttribute('aria-disabled', now === 0)
     buttons[1].setAttribute('aria-disabled', now === items.length - 1)
+    if (at !== from) above ??= Math.max(0, -list.getBoundingClientRect().top)
+    set(at)
+    // Somebody at the end of a long quote has its beginning above the window. The next one comes in from its own beginning.
+    if (above) {
+      const to = (above + innerHeight * .12) * Math.min(1, Math.abs(at - from))
+      scrollBy({ top: made - to, behavior: 'instant' })
+      made = to
+    }
+    if (Math.abs(at - now) < .01) {
+      if (from !== now) try { history.replaceState({ ...history.state, quote: now }, '') } catch {}
+      from = now; above = null; made = 0
+    }
+  }
+  const measure = () => {
+    const before = most - less, root = document.documentElement
+    // Browsers move the page along by themselves, but not all of them.
+    root.style.overflowAnchor = 'none'
+    requestAnimationFrame(() => { root.style.overflowAnchor = '' })
+    words.style.setProperty('--least', '0px')
+    const look = getComputedStyle(words), box = list.getBoundingClientRect()
+    most = box.height
+    const rest = box.top - words.firstElementChild.getBoundingClientRect().top + bar.getBoundingClientRect().height + parseFloat(look.paddingTop) + parseFloat(look.paddingBottom)
+    words.style.setProperty('--least', Math.max(0, Math.min(most, parseFloat(look.minHeight) - rest)).toFixed(2) + 'px')
+    tall = items.map(i => i.getBoundingClientRect().height)
+    set(place())
+    // Whoever is reading further down does not notice.
+    if (box.top < 0 && !back) scrollBy({ top: most - less - (before || most), behavior: 'instant' })
   }
   list.addEventListener('scroll', () => { frame ||= requestAnimationFrame(draw) }, { passive: true })
   for (const b of buttons) b.addEventListener('click', () => {
-    const now = Math.round(list.scrollLeft / list.clientWidth), to = Math.min(items.length - 1, Math.max(0, now + +b.dataset.turn))
+    const to = Math.min(items.length - 1, Math.max(0, Math.round(place()) + +b.dataset.turn))
     list.scrollTo({ left: to * list.clientWidth, behavior: still() ? 'auto' : 'smooth' })
   })
+  // It measures once now, and again when the type arrives or the window changes.
+  const seen = new ResizeObserver(measure)
+  items.forEach(i => seen.observe(i.firstElementChild))
+  addEventListener('resize', measure, { passive: true })
+  if (back && history.state?.quote > 0) {
+    from = Math.min(items.length - 1, history.state.quote)
+    list.scrollTo({ left: from * list.clientWidth, behavior: 'instant' })
+  }
+  measure()
   draw()
 }

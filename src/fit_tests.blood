@@ -75,3 +75,46 @@ test "a long text gets smaller step by step, down to a limit" {
     }
     assert before == 0.5
 }
+
+test "an ordinary long word stays whole, and only a longer one is cut" {
+    for word in ["Hochzeitsfotografie", "Unternehmenskommunikation", "Familienfotografinnen"] {
+        assert pieces_of(word).len() == 1 && pieces_of("$word und $word").len() == 3
+    }
+    // The heading's own size follows from the whole word.
+    assert run_length("Unternehmenskommunikation") > 11.0 && longest_word("Fotos und Unternehmenskommunikation") == longest_word("Unternehmenskommunikation")
+    // A word without an end counts as pieces, and none of them is wider than a phone.
+    for word in ["W".repeat(500), "x".repeat(80), "abc${"W".repeat(200)}"] {
+        let pieces = pieces_of(word)
+        assert pieces.len() > 2
+        for p in pieces { assert p.ink <= WHOLE }
+    }
+    assert pieces_of("Eins Unternehmenskommunikation, zwei").len() == 3
+}
+
+test "how high a text stands, for the style sheet to weigh" {
+    // One line is one line high in any room.
+    assert height_in("Work", "2rem", "2.2rem", 8.0, 30.0) == "min(2.2rem*1)"
+    assert height_in("", "2rem", "2.2rem", 8.0, 30.0) == "0rem" && height_in(" \n", "2rem", "2.2rem", 8.0, 30.0) == "0rem"
+    // More lines are only the answer where the room is too narrow for fewer.
+    let two = height_in("Light finds you", "2rem", "2.2rem", 4.0, 30.0)
+    assert two.starts_with("min(max(2.2rem*1,(2rem*") && two.contains(" - var(--room))*99)") && two.ends_with("2.2rem*3)")
+    // A text without an end has a height too.
+    assert height_in("W".repeat(500), "2rem", "2.2rem", 11.5, 34.0).ends_with(")")
+}
+
+test "a longer text or a narrower room never takes fewer lines" {
+    assert lines_in_room("", 20.0) == 0 && lines_in_room("  ", 20.0) == 0 && lines_in_room("Light", 20.0) == 1
+    let before: u64 = 0
+    for n in 1..30 {
+        let text = "some words ".repeat(n)
+        let now = lines_in_room(text, 20.0)
+        assert now >= before && lines_in_room(text, 12.0) >= now
+        before = now
+    }
+    assert before > 6
+}
+
+test "the unseen heading has the shape of the one that is seen" {
+    let text = "Unscripted moments and timeless photographs of people in love"
+    assert fitted(text).starts_with(" style=\"${shape(text)};--fit:")
+}

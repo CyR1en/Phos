@@ -20,15 +20,16 @@ function spill(canvas, tone) {
 export default function hero(root) {
   if (root.dataset.ready !== undefined) return
   root.dataset.ready = ''
-  const stage = root.querySelector('.hero__stage'), steps = root.dataset.effect === 'step-back'
+  const stage = root.querySelector('.hero__stage'), sky = root.querySelector('.hero__sky'), steps = root.dataset.effect === 'step-back'
   if (steps && !still.matches) photos(root)
   if (steps) spill(root.querySelector('.hero__spill'), root.style.getPropertyValue('--tone').trim())
   let near = false, frame = 0, x = 0, y = 0, toX = 0, toY = 0
 
   const drive = () => {
     root.toggleAttribute('data-drive', !still.matches)
-    const way = root.offsetHeight - stage.offsetHeight
-    if (way > 0) root.style.setProperty('--t', Math.min(1, Math.max(0, -root.getBoundingClientRect().top / way)).toFixed(4))
+    // A first screen that is taller than the window scrolls to its end first.
+    const way = root.offsetHeight - stage.offsetHeight, over = stage.offsetHeight - sky.offsetHeight
+    if (way > 0) root.style.setProperty('--t', Math.min(1, Math.max(0, (-root.getBoundingClientRect().top - over) / way)).toFixed(4))
   }
   const tick = () => {
     frame = 0

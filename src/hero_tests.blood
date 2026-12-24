@@ -87,3 +87,40 @@ test "a name cannot end or hide the page's structured data" {
     assert html.contains("application/ld+json")
     assert html.contains("\\u003c!--\\u003cscript>") && !html.contains("<!--<script")
 }
+
+/// What the first screen says about words that can need more room than a phone has.
+priv fn room(heading: str, text: str, primary: str, secondary: str) -> str {
+    let site = phos.Site {}
+    site.home.hero.heading = heading.clone()
+    site.home.hero.text = text.clone()
+    site.home.hero.primary = primary.clone()
+    site.home.hero.secondary = secondary.clone()
+    let html = page(site, library(), "")
+    if html.contains(" data-tall=\"all\"") { "all" } else if html.contains(" data-tall=\"low\"") { "low" } else { "" }
+}
+
+test "a first screen that needs more than the window scrolls to its end before the photo steps back" {
+    let long = "Unscripted moments and timeless photographs of people in love, from the mountains to the sea"
+    let text = "Two photographers for weddings, families and quiet days. ".repeat(3)
+    assert room("Light finds you", "Wedding and portrait photography.", "View work", "Contact") == ""
+    // Only a phone on its side is too low for these.
+    assert room(long, text, "View work", "Contact") == "low"
+    assert room("Light finds you", "", "See every photograph of last summer", "Ask about a date in the mountains") == "low"
+    // And no phone is high enough for a word without an end.
+    assert room("W".repeat(500), text, "View work", "Contact") == "all"
+}
+
+test "the heading keeps its own room free, in its words and out of sight" {
+    let site = phos.Site {}
+    site.home.hero.heading = "\"Light\" <finds> & you"
+    let html = page(site, library(), "")
+    let shape = phos.view.shape(site.home.hero.heading)
+    assert html.contains("<div class=\"hero__words wrap\" data-heading=\"&quot;Light&quot; &lt;finds&gt; &amp; you\" style=\"$shape\">")
+    // Without a heading of its own the page shows the name.
+    site.home.hero.heading = ""
+    site.identity.name = "Ada & Co"
+    assert page(site, library(), "").contains(" data-heading=\"Ada &amp; Co\"")
+    // The photo has a place of its own, so it can stay in the window while the words scroll.
+    assert html.contains("<div class=\"hero__sky\"><a class=\"hero__print\"")
+    assert !page(site, phos.Library {}, "").contains("hero__sky")
+}

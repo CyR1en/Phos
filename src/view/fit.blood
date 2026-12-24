@@ -13,9 +13,14 @@ priv struct Piece {
 
 /// A little more than the letters need, for the ones that come from another typeface.
 priv const SPARE: f64 = 1.03
-/// A longer word may break anywhere, or it alone would make the others tiny.
+/// The same for text that is set a little wider than `.display`.
+priv const LOOSE: f64 = 1.07
+/// A word this long still fits a phone 320 points wide at the size of the text around it, so it stays whole. A longer one
+/// would make the others tiny: it may break anywhere, in pieces of about `LONG`.
+priv const WHOLE: f64 = 15.0
 priv const LONG: f64 = 11.0
 priv const MOST_LINES: u64 = 20
+priv const STEPS: u64 = 6
 
 /// The `style` of a headline, starting with a space. The style sheet says how much room there is: `--room-w` by `--room-h`,
 /// with lines `--lh` high. `--fit` is the largest size at which `text` stays inside. `--m` is how wide a line may become, in
@@ -23,9 +28,13 @@ priv const MOST_LINES: u64 = 20
 /// that and `--free` does not. `--calm` makes a long text smaller before it has to be.
 pub fn fitted(text: str) -> str {
     let pieces = pieces_of(text)
-    let measure = std.num.max(9.0, least(pieces, 3) * SPARE)
-    " style=\"--m:${num(measure)};--calm:${num(calm(text, 14.0, 0.5))};--fit:${best_size(pieces, measure)};--free:${best_size(pieces, 1.0e9)}\""
+    " style=\"${shape(text)};--fit:${best_size(pieces, measure(pieces))};--free:${best_size(pieces, 1.0e9)}\""
 }
+
+/// Only `--m` and `--calm`, for the `style` of whatever has to take the same shape.
+pub fn shape(text: str) -> str { "--m:${num(measure(pieces_of(text)))};--calm:${num(calm(text, 14.0, 0.5))}" }
+
+priv fn measure(pieces: Vec<Piece>) -> f64 { std.num.max(9.0, least(pieces, 3) * SPARE) }
 
 /// The same for a name that may take as many lines as it needs: only `--free`.
 pub fn fitted_name(text: str) -> str { " style=\"--free:${best_size(pieces_of(text), 1.0e9)}\"" }
@@ -44,9 +53,31 @@ priv fn best_size(pieces: Vec<Piece>, most: f64) -> str {
     "max(${std.text.join(sizes, ",")})"
 }
 
+/// The other way round: how high `text` stands in lines that are `--room` wide, set in type of the size `size` with lines
+/// `line` high, both as the style sheet writes a length. The room is between `narrow` and `wide`, in the size of the type,
+/// and where it lies between two of the widths that were tried, the result is rather a line too high than one too low.
+pub fn height_in(text: str, size: str, line: str, narrow: f64, wide: f64) -> str {
+    let pieces = pieces_of(text)
+    if pieces.is_empty() { return "0rem" }
+    let heights: Vec<str> = []
+    let lines: u64 = 0
+    for step in 0..STEPS + 1 {
+        let now = lines_at(pieces, (wide - (wide - narrow) * step.to_f64() / STEPS.to_f64()) / LOOSE)
+        if now == lines { continue }
+        // Where the room is too narrow for these lines the second length is huge, and one of the next heights is the least.
+        if lines > 0 { heights.push("max($line*$lines,($size*${num(least(pieces, lines) * LOOSE)} - var(--room))*99)") }
+        lines = now
+    }
+    heights.push("$line*$lines")
+    "min(${std.text.join(heights, ",")})"
+}
+
+/// How many lines a text takes at a width of `room`, in the size of its type.
+pub fn lines_in_room(text: str, room: f64) -> u64 { if text.trim() == "" { 0 } else { lines_at(pieces_of(text), room / LOOSE) } }
+
 /// For the `style` of a heading: `--word` is how wide its longest word runs, in the size of the type. `.whole` in base.css
 /// makes the type no larger than what lets that word stay on one line. Some headings are set a little wider than `.display`.
-pub fn longest_word(text: str) -> str { "--word:${num(std.num.max(least(pieces_of(text), 1000) * 1.07, 1.0))}" }
+pub fn longest_word(text: str) -> str { "--word:${num(std.num.max(least(pieces_of(text), 1000) * LOOSE, 1.0))}" }
 
 /// How wide `text` runs on one line, in the size of the type.
 pub fn run_length(text: str) -> f64 { std.num.max(least(pieces_of(text), 1) * SPARE, 1.0) }
@@ -62,9 +93,13 @@ pub fn calm(text: str, from: f64, least_of_all: f64) -> f64 {
 priv fn pieces_of(text: str) -> Vec<Piece> {
     let out: Vec<Piece> = []
     let word: f64 = 0.0
+    // How many pieces of the word are in `out` already.
+    let cut: u64 = 0
     for c in text.chars() {
         let code = c.to_u64()
         if code <= 32 {
+            word = joined(mut out, word, cut)
+            cut = 0
             if word > 0.0 { out.push(Piece { ink: word, gap: run_of(32) }) }
             word = 0.0
             continue
@@ -78,17 +113,31 @@ priv fn pieces_of(text: str) -> Vec<Piece> {
         // Chinese and Japanese break between any two characters.
         let alone = code >= 0x2e80 && !closes
         if word > 0.0 && (alone || word > LONG) {
+            if alone { word = joined(mut out, word, cut) }
             out.push(Piece { ink: word, gap: 0.0 })
             word = 0.0
+            cut = if alone { 0 } else { cut + 1 }
         }
         word += run_of(code)
         if alone || code == 45 || code == 0x2013 || code == 0x2014 {
+            if !alone { word = joined(mut out, word, cut) }
             out.push(Piece { ink: word, gap: 0.0 })
             word = 0.0
+            cut = 0
         }
     }
+    word = joined(mut out, word, cut)
     if word > 0.0 { out.push(Piece { ink: word, gap: 0.0 }) }
     out
+}
+
+/// A word that has ended, with the piece that was cut off before anybody knew that it ends so soon.
+priv fn joined(mut out: Vec<Piece>, word: f64, cut: u64) -> f64 {
+    if cut != 1 { return word }
+    let .Some(first) = (try out.pop()).ok() else { return word }
+    if first.ink + word <= WHOLE { return first.ink + word }
+    out.push(first)
+    word
 }
 
 /// The least width in which the pieces take no more than `lines` lines.

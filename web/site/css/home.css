@@ -21,7 +21,9 @@
       animation-timeline: --intro;
       animation-range: entry calc(28% + var(--i) / var(--n) * 44%) entry calc(52% + var(--i) / var(--n) * 44%);
     }
-    html[data-motion="full"] .intro { height: 230svh; }
+    /* The stage stands still for 130svh, whatever its height. One that is taller than the window goes on developing as it
+       moves on, so every line is there by the time it comes into view. */
+    html[data-motion="full"] .intro::after { content: ""; display: block; height: 130svh; }
     html[data-motion="full"] .intro__stage { position: sticky; top: 0; }
     html[data-motion="full"] .intro__text span {
       animation-range: contain calc(var(--i) / var(--n) * 62% - 8%) contain calc(var(--i) / var(--n) * 62% + 18%);
@@ -39,8 +41,10 @@
 /* The line. */
 .work__strip::before { content: ""; position: absolute; z-index: 1; inset-inline: 0; top: var(--top); height: 1px; background: var(--ink); opacity: .8; }
 .work__lead { flex: none; scroll-snap-align: start; box-sizing: border-box; width: min(78vw, 34rem); padding-inline-end: 1.5rem; align-self: flex-end; padding-block-end: 2.6rem; }
-/* As large as looks good or as fits, whichever is less: see `fitted_name` in fit.blood. */
-.work__heading { --lh: .92; --size: clamp(3.4rem, 8.4vw, 9.5rem); --room-w: calc(min(78vw, 34rem) - 1.5rem); --room-h: 75svh; margin: 0; font-size: min(var(--size), var(--free)); line-height: var(--lh); letter-spacing: -.03em; }
+/* As large as looks good or as fits, whichever is less: see `fitted_name` in fit.blood. Where nothing fits it is as large as
+   the text around it, and takes the lines it needs. */
+.work__heading { --lh: .92; --size: clamp(3.4rem, 8.4vw, 9.5rem); --room-w: calc(min(78vw, 34rem) - 1.5rem); --room-h: 75svh; margin: 0; font-size: max(1.0625rem, min(var(--size), var(--free))); line-height: var(--lh); letter-spacing: -.03em; }
+.work__heading--long { --lh: 1.1; }
 .work__text { margin: 1.25rem 0 0; max-width: 24em; }
 .work__frames { display: flex; align-items: flex-start; gap: var(--space); margin: 0; padding: 0; list-style: none; }
 .work__frame { --tall: calc(var(--h) * 1svh); flex: none; width: calc(var(--tall) * var(--r)); scroll-snap-align: center; }
@@ -70,16 +74,37 @@
   }
   @media screen and (min-width: 60rem) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
     /* One pixel down is one pixel along: the runway is as long as the strip is wide. */
-    html[data-motion="full"] .work { --long: calc(var(--sum) * 1svh + var(--count) * var(--space) + 58vw); height: max(100svh, calc(var(--long) - 100vw + 100svh)); padding-block: 0; }
+    html[data-motion="full"] .work { --long: calc(var(--sum) * 1svh + var(--count) * var(--space) + 58vw); min-height: max(100svh, calc(var(--long) - 100vw + 100svh)); padding-block: 0; }
     html[data-motion="full"] .work__stage { position: sticky; top: 0; height: 100svh; overflow: clip; }
     html[data-motion="full"] .work__scroller { height: 100%; overflow: visible; }
     html[data-motion="full"] .work__strip { height: 100%; padding-block-end: 12svh; animation: work-travel linear both; animation-timeline: --work; animation-range: contain 0% contain 100%; }
     html[data-motion="full"] .work__lead { width: 46vw; }
     /* Between the line and the foot of the window, with what the text leaves of it. */
-    html[data-motion="full"] .work__heading { --room-w: calc(46vw - 1.5rem); --room-h: max(4rem, 75svh - 2.6rem - var(--say, 0rem)); }
+    html[data-motion="full"] .work__heading { --room-w: var(--room); --room-h: max(2.07rem, min(75svh - 2.6rem - var(--say, 0rem), var(--high) - var(--body))); }
     html[data-motion="full"] .work__img { animation-timeline: --work; animation-range: contain calc(var(--at) - 34%) contain calc(var(--at) + 34%); }
+
+    /* Do the words fit there? --head and --body are how high they stand (work.blood), --high is how high the place is, and
+       --above is 1 when it is not enough. Then the words stand above the line, as they do on a phone, and scroll by like any
+       others. The stage is as much taller, so it comes last in the section and is held by its foot: the photos travel once
+       the words have passed. */
+    html[data-motion="full"] .work { --room: calc(46vw - 1.5rem); --high: calc(75svh - 4.5rem); --dot: 1px; --above: clamp(0, tan(atan2(var(--head) + var(--body) - var(--high), var(--dot))), 1); }
+    @container style(--above: 1) {
+      html[data-motion="full"] .work::before { content: ""; display: block; height: var(--way); }
+      html[data-motion="full"] .work__stage { top: auto; bottom: 0; height: auto; }
+      html[data-motion="full"] .work__strip { display: grid; grid-template: auto 100svh / max-content max-content; height: auto; padding-block: 0; animation-range: contain calc(100% - var(--way)) contain 100%; }
+      html[data-motion="full"] .work__strip::before { position: relative; inset: auto; grid-area: 2 / 1 / 3 / -1; align-self: start; margin: var(--top) calc(-1 * var(--gutter, 1.25rem)) 0; }
+      html[data-motion="full"] .work__lead { grid-area: 1 / 1 / 2 / -1; align-self: start; width: calc(100vw - 2 * var(--gutter, 1.25rem)); padding: var(--section, 8rem) 0 0; }
+      html[data-motion="full"] .work__heading { --size: clamp(3.4rem, 7vw, 8rem); --room-w: calc(100vw - 2 * var(--gutter, 1.25rem)); --room-h: 60svh; }
+      html[data-motion="full"] .work__text { margin-block-start: 2rem; }
+      html[data-motion="full"] .work__text--much { max-width: 52em; columns: 2; column-gap: 4rem; }
+      html[data-motion="full"] .work__frames { grid-area: 2 / 1; padding-block-start: var(--top); }
+      html[data-motion="full"] .work__all { grid-area: 2 / 2; margin-block-end: calc(12svh + 2.2rem); }
+      html[data-motion="full"] .work__img { animation-range: contain calc(100% - var(--way)) contain 100%; }
+    }
+    html[data-motion="full"] .work { --way: max(0px, var(--long) - 146vw); }
   }
 }
+@property --above { syntax: "<number>"; inherits: true; initial-value: 0; }
 @keyframes work-travel { to { transform: translate3d(calc(100vw - 100%), 0, 0); } }
 @keyframes work-drift { from { transform: translate3d(6%, 0, 0); } to { transform: translate3d(-6%, 0, 0); } }
 
@@ -102,10 +127,14 @@
 .stack__soft { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; object-fit: cover; object-position: var(--focus, 50% 50%); opacity: 0; }
 .stack__words { position: relative; z-index: 2; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 1.5rem 3rem; width: 100%; box-sizing: border-box; padding: 0 var(--gutter, 1.25rem) max(6.5rem, 12svh); }
 /* As large as fits next to what the panel says about it, however long it is: see `fitted_name` in fit.blood. */
-.stack__name { --lh: .88; --room-w: calc(100vw - 2 * var(--gutter, 1.25rem) - 21rem); --room-h: 50svh; font-size: max(1rem, min(17rem, 27svh, var(--free))); line-height: var(--lh); letter-spacing: -.045em; }
+.stack__name { --lh: .88; --room-w: calc(100vw - 2 * var(--gutter, 1.25rem) - 21rem); --room-h: 50svh; font-size: max(1.0625rem, min(17rem, 27svh, var(--free))); line-height: var(--lh); letter-spacing: -.045em; }
 .stack__about { display: grid; gap: .5rem; width: 18rem; padding-block-end: 1svh; }
 .stack__text { --room-w: 18rem; margin: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
 .stack__count { font-size: var(--step-small, .875rem); }
+/* A name without an end: the panel is as tall as it takes, with the site's own air above it. */
+.stack__item--long .stack__panel { height: auto; min-height: max(100svh, 30rem); }
+.stack__item--long .stack__words { padding-block-start: var(--section, 8rem); }
+.stack__item--long .stack__name { --lh: 1.1; }
 .stack__more { margin: 0; padding-block: var(--section, 8rem) 0; }
 .stack__all { text-decoration-thickness: 1px; text-underline-offset: .16em; }
 .stack__panel:focus-visible { outline: 2px solid currentColor; outline-offset: -10px; }
@@ -113,14 +142,14 @@
 
 @media (max-width: 59.99rem) {
   .stack__words { grid-template-columns: minmax(0, 1fr); }
-  .stack__name { --room-w: calc(100vw - 2 * var(--gutter, 1.25rem)); --room-h: min(50svh, max(100svh, 30rem) - 19rem); font-size: max(1rem, min(9rem, var(--free))); }
+  .stack__name { --room-w: calc(100vw - 2 * var(--gutter, 1.25rem)); --room-h: min(50svh, max(100svh, 30rem) - 19rem); font-size: max(1.0625rem, min(9rem, var(--free))); }
   .stack__about { width: auto; max-width: 30ch; }
   .stack__text { --room-w: min(30ch, 100vw - 2 * var(--gutter, 1.25rem)); -webkit-line-clamp: 4; }
 }
 /* A phone on its side: the name and what it is about share the width, because there is no height. */
 @media (max-height: 30rem) and (min-width: 40rem) {
   .stack__words { grid-template-columns: minmax(0, 1fr) auto; padding-block-end: 5.5rem; }
-  .stack__name { --room-w: calc(100vw - 2 * var(--gutter, 1.25rem) - 17rem); --room-h: 50svh; font-size: max(1rem, min(25svh, var(--free))); }
+  .stack__name { --room-w: calc(100vw - 2 * var(--gutter, 1.25rem) - 17rem); --room-h: 50svh; font-size: max(1.0625rem, min(25svh, var(--free))); }
   .stack__about { width: 14rem; }
   .stack__text { --room-w: 14rem; -webkit-line-clamp: 7; }
 }
@@ -130,13 +159,15 @@
      the next slides over it, and the item's own `contain` range is exactly that time. */
   /* In a window lower than the panel its foot stays in view, because the words are there. */
   html[data-motion="full"] .stack__panel { position: sticky; top: min(0px, 100svh - 30rem); }
-  html[data-motion="full"] .stack__item:not(:last-child) { height: max(200svh, 60rem); }
-  html[data-motion="full"] .stack__item + .stack__item { margin-block-start: min(-100svh, -30rem); }
+  html[data-motion="full"] .stack__item:not(:last-child, .stack__item--long) { height: max(200svh, 60rem); }
+  html[data-motion="full"] .stack__item:not(.stack__item--long) + .stack__item { margin-block-start: min(-100svh, -30rem); }
+  /* One that is taller than the window scrolls by instead. */
+  html[data-motion="full"] .stack__item--long .stack__panel { position: relative; top: auto; }
   @supports (animation-timeline: view()) and (animation-range: contain 0% contain 100%) {
     html[data-motion="full"] .stack__item { view-timeline: --panel block; }
-    html[data-motion="full"] .stack__item:not(:last-child) .stack__soft { animation: stack-soften linear both; animation-timeline: --panel; animation-range: contain 8% contain 92%; }
-    html[data-motion="full"] .stack__item:not(:last-child) .stack__photo { animation: stack-recede linear both; animation-timeline: --panel; animation-range: contain; }
-    html[data-motion="full"] .stack__item:not(:last-child) .stack__words { animation: stack-leave linear both; animation-timeline: --panel; animation-range: contain 0% contain 55%; }
+    html[data-motion="full"] .stack__item:not(:last-child, .stack__item--long) .stack__soft { animation: stack-soften linear both; animation-timeline: --panel; animation-range: contain 8% contain 92%; }
+    html[data-motion="full"] .stack__item:not(:last-child, .stack__item--long) .stack__photo { animation: stack-recede linear both; animation-timeline: --panel; animation-range: contain; }
+    html[data-motion="full"] .stack__item:not(:last-child, .stack__item--long) .stack__words { animation: stack-leave linear both; animation-timeline: --panel; animation-range: contain 0% contain 55%; }
   }
 }
 @keyframes stack-soften { to { opacity: 1; } }
@@ -172,8 +203,9 @@
 .offer.is-print .offer__text { margin-block-start: 1rem; }
 .offer.is-print .offer__item { padding: 0; }
 .offer.is-print .offer__link { display: block; padding-block: 1.4svh; }
-/* All as large as the longest one can be on one line: --total is how wide that runs, and --rows how many there are. */
-.offer.is-print .offer__name { display: block; width: fit-content; font-size: min(calc((100vw - 2 * var(--gutter, 1.25rem)) / var(--total, 10)), max(2.25rem, calc(50svh / var(--rows, 2))), 13rem); }
+/* All as large as the longest one can be on one line: --total is how wide that runs, and --rows how many there are. One that
+   would make the others small takes more lines instead. */
+.offer.is-print .offer__name { display: block; width: fit-content; font-size: max(1.75rem, min(calc((100vw - 2 * var(--gutter, 1.25rem)) / var(--total, 10)), max(2.25rem, calc(50svh / var(--rows, 2))), 13rem)); }
 .offer.is-print .offer__about { display: block; max-width: 24rem; margin-block-start: .5rem; }
 .offer.is-print .offer__photo { display: none; }
 .offer.is-print .offer__name { transition: opacity 320ms var(--ease-out, ease-out); }
@@ -193,6 +225,14 @@
 .words__list::-webkit-scrollbar { display: none; }
 .words__item { flex: 0 0 100%; scroll-snap-align: start; scroll-snap-stop: always; box-sizing: border-box; }
 .words__figure { display: grid; align-content: start; gap: 2rem clamp(2.5rem, 6vw, 7rem); height: 100%; margin: 0; box-sizing: border-box; }
+/* `home.js` gives every quote its own height, and pulls the buttons up over what the list leaves empty below it. */
+.words.is-turning .words__item { align-self: flex-start; }
+.words.is-turning .words__figure { height: auto; min-height: var(--least, 0px); }
+.words.is-turning .words__turn { position: relative; margin-block-start: 0; padding-block-start: 2.5rem; }
+.words.is-turning .words__list:focus-visible { outline: 0; }
+.words.is-turning .words__list:focus-visible .words__item { outline: 2px solid var(--ink); outline-offset: -6px; border-radius: 2px; }
+/* On paper the list is laid out anew, so nothing is clipped or pulled up there. */
+@media print { .words.is-turning .words__list { clip-path: none !important; } .words.is-turning .words__turn { margin-block-start: 0 !important; } }
 .words__print { width: min(100%, 62svh * var(--r)); aspect-ratio: var(--r); }
 .words__print img { width: 100%; height: 100%; }
 .words__quote { margin: 0; max-width: max(21ch, var(--word, 1) * 1em); --size: clamp(1.9rem, 3.9vw, 4.5rem); line-height: 1.1; letter-spacing: -.02em; text-wrap: pretty; }
@@ -270,7 +310,7 @@
   .intro__text, .intro--middle .intro__text { --size: 12vw; }
   .intro--long .intro__text, .words__quote, .words__quote--short, .words__quote--long { --size: 9vw; }
   .work__heading, .stack__heading, .stack__all { --size: 14vw; }
-  .stack__name { font-size: min(14vw, var(--free)); }
+  .stack__name { font-size: max(14px, 5.6vw, min(14vw, var(--free))); }
   .offer__name { --size: 14vw; }
   .offer__heading, .words__heading { --size: 10vw; }
   .invite__heading, .invite__heading--middle, .invite__heading--long { --size: 12vw; }
