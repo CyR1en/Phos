@@ -105,6 +105,8 @@ Documents and photos are written to a new file that then takes the place of the 
 `src/store.blood`). What takes several files is written down first: moves in `moves.json`, and in `order.json` the
 places of categories that their folders do not have yet. `src/crash_tests.blood` cuts the power before and after every single write, on a
 simulated disk, and lets the disk fail or run full at each of them, and checks that nothing is lost.
+`src/owner_tests.blood` lives through random days with Phos, in which folders go away and come back, files are
+exchanged and the power fails, and compares what Phos shows with what the owner did.
 
 One lock, the desk, is held for the whole of any change to documents or photos. What pages are made from is
 behind another one that is only held for a moment, so visitors never wait for the owner.
