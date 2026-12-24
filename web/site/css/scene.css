@@ -86,7 +86,8 @@
       .scene__text, .scene__caption { margin-inline: auto; }
       :is(.scene__glow, .scene__dust, .scene__print, .scene__line, .scene__vignette) { animation: var(--a) 1s linear both; }
       .scene__photo { will-change: transform; }
-      .scene__print { animation-name: var(--a), var(--v); translate: calc(var(--px, 0) * var(--n) * 1px) calc(var(--py, 0) * var(--n) * 1px); }
+      :is(.scene__glow, .scene__dust, .scene__print) { animation-name: var(--a), var(--v); }
+      .scene__print { translate: calc(var(--px, 0) * var(--n) * 1px) calc(var(--py, 0) * var(--n) * 1px); }
       :is(.scene__glow, .scene__dust, .scene__print, .scene__line, .scene__vignette) { animation-duration: auto; animation-timeline: --scene; }
       &[data-told] :is(.scene__glow, .scene__dust, .scene__print, .scene__line, .scene__vignette) { animation-range: cover 0% cover calc((200 + var(--run)) * 1lvh); }
     }
@@ -102,7 +103,8 @@
   .scene__text, .scene__caption { margin-inline: auto; }
   :is(.scene__glow, .scene__dust, .scene__print, .scene__line, .scene__vignette) { animation: var(--a) 1s linear both; }
   .scene__photo { will-change: transform; }
-  .scene__print { animation-name: var(--a), var(--v); translate: calc(var(--px, 0) * var(--n) * 1px) calc(var(--py, 0) * var(--n) * 1px); }
+  :is(.scene__glow, .scene__dust, .scene__print) { animation-name: var(--a), var(--v); }
+  .scene__print { translate: calc(var(--px, 0) * var(--n) * 1px) calc(var(--py, 0) * var(--n) * 1px); }
   :is(.scene__glow, .scene__dust, .scene__print, .scene__line, .scene__vignette) { animation-play-state: paused; animation-delay: calc(var(--y, 0) * -1s); }
 }
 

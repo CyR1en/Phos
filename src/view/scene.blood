@@ -138,29 +138,40 @@ priv fn scene_keyframes(mut h: http.HtmlBuf, s: SceneStand, scope: str) {
             moves.push(phos.motion.Key { y, a: size, b: seen.drop, c: if there { seen.opacity } else { 0.0 } })
         }
         scene_travel(mut h, scene_name(s, scope, "$k"), run, move moves)
-        // Out of sight is out of reach, for the pointer and for the Tab key.
-        let end = phos.motion.percent(run, last + 1.0)
-        h.raw("@keyframes ${scene_name(s, scope, "${k}v")}{0%,${pct(end)}{visibility:visible}${pct(end + 0.01)},to{visibility:hidden}}\n")
+        scene_gone(mut h, scene_name(s, scope, "${k}v"), run, last)
     }
     for b in 0..3 {
         let .Some(rank) = scene_band_rank(s, b) else { continue }
         let light: Vec<phos.motion.Key> = []
+        let last = -100.0
         for y in ys {
             let seen = phos.motion.glow(s.camera, rank, y)
+            if seen.opacity > 0.0 { last = y }
             light.push(phos.motion.Key { y, a: seen.scale, c: seen.opacity })
         }
         scene_travel(mut h, scene_name(s, scope, "g$b"), run, move light)
+        scene_gone(mut h, scene_name(s, scope, "g${b}v"), run, last)
     }
     if s.dust {
         for b in 0..3 {
             let motes: Vec<phos.motion.Key> = []
+            let last = -100.0
             for y in ys {
                 let seen = phos.motion.dust(s.camera, b.to_f64() / 2.0, y)
+                if seen.opacity > 0.0 { last = y }
                 motes.push(phos.motion.Key { y, a: seen.scale, c: seen.opacity })
             }
             scene_travel(mut h, scene_name(s, scope, "d$b"), run, move motes)
+            scene_gone(mut h, scene_name(s, scope, "d${b}v"), run, last)
         }
     }
+}
+
+/// Hides what was last seen at `last`. Out of sight is out of reach, for the pointer and for the Tab key. Light and dust
+/// need it for Safari, which may go on showing a layer that has faded to nothing when the page jumps past it.
+priv fn scene_gone(mut h: http.HtmlBuf, name: str, run: f64, last: f64) {
+    let end = phos.motion.percent(run, last + 1.0)
+    h.raw("@keyframes $name{0%,${pct(end)}{visibility:visible}${pct(end + 0.01)},to{visibility:hidden}}\n")
 }
 
 priv fn scene_travel(mut h: http.HtmlBuf, name: str, run: f64, move keys: Vec<phos.motion.Key>) {
@@ -207,7 +218,7 @@ priv fn scene_set(mut h: http.HtmlBuf, scene: phos.Scene, there: Index, s: Scene
     h.raw("\">\n")
     for b in 0..3 {
         if scene_band_rank(s, b).is_none() { continue }
-        h.raw("<canvas class=\"scene__glow\" aria-hidden=\"true\" style=\"--a:${scene_name(s, scope, "g$b")}\" data-light=\"")
+        h.raw("<canvas class=\"scene__glow\" aria-hidden=\"true\" style=\"--a:${scene_name(s, scope, "g$b")};--v:${scene_name(s, scope, "g${b}v")}\" data-light=\"")
         let first = true
         for p in s.prints {
             if scene_band(p.rank) != b { continue }
@@ -220,7 +231,7 @@ priv fn scene_set(mut h: http.HtmlBuf, scene: phos.Scene, there: Index, s: Scene
         h.raw("\"></canvas>\n")
     }
     if s.dust {
-        for b in 0..3 { h.raw("<canvas class=\"scene__dust\" aria-hidden=\"true\" style=\"--a:${scene_name(s, scope, "d$b")}\" data-plane=\"$b\"></canvas>\n") }
+        for b in 0..3 { h.raw("<canvas class=\"scene__dust\" aria-hidden=\"true\" style=\"--a:${scene_name(s, scope, "d$b")};--v:${scene_name(s, scope, "d${b}v")}\" data-plane=\"$b\"></canvas>\n") }
     }
     for k in 0..s.prints.len() {
         let .Some(p) = s.prints.get_cloned(k) else { break }

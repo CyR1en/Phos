@@ -47,6 +47,18 @@ test "everything that moves in a scene has its keyframes" {
     }
 }
 
+test "what has faded is hidden, light and dust too, before the scene is over" {
+    for atmosphere in ["stars", "vignette"] {
+        let html = page(atmosphere)
+        for class in ["scene__glow", "scene__dust"] {
+            for rest in after(html, "class=\"$class\"", ">") { assert rest.contains("--v:") }
+        }
+        let ends = after(html, "v{0%,", "%{visibility:visible}")
+        assert ends.len() >= 10
+        for end in ends { assert (std.num.parse_f64(end) ?? 100.0) < 99.0 }
+    }
+}
+
 test "a print is one picture, and the air around it is painted small" {
     let stars = page("stars")
     assert after(stars, "class=\"scene__photo\"", ">").len() == 8
