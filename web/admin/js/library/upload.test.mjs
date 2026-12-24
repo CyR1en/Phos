@@ -198,7 +198,7 @@ test('a replacement without an answer is sent again until there is one, and what
   assert.equal(phos.photos[1].title, 'Typed meanwhile')
   assert.equal(replacing.peek().size, 0)
   assert.deepEqual(server.asked.filter(r => r.path.includes('replace=1')).map(r => r.print), [before, before])
-  assert.deepEqual([phos.bare, saver.lost()], [[], []])
+  assert.deepEqual([phos.bare, store.lost()], [[], []])
 })
 
 test('nobody has to wait for that, and it is never called a failure', async () => {

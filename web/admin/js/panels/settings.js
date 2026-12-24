@@ -2,6 +2,7 @@
 // the site and wait for Publish; the mail server is private and is saved at once.
 import { h, signal, each, effect, untrack, onStop, batch } from '../lib/dom.js'
 import { api } from '../lib/api.js'
+import { newId } from '../lib/ids.js'
 import { store } from '../lib/store.js'
 import { text, area, number, segmented, toggle, button, iconButton, icon, group, toast, sortable, moved, confirm, sheet, overNote } from '../lib/ui.js'
 import { bind, photoField, link, when, When } from './parts.js'
@@ -19,7 +20,7 @@ export default {
   mount(root, { id }) {
     const make = PAGES[id]
     if (id && !make) { location.replace('#/settings'); return }
-    root.append(h('div', { class: 'form' }, (make ?? index)()))
+    root.append(h('div', { class: 'form', 'data-native-undo': id === 'mail' }, (make ?? index)()))
   },
 }
 
@@ -31,7 +32,7 @@ function index() {
       link({ label: TITLES.social, note: () => String(store.site().social.length || 'None'), href: '#/settings/social', name: 'link' }),
       link({ label: TITLES.missing, href: '#/settings/missing', name: 'info' })),
     h('div', { class: 'links ui-group' },
-      link({ label: TITLES.mail, note: () => (s().smtp.host ? 'On' : 'Off'), href: '#/settings/mail', name: 'contact' }),
+      link({ label: TITLES.mail, note: () => (mail.changed() ? 'Not saved yet' : s().smtp.host ? 'On' : 'Off'), href: '#/settings/mail', name: 'contact' }),
       link({ label: TITLES.versions, href: '#/settings/versions', name: 'history' }),
       link({ label: TITLES.storage, href: '#/settings/storage', name: 'folder' })),
     h('div', { class: 'form__buttons ui-group' },
@@ -102,6 +103,14 @@ function left({ deleted, missing }) {
     + (missing === 1 ? ' The file of one photo is not in the photos folder right now. Its place is kept, and fills again when the file is back.' : missing ? ` The files of ${missing} photos are not in the photos folder right now. Their places are kept, and fill again when the files are back.` : '')
 }
 
+// The mail server is only used once it was saved with its own button. Until then what was typed waits here, whatever the owner
+// looks at meanwhile.
+const typed = signal({}), mail = {
+  now: () => ({ host: '', port: 587, user: '', pass: '', from: '', to: '', ...store.settings().smtp, ...typed() }),
+  changed: () => { const has = store.settings().smtp, now = mail.now(); return Object.keys(typed()).some(k => (has[k] ?? '') !== now[k] && !(k === 'port' && !has.host && !now.host)) },
+}
+store.join({ unsaved: () => untrack(mail.changed), flush: async () => {}, trouble: () => '', apart: () => (mail.changed() ? 'the mail server has a Save button of its own, under Settings' : '') })
+
 const PAGES = {
   identity: () => [
     group(null,
@@ -117,17 +126,17 @@ const PAGES = {
 
   social: () => {
     const list = () => store.site().social
-    const box = h('ul', { class: 'quotes' }, each(() => list().map((x, i) => ({ ...x, i })), x => x.i, item => {
-      const get = s => s.social[item.peek().i]
+    const box = h('ul', { class: 'quotes' }, each(list, x => x.id, item => {
+      const { id } = item.peek(), get = s => s.social.find(x => x.id === id)
       return h('li', { class: 'quote' },
         h('div', { class: 'quote__side' }, h('button', { type: 'button', class: 'ui-handle', 'data-handle': true, 'aria-label': 'Move this link. Use the arrow keys.' }, icon('drag')),
-          iconButton({ label: 'Delete this link', icon: 'trash', onClick: () => { store.edit('Delete a footer link', s => { s.social.splice(item.peek().i, 1) }) } })),
+          iconButton({ label: 'Delete this link', icon: 'trash', onClick: () => { store.edit('Delete a footer link', s => { s.social = s.social.filter(x => x.id !== id) }) } })),
         h('div', { class: 'quote__form' }, text({ label: 'Name', hideLabel: true, placeholder: 'Instagram', ...bind('Name of a footer link', get, 'platform') }), text({ label: 'Address', hideLabel: true, type: 'url', placeholder: 'https://', ...bind('Address of a footer link', get, 'url') })))
     }))
     sortable(box, { onMove: (from, to) => store.edit('Order of footer links', s => { s.social = moved(s.social, from, to) }) })
     return group(null, () => !list().length && h('p', { class: 'ui-hint' }, 'Links to your other places, such as Instagram or a shop. They stand at the end of every page, beside your galleries and the way to write to you.'), box,
       overNote(() => tooMany(list().length, MANY.links, 'link'), 'social-over'),
-      button({ label: 'Add a link', icon: 'plus', class: 'row__add', onClick: () => { store.edit('Add a footer link', s => { s.social.push({ platform: '', url: '' }) }); box.lastElementChild?.querySelector('input')?.focus() } }))
+      button({ label: 'Add a link', icon: 'plus', class: 'row__add', onClick: () => { store.edit('Add a footer link', s => { s.social.push({ id: newId(), platform: '', url: '' }) }); box.lastElementChild?.querySelector('input')?.focus() } }))
   },
 
   missing: () => {
@@ -137,10 +146,12 @@ const PAGES = {
   },
 
   mail: () => {
-    const draft = signal({ host: '', port: 587, user: '', pass: '', from: '', to: '', ...store.settings.peek().smtp })
-    const f = key => ({ value: () => draft()[key], onInput: v => draft.update(d => ({ ...d, [key]: v })) })
-    const changed = () => { const now = store.settings().smtp; return Object.keys(draft()).some(k => (now[k] ?? '') !== draft()[k] && !(k === 'port' && !now.host && !draft().host)) }
-    const save = async () => { const r = await api.put('settings', { smtp: { ...draft.peek(), port: Math.round(draft.peek().port) || 587 } }); store.settings.set(r.settings); draft.set({ ...draft.peek(), ...r.settings.smtp }) }
+    const { now, changed } = mail
+    const f = key => ({ value: () => now()[key], onInput: v => typed.update(d => ({ ...d, [key]: v })) })
+    const save = async () => {
+      const sent = typed.peek(), smtp = untrack(now), r = await api.put('settings', { smtp: { ...smtp, port: Math.round(smtp.port) || 587 } })
+      batch(() => { store.settings.set(r.settings); typed.update(all => Object.fromEntries(Object.entries(all).filter(([k, v]) => sent[k] !== v))) })
+    }
     return [
       h('p', { class: 'ui-hint' }, 'Every message is kept in your inbox. With a mail server you also get a copy by email.'),
       group(null,
@@ -153,7 +164,7 @@ const PAGES = {
         text({ label: 'To', type: 'email', placeholder: 'you@example.com', hint: 'Where the copies go.', ...f('to') })),
       h('div', { class: 'form__buttons' },
         button({ label: 'Save', kind: 'primary', disabled: () => !changed(), onClick: async () => { await save(); toast('Mail server saved') } }),
-        button({ label: 'Send a test email', disabled: () => !draft().host, onClick: async () => { if (changed()) await save(); await api.post('settings/test-mail'); toast(`Sent to ${draft.peek().to || 'your address'}. It can take a minute to arrive.`) } })),
+        button({ label: 'Send a test email', disabled: () => !now().host, onClick: async () => { if (untrack(changed)) await save(); await api.post('settings/test-mail'); toast(`Sent to ${untrack(now).to || 'your address'}. It can take a minute to arrive.`) } })),
     ]
   },
 
@@ -176,7 +187,7 @@ const PAGES = {
       if (store.hasDraft.peek() && !(await confirm({ title: 'Replace your draft?', text: 'You have changes that are not published. The earlier version takes their place. Undo can bring them back while this window is open.', action: 'Use this version' }))) return
       const state = await store.restore(v.id, as)
       if (!state) return
-      toast(`The version from ${when(v.at)} is now your draft.${left(state.lost)} Publish it to show it to visitors.`, { time: 9000, action: { label: 'Undo', onClick: () => { store.undo() } } })
+      toast(`The version from ${when(v.at)} is now your draft.${left(state.lost)} Publish it to show it to visitors.`, { time: 9000, action: state.step && { label: 'Undo', onClick: () => store.takeBack(state.step) } })
       if (state.lost.unsure) sheet({
         title: 'Look at every photo first', class: 'ui-sheet--small', actions: close => [button({ label: 'I will look', kind: 'primary', onClick: close })],
         content: h('p', { class: 'ui-sheet__text' }, 'Phos no longer knows which photos were moved since this version was published. A place in it can show another photo now than it did then. Look at all of them before you publish.'),

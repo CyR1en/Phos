@@ -1,11 +1,24 @@
 // Publishing: says whether there is something to publish, what it will do, and does it.
 import { h, signal, effect, scope, untrack } from '../lib/dom.js'
 import { store } from '../lib/store.js'
-import { button, icon, toast, confirm, sheet } from '../lib/ui.js'
+import { button, icon, toast, confirm, sheet, finishTyping } from '../lib/ui.js'
 import { when } from './parts.js'
 import { mod, shift } from './keys.js'
 
 const busy = signal(false)
+
+/** The shortcut. What another window changed is only published once the owner has had it in the list of changes, so that opens then. */
+export function publishByKey() {
+  finishTyping()
+  // Whoever strikes the keys twice has not read it yet.
+  if (performance.now() - opened < 1000) return
+  if (!store.unseen.peek()) return publishNow()
+  const list = document.getElementById('publish')
+  if (list.matches(':popover-open')) list.hidePopover()
+  list.showPopover()
+  opened = performance.now()
+}
+let opened = -1e9
 
 /** `as` is the site that the owner saw when they decided, see store.shown. Call it in the click: what comes after that is not published. */
 export async function publishNow(as = store.shown()) {
@@ -63,7 +76,8 @@ function complete() {
 async function discard() {
   // The question is about the site as it is while it is asked.
   const as = store.shown(), yes = await confirm({ title: 'Discard all changes?', text: 'Your draft goes back to what visitors see now. Undo can bring it back while this window is open.', action: 'Discard changes', danger: true })
-  if (yes && await store.discard(as)) toast('Changes discarded', { action: { label: 'Undo', onClick: () => { store.undo() } } })
+  const done = yes && await store.discard(as)
+  if (done) toast('Changes discarded', { action: done.step && { label: 'Undo', onClick: () => store.takeBack(done.step) } })
 }
 
 function card(close, seen) {
@@ -90,7 +104,7 @@ export function publishButton() {
   const pop = h('div', { class: 'publish glass glass--pane', popover: 'auto', id: 'publish', role: 'dialog', 'aria-label': 'Publish' })
   let seen = 0
   pop.append(h('div', { class: 'publish__in' }, card(() => pop.hidePopover(), () => seen)))
-  pop.addEventListener('beforetoggle', e => { if (e.newState === 'open') seen = store.shown() })
+  pop.addEventListener('beforetoggle', e => { if (e.newState === 'open') { finishTyping(); seen = store.shown(); store.saw() } })
   const el = h('button', {
     type: 'button', class: () => ['ui-button bar__publish', store.hasDraft() ? 'ui-button--primary' : 'ui-button--plain'], 'aria-haspopup': 'dialog', 'aria-busy': () => (busy() ? 'true' : null),
     title: `Publish (${mod}${shift}P)`, popovertarget: 'publish',

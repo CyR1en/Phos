@@ -211,7 +211,7 @@ function hang(job) {
     const order = orders.get(job.gallery) ?? orders.set(job.gallery, []).get(job.gallery), later = new Set(order.filter(o => o.turn > job.turn).map(o => o.id))
     order.push({ turn: job.turn, id: job.id })
     store.edit('Add photos to the gallery', site => {
-      const { photos } = site.galleries.find(mine)
+      const { photos } = store.one(site.galleries, job.gallery)
       if (photos.includes(job.id)) return
       const at = photos.findIndex(p => later.has(p))
       photos.splice(at < 0 ? photos.length : at, 0, job.id)

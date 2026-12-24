@@ -17,7 +17,7 @@ const start = async options => {
 }
 const heading = (words, label = 'Heading') => store.edit(label, s => { s.home.hero.heading = words })
 const hero = () => store.site.peek().home.hero
-const choose = (id, photos) => store.edit('First screen', s => { s.home.hero.photos = [id] }, photos)
+const choose = (id, photos = [store.photo.peek(id)].filter(Boolean)) => store.edit('First screen', s => { s.home.hero.photos = [id] }, photos)
 const drafts = () => server.asked.filter(r => r.method === 'PUT' && r.path === 'draft')
 /** Lets everything happen that does not wait for a clock. */
 const settled = async () => { for (let i = 0; i < 30; i++) await new Promise(done => setImmediate(done)) }
@@ -109,7 +109,7 @@ test('a photo that finishes developing in between is still the one that was chos
 
 test('what was chosen and typed goes on with the file this window has put in its place, and only with that one', async () => {
   const seen = store.photo('a/x.jpg'), P = 'photos/a/x.jpg'
-  store.edit('Take it', s => { s.about.photo = 'a/x.jpg' }); await store.flush()
+  store.edit('Take it', s => { s.about.photo = 'a/x.jpg' }, [seen]); await store.flush()
   store.edit('Take it out', s => { s.about.photo = '' }); await store.flush()
   const answer = await api.upload_(P, seen.print)
   store.inherit('a/x.jpg', seen.print, answer.photo.print); await store.setLibrary(answer)
@@ -135,7 +135,7 @@ test('words for a picture that another file has replaced are kept, and those typ
   saver.change(P, { title: 'About the first' }, { wait: 0 })
   await saver.flush(); await wait(5)
   assert.equal(phos.photos[0].title, '')
-  assert.deepEqual(saver.lost().map(l => [l.name, l.values, l.why]), [['x.jpg', { title: 'About the first' }, 'Another file has taken the place of that photo.']])
+  assert.deepEqual(store.lost().map(l => [l.name, l.values, l.why]), [['x.jpg', { title: 'About the first' }, 'Another file has taken the place of that photo.']])
   assert.equal(store.photo('a/x.jpg').print, phos.photos[0].print, 'the library was read again')
   // Still waiting here when this window hears of the other file.
   saver.change(P, { title: 'About the second' })
@@ -144,8 +144,8 @@ test('words for a picture that another file has replaced are kept, and those typ
   saver.change(P, { title: 'About the third' }, { wait: 0 })
   assert.equal(await saver.flush(P), true)
   assert.equal(phos.photos[0].title, 'About the third')
-  assert.deepEqual(saver.lost().map(l => l.values.title), ['About the first', 'About the second'])
-  for (const { key } of saver.lost()) saver.letGo(key)
+  assert.deepEqual(store.lost().map(l => l.values.title), ['About the first', 'About the second'])
+  for (const { key } of store.lost()) store.letGo(key)
   assert.deepEqual(phos.bare, [])
 })
 
@@ -157,7 +157,7 @@ test('a cover that is another picture by now is not taken, and the words beside 
   await saver.flush()
   assert.deepEqual(phos.categories[0], { slug: 'a', name: 'Animals', description: '', cover: '' })
   assert.equal(server.asked.find(r => r.method === 'PATCH').body.cover_print, undefined)
-  assert.deepEqual(saver.lost(), [])
+  assert.deepEqual(store.lost(), [])
 })
 
 test('a new order of categories is meant as of the moment it was chosen', async () => {

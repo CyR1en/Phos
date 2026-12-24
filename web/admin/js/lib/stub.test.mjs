@@ -35,6 +35,10 @@ globalThis.fetch = (url, init = {}) => new Promise((resolve, reject) => {
   server.on?.(request)
 })
 
+/** Every line of text that came onto the page, for the messages. */
+export const said = []
+document.createTextNode = text => { said.push(text); return new Element() }
+
 export const wait = (ms = 0) => new Promise(done => setTimeout(done, ms))
 /** The requests that changed something, as short lines. */
 export const changes = () => server.asked.filter(r => r.method !== 'GET').map(r => `${r.method} ${r.path}`)

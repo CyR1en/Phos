@@ -25,6 +25,7 @@ function library(root, params) {
   // With what the owner changed about it, also while that is still being saved.
   const category = () => saver.view(categoryPath(slug), store.library().categories.find(c => c.slug === slug))
   if (slug && !untrack(category)) { toast('That category no longer exists.'); go(''); return }
+  if (slug) effect(() => { if (!category()) untrack(() => { toast('This category no longer exists.'); go('') }) })
 
   const chosen = picks(), words = signal(''), aimed = signal(''), size = rememberedSize('phos-table-size', 230)
   const stage = h('div', { class: 'lib__stage' })
@@ -76,7 +77,7 @@ function library(root, params) {
       if (document.activeElement !== name) { name.value = now.name; typed.set(now.name) }
       if (document.activeElement !== about) { about.value = now.description; told.set(now.description); requestAnimationFrame(fit) }
     })
-    return h('div', { class: 'lib__words' }, h('h1', { class: 'ui-hidden' }, () => category()?.name), name, overNote(long.over, 'category-nameo'), about, overNote(wide.over, 'category-abouto'),
+    return h('div', { class: 'lib__words', 'data-native-undo': true }, h('h1', { class: 'ui-hidden' }, () => category()?.name), name, overNote(long.over, 'category-nameo'), about, overNote(wide.over, 'category-abouto'),
       h('div', { class: 'lib__facts' }, () => {
         const now = category()
         if (!now) return null
@@ -91,10 +92,11 @@ function library(root, params) {
     if (photos) saver.change(categoryPath(slug), { cover: photos[0]?.id ?? '', cover_print: photos[0]?.print }, { wait: 0 })
   }
 
-  const search = h('input', { class: 'lib-line', type: 'search', placeholder: 'Search', 'aria-label': 'Search by title or file name', on: { input: () => words.set(search.value.trim()), keydown: e => { if (e.key === 'ArrowDown') { e.preventDefault(); table.focus() } } } })
+  const search = h('input', { class: 'lib-line', type: 'search', 'data-native-undo': true, placeholder: 'Search', 'aria-label': 'Search by title or file name', on: { input: () => words.set(search.value.trim()), keydown: e => { if (e.key === 'ArrowDown') { e.preventDefault(); table.focus() } } } })
   const more = slug && iconButton({ label: 'More', icon: 'more', onClick: e => {
-    const list = store.library.peek().categories.map(c => c.slug), at = list.indexOf(slug), as = store.moved.peek()
-    const shift = by => { const next = [...list]; next.splice(at + by, 0, ...next.splice(at, 1)); orderCategories(next, as) }
+    const order = () => store.library.peek().categories.map(c => c.slug), list = order(), at = list.indexOf(slug)
+    // One further than where it is when the owner clicks, however long the menu was open.
+    const shift = by => { const next = order(), at = next.indexOf(slug); if (at < 0 || !(at + by in next)) return; next.splice(at + by, 0, ...next.splice(at, 1)); orderCategories(next) }
     menu(e.currentTarget, [
       { label: 'Add a folder', icon: 'upload', onClick: () => { choose(true) } },
       { label: 'Change cover', icon: 'photos', disabled: !untrack(category).photos.length, onClick: () => { chooseCover() } },

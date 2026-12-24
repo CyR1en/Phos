@@ -19,15 +19,19 @@
 //   sheet({ title, content, wide?, actions?, onClose? }) -> close
 //       content: a node or close => node. actions: elements for the bottom row (or close => elements).
 //   confirm({ title, text, action, danger? }) -> Promise<boolean>
-//   toast(message, { action?: { label, onClick }, kind?: 'error', time?, onClose? }) -> close
-//       onClose(acted) is called once when the message goes, with whether its action was used.
+//   toast(message, { action?: { label, onClick }, kind?: 'error', about?, time?, onClose? }) -> close
+//       A newer message takes the place of the one before. Trouble stays beside it, and so does one that says what it is `about`,
+//       until there is a newer one about the same. onClose(acted) is called once when the message goes, with whether its action
+//       was used.
 //   menu(anchor, items) -> close
 //       anchor: an element or { x, y }. items: { label, icon?, onClick, danger?, disabled?, checked?, keys? } or '-'
 //   sortable(list, { onMove(from, to), handle?, lift? }) -> stop
 //       `list` is an element whose element children are the items. `handle` is a selector inside an item
 //       (default '[data-handle]', or the whole item when there is none). Drag it, or focus it and press
 //       the arrow keys. Works for rows and for wrapped grids. onMove should change the data; render with
-//       each() so that nodes and focus survive.
+//       each() so that nodes and focus survive. `from` and `to` are places in the list as it is when the item is let go,
+//       so an item needs the same element for as long as it is in the list: give each() a key that is not its place.
+//   finishTyping()      some fields count only once the owner leaves them (`data-late`). This lets the one they are in count now
 //   group(title, ...children)      a titled part of a form
 
 import { h, effect, onStop, mount } from './dom.js'
@@ -222,7 +226,7 @@ export function tags({ label, hint, value, onInput, placeholder = 'Add another',
   const list = () => read(value)() ?? []
   const rows = h('div', { class: 'ui-tags__rows' })
   const adder = h('input', {
-    id, class: 'ui-input', placeholder, autocomplete: 'off', 'aria-describedby': hint ? id + 'h' : null,
+    id, class: 'ui-input', placeholder, autocomplete: 'off', 'aria-describedby': hint ? id + 'h' : null, 'data-late': true, 'data-native-undo': true,
     on: {
       keydown: e => { if (e.key === 'Enter') { e.preventDefault(); put() } },
       blur: () => put(), paste: e => {
@@ -232,37 +236,49 @@ export function tags({ label, hint, value, onInput, placeholder = 'Add another',
     },
   })
   const put = () => { const v = adder.value.trim(); if (v) { adder.value = ''; onInput?.([...list(), v]) } }
-  const replace = (i, v) => onInput?.(list().map((x, k) => (k === i ? v : x)))
-  const remove = i => { onInput?.(list().filter((_, k) => k !== i)); (rows.children[Math.min(i, rows.children.length - 1)]?.querySelector('input') ?? adder).focus() }
-  const nodes = []
+  const without = row => list().filter((_, k) => k !== nodes.indexOf(row))
+  const remove = row => { const i = nodes.indexOf(row); onInput?.(without(row)); (nodes[Math.min(i, nodes.length - 1)]?.querySelector('input') ?? adder).focus() }
+  let nodes = []
+  const make = () => {
+    const input = h('input', { class: 'ui-input', autocomplete: 'off', on: {
+      input: e => onInput?.(list().map((x, k) => (k === nodes.indexOf(row) ? e.target.value : x))),
+      keydown: e => {
+        if (e.key === 'Enter') { e.preventDefault(); (nodes[nodes.indexOf(row) + 1]?.querySelector('input') ?? adder).focus() }
+        if (e.key === 'Backspace' && !e.target.value) { e.preventDefault(); remove(row) }
+      },
+      blur: e => { if (!e.target.value.trim() && nodes.includes(row)) onInput?.(without(row)) },
+    } })
+    const row = h('div', { class: 'ui-tags__row' }, h('button', { type: 'button', class: 'ui-handle', 'data-handle': true, 'aria-label': 'Reorder' }, icon('drag')), input,
+      iconButton({ label: 'Remove', icon: 'close', onClick: () => remove(row) }))
+    return row
+  }
   effect(() => {
-    const items = list()
-    while (nodes.length > items.length) nodes.pop().remove()
+    const items = list(), free = [...nodes], take = row => { const at = free.indexOf(row); return at < 0 ? null : free.splice(at, 1)[0] }
+    // A row goes with its words, so that a hand or a cursor in it stays with them. Only words that nobody had before take a row over.
+    const says = v => row => row.querySelector('input').value === v
+    const next = items.map((v, i) => nodes[i] && says(v)(nodes[i]) && take(nodes[i]))
+    items.forEach((v, i) => { next[i] ||= take(free.find(says(v))) })
     items.forEach((v, i) => {
-      if (!nodes[i]) {
-        const input = h('input', { class: 'ui-input', 'aria-label': `${label}, ${i + 1}`, autocomplete: 'off', on: {
-          input: e => replace(i, e.target.value),
-          keydown: e => {
-            if (e.key === 'Enter') { e.preventDefault(); (rows.children[i + 1]?.querySelector('input') ?? adder).focus() }
-            if (e.key === 'Backspace' && !e.target.value) { e.preventDefault(); remove(i) }
-          },
-          blur: e => { if (!e.target.value.trim()) onInput?.(list().filter((_, k) => k !== i)) },
-        } })
-        nodes[i] = h('div', { class: 'ui-tags__row' }, h('button', { type: 'button', class: 'ui-handle', 'data-handle': true, 'aria-label': 'Reorder' }, icon('drag')), input,
-          iconButton({ label: 'Remove', icon: 'close', onClick: () => remove(i) }))
-        rows.append(nodes[i])
-      }
-      const input = nodes[i].querySelector('input')
+      const row = next[i] ||= (items.length === nodes.length && take(nodes[i])) || make(), input = row.querySelector('input')
       if (input.value !== v) input.value = v
+      input.setAttribute('aria-label', `${label}, ${i + 1}`)
       if (tooLong(v, LINE)) input.setAttribute('aria-invalid', 'true')
       else input.removeAttribute('aria-invalid')
     })
+    nodes = next
+    for (const row of free) row.remove()
+    next.forEach((row, i) => { if (rows.children[i] !== row) rows.insertBefore(row, rows.children[i] ?? null) })
   })
   sortable(rows, { onMove: (from, to) => onInput?.(moved(list(), from, to)) })
   const over = () => list().map(v => tooLong(v, LINE)).find(Boolean) || tooMany(list().length, MANY.gear, 'line')
   return h('div', { class: 'ui-field ui-field--tags' },
     h('div', { class: 'ui-field__top' }, h('label', { for: id, class: hideLabel ? 'ui-hidden' : 'ui-label' }, label)),
     rows, adder, overNote(over, id + 'o'), hint && h('p', { class: 'ui-hint', id: id + 'h' }, hint))
+}
+
+export function finishTyping() {
+  const at = document.activeElement
+  if (at?.matches?.('[data-late]')) { at.blur(); at.focus({ preventScroll: true }) }
 }
 
 /** A copy of the list with one item moved. */
@@ -351,21 +367,20 @@ export function confirm({ title, text: words, action = 'Continue', cancel = 'Can
 
 let toasts = null
 const closers = new WeakMap()     // toast -> what closes it
-export function toast(message, { action, kind, time, onClose } = {}) {
+export function toast(message, { action, kind, about = '', time, onClose } = {}) {
   if (!toasts) { toasts = h('div', { class: 'ui-toasts', popover: 'manual', role: 'status', 'aria-live': 'polite' }); document.body.append(toasts) }
-  const el = h('div', { class: ['ui-toast glass', kind && 'ui-toast--' + kind] }, kind === 'error' && icon('warning'), h('span', null, message),
+  const el = h('div', { class: ['ui-toast glass', kind && 'ui-toast--' + kind], dataset: { about } }, kind === 'error' && icon('warning'), h('span', null, message),
     action && button({ label: action.label, kind: 'plain', onClick: () => { close(true); return action.onClick() } }))
   let timer = 0
   const close = acted => { clearTimeout(timer); if (!el.isConnected) return; el.remove(); if (!toasts.children.length) toasts.hidePopover?.(); onClose?.(acted === true) }
   closers.set(el, close)
-  // One message at a time. Only trouble waits next to newer news.
-  for (const old of [...toasts.children]) if (!old.classList.contains('ui-toast--error')) closers.get(old)()
+  for (const old of [...toasts.children]) if (!old.classList.contains('ui-toast--error') && old.dataset.about === about) closers.get(old)()
   while (toasts.children.length > 2) closers.get(toasts.firstChild)()
   toasts.append(el)
   // Shown again each time so that it sits above any dialog opened since.
   if (toasts.matches(':popover-open')) toasts.hidePopover()
   toasts.showPopover?.()
-  const start = () => { clearTimeout(timer); timer = setTimeout(close, time ?? (action || kind === 'error' ? 8000 : 3200)) }
+  const start = () => { clearTimeout(timer); timer = setTimeout(close, time ?? (action || about || kind === 'error' ? 8000 : 3200)) }
   el.addEventListener('pointerenter', () => clearTimeout(timer))
   el.addEventListener('pointerleave', start)
   start()
@@ -505,7 +520,7 @@ export function sortable(list, { onMove, handle = '[data-handle]', lift } = {}) 
       delete list.dataset.sorting
       delete item.dataset.lifted
       for (const el of all) el.style.transform = ''
-      if (to !== from) onMove?.(from, to)
+      if (to !== from) drop(item, moved(all, from, to))
       // Settle from where it was let go.
       requestAnimationFrame(() => {
         if (!item.isConnected) return
@@ -517,6 +532,15 @@ export function sortable(list, { onMove, handle = '[data-handle]', lift } = {}) 
     addEventListener('pointerup', end)
     addEventListener('pointercancel', end)
     addEventListener('keydown', end, true)
+  }
+
+  /** `order` is the list as it was on screen in the hand. Others may have come or gone meanwhile, so the item goes beside its neighbour. */
+  function drop(item, order) {
+    const now = items(), from = now.indexOf(item), rest = now.filter(el => el !== item), place = order.indexOf(item)
+    if (from < 0) return
+    const left = order.slice(0, place).reverse().find(el => rest.includes(el)), right = order.slice(place + 1).find(el => rest.includes(el))
+    const to = left ? rest.indexOf(left) + 1 : right ? rest.indexOf(right) : from
+    if (to !== from) onMove?.(from, to)
   }
 
   function key(e) {

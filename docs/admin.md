@@ -19,6 +19,10 @@ The number keys 1 to 9 open them.
 
 On Windows and Linux, use Ctrl and Shift.
 
+⌘Z goes back one step after the other. "Undo" in a message takes back what the message says and leaves alone
+what was changed since, here or in another window. If something since then builds on it, nothing is undone, and
+Phos says why.
+
 ## Home
 
 The first screen has a heading, text, two buttons and photos. The first photo fills the screen. Up to
@@ -82,8 +86,8 @@ to delete holds other photos by then than the question said. Deleting moves file
 photos folder. Nothing is erased. See [Photos](photos.md).
 
 If a photo is deleted or its file is replaced elsewhere while you write about it, your words cannot be saved
-any more. Phos says so and keeps them until you have copied them or let them go. You can publish again after
-that.
+any more. The same can happen to a quote, a scene or a gallery that another window takes out of the site. Phos
+says so and keeps your words until you have copied them or let them go. You can publish again after that.
 
 ## Look
 
@@ -116,10 +120,16 @@ when photos of that version were deleted since then, or when their files are not
 now. The list also says which version visitors see. If that one could not be kept, for example because the
 disk is full, it says that too.
 
-Only what you have seen is published. If the site was changed in another window meanwhile, Phos asks which
-version to keep. If those changes have reached your window after you chose Publish, nothing is published
-either: have a look, then choose again. The same goes for discarding your changes and for putting back an
-earlier version.
+Only what you have seen is published. When another window has changed the site, a message says so as soon as
+your window knows. After that ⌘⇧P opens the list of changes first instead of publishing at once. If those
+changes have reached your window after you chose Publish, nothing is published either: have a look, then choose
+again. The same goes for discarding your changes and for putting back an earlier version.
+
+If you have changed the site in both windows, Phos asks which version to keep. You can put that question away
+and go on. Nothing is saved until you decide, and Phos keeps saying so.
+
+If the connection breaks while Phos discards your changes or puts back an earlier version, it finds out what
+became of that as soon as it can. What you type until then is kept, and saved into the site that comes.
 
 While photos are still on their way into a gallery or a scene, Phos asks whether to publish without them or
 to wait until they are there and can be shown. Either way it publishes the site as it was when you chose. If

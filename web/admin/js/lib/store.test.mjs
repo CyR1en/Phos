@@ -20,6 +20,7 @@ function handle(r) {
   if (r.method === 'PUT') { db.draft = catchUp(r.body); edited(); return r.answer(200, { revision: String(db.revision), has_draft: true, site: db.draft }) }
   if (r.method === 'DELETE') { db.draft = null; edited(); return r.answer(200, state()) }
   if (r.path === 'publish') { db.live = db.draft ?? db.live; db.draft = null; edited(); return r.answer(200, { revision: String(db.revision), published_at: 2, version: { id: '1', at: 2 }, site: db.live }) }
+  if (r.path === 'uses') return r.answer(200, { photos: r.body.photos.map(p => (p === 'a/x.jpg' && +r.moved < db.moved ? 'b/x.jpg' : p)), moved: db.moved })
   if (/restore$/.test(r.path)) { db.draft = site('From before', { moved: db.moved }); edited(); return r.answer(200, state(2)) }
 }
 const edited = () => { db.edited = ++db.revision }
@@ -100,15 +101,19 @@ test('typing while a publish is under way is kept and saved afterwards', async (
   assert.equal(store.conflict.peek(), false)
 })
 
-test('what is typed while changes are discarded comes back with undo', async () => {
+test('what is typed while changes are discarded is typed into the site that comes', async () => {
   heading('Draft'); await store.flush()
-  server.on = r => { if (r.method === 'DELETE') { server.on = handle; heading('Draft and more'); setTimeout(() => handle(r), 20) } else handle(r) }
+  server.on = r => { if (r.method === 'DELETE') { server.on = handle; store.edit('Text', s => { s.home.hero.text = 'And more' }); setTimeout(() => handle(r), 20) } else handle(r) }
   await store.discard()
   assert.equal(seen(), 'Live')
-  store.undo()
-  assert.equal(seen(), 'Draft and more')
+  assert.equal(store.site.peek().home.hero.text, 'And more')
   await store.flush()
-  assert.equal(db.draft.home.hero.heading, 'Draft and more')
+  assert.deepEqual([db.draft.home.hero.heading, db.draft.home.hero.text], ['Live', 'And more'])
+  assert.deepEqual(store.changes.peek(), ['Text'])
+  // One step goes back to what was discarded, as it was in the click.
+  assert.equal(store.undo(), 'Text')
+  assert.equal(store.undo(), 'Discard changes')
+  assert.deepEqual([seen(), store.site.peek().home.hero.text], ['Draft', ''])
 })
 
 test('undo steps keep their `moved`, and the server brings them up to date', async () => {

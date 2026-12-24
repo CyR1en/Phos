@@ -60,11 +60,11 @@ test('what is too long stays until it is shorter; words for a photo that is gone
   server.on = r => (r.method === 'PATCH' ? r.answer(404, { error: 'That photo no longer exists.' }) : r.answer(200, library('')))
   saver.change(P, { title: 'short' }, { wait: 0 })
   assert.equal(await saver.flush(P), false)
-  assert.deepEqual(saver.lost().map(l => [l.name, l.why, l.values]), [['x.jpg', 'That photo no longer exists.', { title: 'short' }]])
+  assert.deepEqual(store.lost().map(l => [l.name, l.why, l.values]), [['x.jpg', 'That photo no longer exists.', { title: 'short' }]])
   assert.equal(store.unsaved(), true)
   assert.match(store.trouble(), /^x\.jpg: That photo no longer exists\./)
   await assert.rejects(store.publish(), /That photo no longer exists/)
-  saver.letGo(saver.lost()[0].key)
+  store.letGo(store.lost()[0].key)
   assert.equal(store.unsaved(), false)
   assert.equal(store.trouble(), '')
 })
@@ -108,6 +108,20 @@ test('words never land on another photo that has got the name, whatever the wind
   assert.equal(phos.title(other), '')
 })
 
+test('a line that is saved ends when its photo leaves the name', async () => {
+  const phos = await load({ photos: ['a/x.jpg'] }), { who } = phos.photos[0]
+  saver.change(P, { title: 'Anna by the window' }); await saver.flush()
+  assert.equal(saver.state(P), 'saved')
+  phos.move('a/x.jpg', 'b'); const other = phos.add('a/x.jpg').who
+  await store.refresh()
+  assert.equal(saver.state(P), '', 'nothing was said about the one that has the name now')
+  assert.equal(saver.view(P, store.photo('a/x.jpg')).title, '')
+  saver.change(P, { title: 'Tom at the lake' })
+  assert.equal(await saver.flush(), true)
+  assert.deepEqual([phos.title(who), phos.title(other)], ['Anna by the window', 'Tom at the lake'])
+  assert.deepEqual(store.lost.peek(), [])
+})
+
 test('words for a photo that another window deleted are kept, also while they are on their way', async () => {
   const phos = await load({ photos: ['a/x.jpg', 'a/y.jpg'] })
   const held = phos.hold(r => r.method === 'PATCH')
@@ -120,9 +134,9 @@ test('words for a photo that another window deleted are kept, also while they ar
   assert.equal(store.unsaved(), true)
   held.go()
   await saver.flush(); await wait(5)
-  assert.deepEqual(saver.lost().map(l => [l.name, l.values]).sort(), [['x.jpg', { title: 'On its way', description: 'Typed after' }], ['y.jpg', { title: 'Waiting' }]])
+  assert.deepEqual(store.lost().map(l => [l.name, l.values]).sort(), [['x.jpg', { title: 'On its way', description: 'Typed after' }], ['y.jpg', { title: 'Waiting' }]])
   assert.equal(store.unsaved(), true)
-  for (const { key } of saver.lost()) saver.letGo(key)
+  for (const { key } of store.lost()) store.letGo(key)
   assert.equal(store.unsaved(), false)
 })
 
@@ -136,9 +150,9 @@ test('words typed while a photo is being deleted are kept when it is gone, and s
   }))
   assert.equal(await saver.flush(), true)
   assert.deepEqual(sent(), [`PATCH ${R} About the one that stayed`])
-  assert.deepEqual(saver.lost().map(l => [l.name, l.values]), [['x.jpg', { title: 'About the one that went' }]])
+  assert.deepEqual(store.lost().map(l => [l.name, l.values]), [['x.jpg', { title: 'About the one that went' }]])
   assert.equal(store.unsaved(), true)
-  saver.letGo(saver.lost()[0].key)
+  store.letGo(store.lost()[0].key)
 })
 
 test('a point of the owner and leaving it to Phos rule each other out', () => {

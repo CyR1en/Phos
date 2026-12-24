@@ -49,7 +49,7 @@ export function fresh({ photos = ['a/x.jpg', 'a/y.jpg', 'b/z.jpg'], categories =
     const next = follow(doc), had = new Set(spots(db.draft ?? db.live).map(String)), left = new Set()
     for (const [place, id] of spots(doc)) {
       const now = today(id, doc.moved), p = find(now)
-      if (!chosen[id] || p?.prints.includes(chosen[id]) || had.has(`${place},${now}`)) continue
+      if (!(id in chosen) || p?.prints.includes(chosen[id]) || had.has(`${place},${now}`)) continue
       left.add(id)
       const [kind, of, device] = place.split(' '), g = next.galleries.find(g => g.id === of), out = list => list.filter(x => x !== now)
       if (kind === 'hero') next.home.hero.photos = out(next.home.hero.photos)

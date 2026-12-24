@@ -31,7 +31,7 @@ export function shortcuts({ undo, redo, save, publish, panel, places, back }) {
     const own = document.activeElement?.closest?.('dialog, [data-native-undo]')
     if ((e.metaKey || e.ctrlKey) && !e.altKey) {
       if (key === 's') { e.preventDefault(); save() }
-      else if (key === 'p' && e.shiftKey && !modal) { e.preventDefault(); publish() }
+      else if (key === 'p' && e.shiftKey && !modal) { e.preventDefault(); if (!e.repeat) publish() }
       else if (key === 'z' && !(own && typing(document.activeElement)) && !document.querySelector('.door')) { e.preventDefault(); if (e.shiftKey) redo(); else undo() }
       else if (key === 'y' && !e.metaKey && !own) { e.preventDefault(); redo() }
       return

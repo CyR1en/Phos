@@ -173,7 +173,7 @@ export function galleryMenu(anchor, chosen, then) {
       const g = store.site.peek().galleries.find(g => g.id === id)
       if (!g) return toast(`${name || 'That gallery'} was deleted meanwhile.`, { kind: 'error' })
       const fresh = photos.filter(p => !g.photos.includes(p.id))
-      if (fresh.length) store.edit(`Add to ${g.name}`, d => { d.galleries.find(g => g.id === id).photos.push(...fresh.map(p => p.id)) }, fresh)
+      if (fresh.length) store.edit(`Add to ${g.name}`, d => { store.one(d.galleries, id).photos.push(...fresh.map(p => p.id)) }, fresh)
       toast(fresh.length ? `Added ${plural(fresh.length, 'photo')} to ${g.name}` : `Already in ${g.name}`, { action: { label: 'Open gallery', onClick: () => { location.hash = `#/galleries/${encodeURIComponent(g.slug)}` } } })
     }) })),
     store.site.peek().galleries.length ? '-' : null,

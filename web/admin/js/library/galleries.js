@@ -9,6 +9,7 @@ import { pickPhotos, photoField, listItems, reorder, sizeSlider, rememberedSize,
 import { addTo } from './upload.js'
 import { createGallery, slugFor } from './actions.js'
 import { openPhoto } from './photo.js'
+import { typedInto } from '../panels/parts.js'
 
 export default { title: 'Galleries', mount: (root, params) => (params.id ? gallery(root, params.id) : index(root)) }
 
@@ -44,12 +45,13 @@ function gallery(root, start) {
   const { id } = found, mine = g => g.id === id, now = () => store.site().galleries.find(mine)
 
   // In one go, or the page would follow an address that is not in the site yet.
-  const edit = (what, fn, photos) => batch(() => store.edit(what, d => { const g = d.galleries.find(mine); if (g) fn(g, d) }, photos))
+  const edit = (what, fn, photos) => batch(() => store.edit(what, d => fn(store.one(d.galleries, id), d), photos))
+  let deleted = false
   // Visitors can already open this address.
   const visible = () => !!store.live()?.galleries.some(g => g.slug === slug())
   effect(() => {
     const g = now()
-    if (!g) return void (location.hash = '#/galleries')
+    if (!g) { if (!deleted) untrack(() => toast('This gallery is not in your site any more.')); return void (location.hash = '#/galleries') }
     if (g.slug !== slug.peek()) untrack(() => { slug.set(g.slug); history.replaceState(null, '', link(g.slug)) })
   })
 
@@ -60,16 +62,18 @@ function gallery(root, start) {
     slug.set(next)
     history.replaceState(null, '', link(next))
   }
-  const rename = name => edit('Gallery name', (g, site) => {
+  const rename = name => typedInto('Gallery name', edit('Gallery name', (g, site) => {
     // The address follows the name until it is typed by hand or visitors may already have the link.
     const follows = !untrack(visible) && !typedOnes().includes(g.slug) && g.slug === slugFor(g.name, taken(site))
     g.name = name
     if (follows && name.trim()) readdress(g, site, slugFor(name, taken(site)))
-  })
+  }), name)
 
   // -- The form ---------------------------------------------------------------
   const typed = signal(null), note = signal('')
   const slugField = text({ label: 'Address', value: () => typed() ?? now()?.slug, onInput: v => typed.set(v), spellcheck: 'false' })
+  // It counts once the owner leaves it.
+  Object.assign(slugField.querySelector('input').dataset, { late: '', nativeUndo: '' })
   slugField.addEventListener('change', () => {
     const wish = typed.peek()
     typed.set(null)
@@ -88,7 +92,7 @@ function gallery(root, start) {
   const form = h('div', { class: 'lib__side lib__side--form' },
     back(),
     text({ label: 'Name', value: () => now()?.name, onInput: rename }),
-    area({ label: 'Description', value: () => now()?.description, onInput: v => edit('Gallery description', g => { g.description = v }), rows: 3 }),
+    area({ label: 'Description', value: () => now()?.description, onInput: v => typedInto('Gallery description', edit('Gallery description', g => { g.description = v }), v), rows: 3 }),
     photoField({ label: 'Cover', empty: 'The first photo is the cover', automatic: 'Use the first photo', value: () => now()?.cover || '', onInput: (id, photos) => edit('Gallery cover', g => { g.cover = id }, photos) }),
     toggle({ label: 'Unlisted', hint: 'An unlisted gallery opens only from its link and appears nowhere on your site.', value: () => !!now()?.unlisted, onInput: on => edit(on ? 'Unlist gallery' : 'List gallery', g => { g.unlisted = on }) }),
     slugField,
@@ -100,6 +104,7 @@ function gallery(root, start) {
       const { name } = untrack(now)
       if (!await confirm({ title: `Delete ${name || 'this gallery'}?`, text: 'The photos stay in their categories. Undo brings the gallery back.', action: 'Delete gallery', danger: true })) return
       const g = store.site.peek().galleries.find(mine)
+      deleted = true
       location.hash = '#/galleries'
       if (g) store.edit(`Delete ${name || 'gallery'}`, d => { d.galleries = d.galleries.filter(x => !mine(x)); d.home.collections.items = d.home.collections.items.filter(i => i.kind !== 'gallery' || i.slug !== g.slug) })
     } })))

@@ -10,12 +10,17 @@ export const filled = scene => (scene?.desktop ?? []).filter(l => !l.hidden && h
 // How wide the window is for its height, which turns a place's per cent into a shape.
 const SHAPE = { desktop: 16 / 10, mobile: 9 / 19.5 }
 
+/** Fills the empty places of a scene as one edit. */
+export const fillScene = id => {
+  const rows = store.library.peek().categories.map(c => c.photos.filter(p => p.key))
+  return store.edit('Fill the scene with photos', s => fill(store.one(s.home.scenes, id), rows), rows.flat())
+}
+
 /**
  * Gives every empty place the photo that fits it best, taking turns between categories. When all places were empty,
  * nobody has arranged anything yet, and the photos hang whole, as a wall. Changes `scene`.
  */
-export function fillScene(scene, library) {
-  const rows = library.categories.map(c => c.photos.filter(p => p.key))
+function fill(scene, rows) {
   const all = []
   for (let i = 0; rows.some(r => r[i]); i++) for (const r of rows) if (r[i]) all.push(r[i])
   for (const device of ['desktop', 'mobile']) {

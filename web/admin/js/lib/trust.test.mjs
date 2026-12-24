@@ -33,6 +33,7 @@ for (const [what, act] of acts) {
     assert.equal(phos.draft.home.hero.text, PRIVATE)
     assert.equal(hero().text, PRIVATE, 'and the owner sees it now')
     // Decided again, with that in view.
+    store.saw()
     assert.ok(await act())
   })
 }
@@ -87,7 +88,7 @@ test('redo is over once the other version was loaded', async () => {
 })
 
 const inHand = () => store.site.peek().moved === store.moved.peek()
-const choose = id => store.edit('Photos on the first screen', s => { s.home.hero.photos = [id] })
+const choose = id => store.edit('Photos on the first screen', s => { s.home.hero.photos = [id] }, [store.photo.peek(id)].filter(Boolean))
 
 test('the site is never taken without the library its names belong to', async () => {
   const p = phos.photos[0].who

@@ -21,6 +21,7 @@
 // has not. A 401 asks the owner to sign in again and then repeats the request, so callers never see one. Text answers
 // (scene/preview) come back as a string.
 
+import { signal } from './dom.js'
 import { newId } from './ids.js'
 
 export class ApiError extends Error {
@@ -51,6 +52,14 @@ export const categoryPath = slug => `categories/${part(slug)}`
 export function named(path) {
   const [kind, ...parts] = path.split('/')
   return { kind, id: parts.map(p => decodeURIComponent(p).replace(/\|$/, '')).join('/') }
+}
+/** How many requests that save something have been waiting for longer than anybody expects. Reactive. */
+export const slow = signal(0)
+const SAVES = (method, path) => method === 'PATCH' || (method === 'PUT' && path === 'draft')
+function watched(sent) {
+  let late = false
+  const timer = setTimeout(() => { late = true; slow.update(n => n + 1) }, 5000)
+  return sent.finally(() => { clearTimeout(timer); if (late) slow.update(n => n - 1) })
 }
 
 const UNREACHABLE = 'Phos cannot be reached. Check the connection and that the server is running.'
@@ -87,8 +96,8 @@ async function request(method, path, body, { headers = {}, moved, print, id, sig
   if (method !== 'GET' && (init.body?.length ?? 0) < 16000) init.keepalive = true
   let response, text
   try {
-    response = await fetch(url(path), init)
-    text = await response.text()
+    const answer = fetch(url(path), init).then(async r => { response = r; text = await r.text() })
+    await (SAVES(method, path) ? watched(answer) : answer)
   } catch (error) {
     if (error.name === 'AbortError') throw error
     throw noAnswer(method, path)

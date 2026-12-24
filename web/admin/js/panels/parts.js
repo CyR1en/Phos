@@ -1,13 +1,24 @@
 // Pieces the panels share.
-import { h, scope, onStop } from '../lib/dom.js'
+import { h, scope, onStop, effect, untrack } from '../lib/dom.js'
 import { store, photoUrl } from '../lib/store.js'
-import { group, text, area, icon } from '../lib/ui.js'
+import { group, text, area, icon, toast } from '../lib/ui.js'
 
-/** Ties a field to the site: text({ label: 'Heading', ...bind('Hero heading', s => s.home.hero, 'heading') }). */
+/**
+ * Ties a field to the site: text({ label: 'Heading', ...bind('Hero heading', s => s.home.hero, 'heading') }). `at` finds it in
+ * the site of the moment. When it is not there any more, the words are kept to be copied.
+ */
 export const bind = (label, at, key) => ({
   value: () => at(store.site())?.[key],
-  onInput: (v, photos) => store.edit(label, s => { const o = at(s); if (o) o[key] = v }, photos),
+  onInput: (v, photos) => {
+    const done = store.edit(label, s => { store.there(at(s))[key] = v }, photos)
+    if (typeof v === 'string' && !photos) typedInto(label, done, v)
+  },
 })
+/** `done` is what store.edit answered. When what the words were about was gone, they are kept to be copied. */
+export function typedInto(label, done, text) { if (done === false && text) store.giveUp({ name: label, why: 'What this was about is not in your site any more.', values: { text } }) }
+
+/** Leaves a form in the moment in which what it is about goes out of the site. `what` is the first word or two of the message. */
+export function whileThere(what, there, leave) { effect(() => { if (!there(store.site())) untrack(() => { leave(); toast(`${what} is not in your site any more.`) }) }) }
 
 // The photo fields belong to the library. Until they load, a quiet space holds their place.
 let picker = null

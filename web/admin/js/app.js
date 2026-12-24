@@ -14,6 +14,7 @@
 import { h, signal, mount } from './lib/dom.js'
 import { api, onSignedOut } from './lib/api.js'
 import { store } from './lib/store.js'
+import { finishTyping } from './lib/ui.js'
 import { signIn } from './panels/signin.js'
 import { shell } from './panels/shell.js'
 
@@ -44,9 +45,9 @@ function read() {
 let asking = null
 onSignedOut(() => (asking ??= signIn({ again: true }).finally(() => { asking = null })))
 
-addEventListener('beforeunload', e => { if (store.site() && store.unsaved()) { store.flush(); e.preventDefault() } })
+addEventListener('beforeunload', e => { finishTyping(); if (store.site() && store.unsaved()) { store.flush(); e.preventDefault() } })
 // Phones close a page without asking. Being put away is the last thing they tell it.
-addEventListener('visibilitychange', () => { if (document.hidden && store.site()) store.flush() })
+addEventListener('visibilitychange', () => { if (document.hidden && store.site()) { finishTyping(); store.flush() } })
 
 async function start() {
   const session = await api.get('session')

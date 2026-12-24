@@ -165,7 +165,7 @@ function sceneEditor(id) {
       if (count === ids.length) toast(`Added ${several(count)} for ${LARGE[d]}`, { action: { label: `Add for ${LARGE[other]} too`, onClick: () => store.still(photos, as, now => ed.edit(`Add ${several(count)} for ${LARGE[other]}`, s => { s[other] = joined(s[other], now.map(p => p.id), other, { layer: ed.layer, aspect: ed.aspect }) }, now)) } })
     },
     /** Hangs the owner's photos in the empty places, on both devices. */
-    fill() { store.edit('Fill the scene with photos', s => fillScene(s.home.scenes.find(x => x.id === id), store.library.peek())); say('Filled with your photos'); stage.focus(-1) },
+    fill() { fillScene(id); say('Filled with your photos'); stage.focus(-1) },
     async add() {
       const photos = await pickPhotos({ title: `Add photos for ${LARGE[device.peek()]}`, multiple: true, selected: [] })
       if (photos?.length) ed.insert(photos)

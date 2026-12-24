@@ -1,8 +1,7 @@
-// What the owner changed about a photo that is gone, or that is another picture by now. It cannot be saved any more, so it is
-// shown here to be copied, and stays until the owner lets it go.
+// What the owner typed about something that is gone: a photo, or another picture by now, or a part of the site. It cannot be
+// saved any more, so it is shown here to be copied, and stays until the owner lets it go.
 import { h } from './dom.js'
 import { store } from './store.js'
-import { saver } from './saver.js'
 import { button, sheet, toast } from './ui.js'
 
 const NAMES = { title: 'Title', name: 'Name', description: 'Description', priority: 'Priority' }
@@ -10,7 +9,7 @@ const NAMES = { title: 'Title', name: 'Name', description: 'Description', priori
 export function lines({ values: v }) {
   const point = 'focus_x' in v || 'focus_y' in v
   return [
-    ...Object.keys(NAMES).filter(k => k in v).map(k => `${NAMES[k]}: ${v[k]}`),
+    v.text, ...Object.keys(NAMES).filter(k => k in v).map(k => `${NAMES[k]}: ${v[k]}`),
     point && `Focal point: ${v.focus_x ?? 50}% from the left, ${v.focus_y ?? 50}% from the top`, v.focus_auto && 'Focal point: left to Phos',
     'cover' in v && 'Another cover', 'offer_service' in v && (v.offer_service ? 'Offered as a service' : 'Not offered as a service'),
   ].filter(Boolean)
@@ -25,7 +24,7 @@ export const lostWords = () => h('ul', { class: 'lost' }, () => store.lost().map
     }
   }
   return h('li', {}, h('p', {}, h('b', {}, `${item.name}: `), item.why), words,
-    h('div', { class: 'form__buttons' }, button({ label: 'Copy', onClick: copy }), button({ label: 'Let it go', onClick: () => saver.letGo(item.key) })))
+    h('div', { class: 'form__buttons' }, button({ label: 'Copy', onClick: copy }), button({ label: 'Let it go', onClick: () => store.letGo(item.key) })))
 }))
 
 export const showLost = () => sheet({

@@ -5,15 +5,14 @@
 //   saver.state('photos/a/b.jpg')                         '' | 'saving' | 'saved' | 'failed'; reactive
 //   await saver.flush(path?)                              sends what waits now; true when all of it arrived
 //   saver.hold(paths, async () => { ... })                nothing about these is sent while the photo itself moves
-//   saver.lost()                                          words that can never be saved, because what they are about is gone:
-//                                                         [{ key, name, why, values }]; reactive. saver.letGo(key) drops them
 //
 // One request at a time for each address, so none can overtake another, and what the owner typed last wins. What could
 // not be saved stays here, is tried again, and counts as unsaved (`store.unsaved()`) wherever the owner is meanwhile.
 //
 // Words are about the photo that was on screen while they were typed. Each line knows as of when its address is meant and
 // which picture that was, and follows its photo, so they never land on another one that has got the same name, or on another
-// file that has taken its place. A cover is a photo too: it is changed together with `cover_print`, the picture that was chosen.
+// file that has taken its place. When nothing waits to be saved, a line ends with the name. A cover is a photo too: it is
+// changed together with `cover_print`, the picture that was chosen.
 
 import { signal, batch, effect, untrack } from './dom.js'
 import { api, named, photoPath } from './api.js'
@@ -22,10 +21,8 @@ import { toast } from './ui.js'
 
 const lines = new Map()      // address -> what is known about saving it
 const strays = new Map()     // lines whose photo is gone, while their last request is still under way -> why nothing more is sent
-const lost = signal([])
 const turn = signal(0)       // goes up whenever any of them changed
 const tell = () => turn.update(n => n + 1)
-let serial = 0
 
 const some = o => Object.keys(o).length > 0
 function lineOf(path) {
@@ -50,11 +47,11 @@ export function merged(old, more) {
  * `moved` is as of when the names in `values` are meant, when that was before now.
  */
 function change(path, values, { wait = 500, method = 'patch', took, refused, moved } = {}) {
-  const line = lineOf(path)
+  const line = lineOf(path), photo = line.kind === 'photos' && photoOf(line)
+  // The page beside a photo is drawn again as soon as it is another picture, so what is typed now is about the one here.
+  if (!waits(line)) Object.assign(line, { moved: store.moved.peek(), print: photo?.print, final: !!photo?.key })
   // A cover is a photo as it is called now, whatever else still waits here.
   if (values.cover || moved !== undefined) line.moved = moved ?? store.moved.peek()
-  // The page beside a photo is drawn again as soon as it is another picture, so what is typed now is about the one here.
-  if (line.kind === 'photos' && !waits(line)) { const photo = photoOf(line); Object.assign(line, { print: photo?.print, final: !!photo?.key }) }
   Object.assign(line, { want: merged(line.want, values), state: 'saving', error: null, method, took, refused })
   clearTimeout(line.timer)
   line.timer = setTimeout(() => push(line), wait)
@@ -136,25 +133,24 @@ function giveUp(line, why) {
   clearTimeout(line.timer)
   strays.delete(line)
   if (lines.get(line.path) === line) lines.delete(line.path)
-  if (some(line.want)) lost.update(all => [...all, { key: ++serial, kind: line.kind, name: line.name, why, values: line.want }])
+  if (some(line.want)) store.giveUp({ name: line.name, why, values: line.want })
   Object.assign(line, { want: {}, error: null, state: 'failed' })
   tell()
 }
-const letGo = key => { lost.update(all => all.filter(x => x.key !== key)); tell() }
 
 // Photos moved, here or in another window. Every line goes along with its own photo, under the name that has now. What is
-// said about a category keeps its address: the server knows as of when that is meant.
+// said about a category keeps its address: the server knows as of when that is meant. A line that nothing waits in ends here,
+// or it would speak for whatever gets the name next.
 const idle = line => !waits(line) && !line.held
 store.keep({
-  names: () => [...lines.values()].flatMap(line => (idle(line) ? [] : [line.kind === 'photos' && named(line.path).id, line.want.cover])).filter(Boolean),
+  names: () => [...lines.values()].filter(line => !idle(line)).flatMap(line => [line.kind === 'photos' && named(line.path).id, line.want.cover]).filter(Boolean),
   follow(names) {
-    const all = [...lines.values()]
+    const all = [...lines.values()].filter(line => !idle(line))
     lines.clear()
     for (const line of all) {
       const to = line.kind === 'photos' ? names.get(named(line.path).id) : undefined
       if (to) Object.assign(line, { path: photoPath(to), name: to.split('/')[1], moved: store.moved.peek() })
       else if (to === '') { part(line, names.forgotten ? FORGOTTEN : GONE); continue }
-      else if (idle(line) && line.kind === 'categories') continue
       else if (line.want.cover) {
         const now = names.get(line.want.cover)
         if (now) line.want.cover = now
@@ -218,16 +214,15 @@ function view(path, thing) {
 /** Why something is not saved, with its name, or ''. */
 function trouble() {
   turn()
-  const line = [...lines.values()].find(l => l.error && some(l.want)), [gone] = lost()
-  if (line) return (line.kind === 'photos' || line.kind === 'categories' ? `${line.name}: ` : '') + line.error.message
-  return gone ? `${gone.name}: ${gone.why} What you changed there is kept until you let it go.` : ''
+  const line = [...lines.values()].find(l => l.error && some(l.want))
+  return line ? (line.kind === 'photos' || line.kind === 'categories' ? `${line.name}: ` : '') + line.error.message : ''
 }
 
 export const saver = {
-  change, forget, flush, hold, view, trouble, lost, letGo,
+  change, forget, flush, hold, view, trouble,
   state: path => { turn(); return lines.get(path)?.state ?? '' },
   error: path => { turn(); return lines.get(path)?.error ?? null },
 }
 
-store.join({ unsaved: () => [...lines.values(), ...strays.keys()].some(waits) || lost.peek().length > 0, flush: () => flush(), trouble, lost })
+store.join({ unsaved: () => [...lines.values(), ...strays.keys()].some(waits), flush: () => flush(), trouble })
 addEventListener('online', () => flush())

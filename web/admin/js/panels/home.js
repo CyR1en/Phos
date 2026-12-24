@@ -1,12 +1,13 @@
 // The home page: what is on it, in which order, and a form for each part.
 import { h, each, computed } from '../lib/dom.js'
 import { categoryPath } from '../lib/api.js'
+import { newId } from '../lib/ids.js'
 import { store } from '../lib/store.js'
 import { saver } from '../lib/saver.js'
 import { text, area, slider, segmented, toggle, button, iconButton, icon, group, menu, moved, sheet, sortable, toast, overNote } from '../lib/ui.js'
 import { MANY, tooMany } from '../lib/limits.js'
 import { NAMES } from '../lib/canvas.js'
-import { bind, photoField, photoListField, sharing } from './parts.js'
+import { bind, photoField, photoListField, sharing, whileThere } from './parts.js'
 import { fillScene, filled } from './scenes.js'
 
 const home = s => s.home
@@ -21,8 +22,9 @@ export default {
     const form = FORMS[kind]
     if (!form) { location.replace('#/home'); return }
     const part = s => s.home.sections.find(x => x.id === id)
+    if (kind !== 'hero') whileThere(kind === 'scene' ? 'This scene' : 'This part', part, () => location.replace('#/home'))
     if (kind !== 'hero') root.append(h('div', { class: 'form__slot' }, () => !part(store.site())?.enabled && h('div', { class: 'part-off' }, h('p', null, 'This part is off, so it is not on the page.'),
-      button({ label: 'Show it', onClick: () => store.edit(`Show ${nameOf(part(store.site.peek())).toLowerCase()}`, s => { part(s).enabled = true }) }))))
+      button({ label: 'Show it', onClick: () => store.edit(`Show ${nameOf(part(store.site.peek())).toLowerCase()}`, s => { store.there(part(s)).enabled = true }) }))))
     root.append(h('div', { class: 'form', 'data-part': id }, form(id)))
   },
   /** The inspector's heading and way back for a route. */
@@ -44,7 +46,7 @@ function list() {
       h('span', { class: 'row__label' }, () => nameOf(item())), h('span', { class: 'row__note' }, () => note(item()))),
     () => item().kind === 'scene' && iconButton({ label: 'More for this scene', icon: 'more', onClick: e => { sceneMenu(e.currentTarget, item.peek().id) } }),
     h('input', { type: 'checkbox', role: 'switch', class: 'ui-switch', 'aria-label': () => `Show ${nameOf(item())}`, checked: () => item().enabled,
-      on: { change: e => { const on = e.target.checked; const { id } = item.peek(); store.edit(`${on ? 'Show' : 'Hide'} ${nameOf(item.peek()).toLowerCase()}`, s => { s.home.sections.find(x => x.id === id).enabled = on }) } } }))))
+      on: { change: e => { const on = e.target.checked; const { id } = item.peek(); store.edit(`${on ? 'Show' : 'Hide'} ${nameOf(item.peek()).toLowerCase()}`, s => { store.one(s.home.sections, id).enabled = on }) } } }))))
   sortable(rows, { onMove: (from, to) => store.edit('Order of the home page', s => { s.home.sections = moved(s.home.sections, from, to) }) })
   return [
     start,
@@ -67,8 +69,7 @@ function start() {
 }
 
 function fill(id) {
-  store.edit('Fill the scene with photos', s => fillScene(sceneOf(s, id), store.library.peek()))
-  toast('The scene has photos', { action: { label: 'Arrange them', onClick: () => go('#/scene/' + id) }, time: 8000 })
+  if (fillScene(id)) toast('The scene has photos', { action: { label: 'Arrange them', onClick: () => go('#/scene/' + id) }, time: 8000 })
 }
 
 function note(s) {
@@ -116,14 +117,17 @@ function sceneMenu(anchor, id) {
 function rename(id) {
   sheet({
     title: 'Rename the scene', class: 'ui-sheet--small',
-    content: close => h('form', { class: 'form', on: { submit: e => { e.preventDefault(); close() } } }, text({ label: 'Name', hint: 'Only you see this name.', ...bind('Rename a scene', s => sceneOf(s, id), 'name') })),
+    content: close => {
+      whileThere('This scene', s => sceneOf(s, id), close)
+      return h('form', { class: 'form', on: { submit: e => { e.preventDefault(); close() } } }, text({ label: 'Name', hint: 'Only you see this name.', ...bind('Rename a scene', s => sceneOf(s, id), 'name') }))
+    },
     actions: close => button({ label: 'Done', kind: 'primary', onClick: close }),
   })
 }
 
 function duplicate(id) {
   store.edit('Duplicate a scene', s => {
-    const copy = structuredClone(sceneOf(s, id))
+    const copy = structuredClone(store.one(s.home.scenes, id))
     copy.id = freeId(s)
     copy.name += ' copy'
     s.home.scenes.splice(s.home.scenes.findIndex(x => x.id === id) + 1, 0, copy)
@@ -134,11 +138,12 @@ function duplicate(id) {
 function remove(id) {
   const name = sceneOf(store.site.peek(), id)?.name || 'Scene'
   if (location.hash.endsWith('/' + id)) go('#/home')
-  store.edit('Delete a scene', s => {
+  const step = store.act('Delete a scene', s => {
+    store.one(s.home.scenes, id)
     s.home.scenes = s.home.scenes.filter(x => x.id !== id)
     s.home.sections = s.home.sections.filter(x => x.id !== id)
   })
-  toast(`${name} deleted`, { action: { label: 'Undo', onClick: () => { store.undo() } } })
+  if (step) toast(`${name} deleted`, { action: { label: 'Undo', onClick: () => store.takeBack(step) } })
 }
 
 // -- Forms ---------------------------------------------------------------------------------------
@@ -239,8 +244,9 @@ function collections() {
   }
   const reword = item => sheet({
     title: sources.peek().find(s => same(s, item))?.name || item.slug, class: 'ui-sheet--small',
-    content: () => {
-      const find = s => at(s).items.find(x => same(x, item)) ?? {}
+    content: close => {
+      const find = s => at(s).items.find(x => same(x, item))
+      whileThere('This collection', find, close)
       const from = sources.peek().find(s => same(s, item))
       return h('div', { class: 'form' }, text({ label: 'Name on the home page', placeholder: from?.name, ...bind('Name of a collection', find, 'title') }), area({ label: 'Text', placeholder: from?.text, rows: 2, ...bind('Text of a collection', find, 'text') }))
     },
@@ -260,12 +266,15 @@ function collections() {
 
 function words() {
   const at = s => s.home.words
-  const quote = i => ({ get: s => at(s).items[i] })
-  const box = h('ul', { class: 'quotes' }, each(() => at(store.site()).items.map((q, i) => ({ ...q, i })), q => q.i, item => {
-    const { get } = quote(item.peek().i)
+  const box = h('ul', { class: 'quotes' }, each(() => at(store.site()).items, q => q.id, item => {
+    const { id } = item.peek(), get = s => at(s).items.find(q => q.id === id)
+    const remove = () => {
+      const step = store.act('Delete a quote', s => { at(s).items = at(s).items.filter(q => q.id !== id) })
+      if (step) toast('Quote deleted', { action: { label: 'Undo', onClick: () => store.takeBack(step) } })
+    }
     return h('li', { class: 'quote' },
       h('div', { class: 'quote__side' }, h('button', { type: 'button', class: 'ui-handle', 'data-handle': true, 'aria-label': 'Move this quote. Use the arrow keys.' }, icon('drag')),
-        iconButton({ label: 'Delete this quote', icon: 'trash', onClick: () => { const { i } = item.peek(); store.edit('Delete a quote', s => { at(s).items.splice(i, 1) }); toast('Quote deleted', { action: { label: 'Undo', onClick: () => { store.undo() } } }) } })),
+        iconButton({ label: 'Delete this quote', icon: 'trash', onClick: remove })),
       h('div', { class: 'quote__form' },
         area({ label: 'Quote', hideLabel: true, placeholder: 'What they said', rows: 2, ...bind('A quote', get, 'quote') }),
         h('div', { class: 'form__two' }, text({ label: 'Name', hideLabel: true, placeholder: 'Name', ...bind('Name under a quote', get, 'author') }), text({ label: 'Who they are', hideLabel: true, placeholder: 'Who they are', ...bind('Line under a quote', get, 'role') })),
@@ -275,7 +284,7 @@ function words() {
   return [
     group(null, text({ label: 'Heading', hint: 'You can leave this empty. The quotes speak for themselves.', ...bind('Kind words heading', at, 'heading') })),
     group('Quotes', box, overNote(() => tooMany(at(store.site()).items.length, MANY.quotes, 'quote'), 'quotes-over'), button({ label: 'Add a quote', icon: 'plus', class: 'row__add', onClick: () => {
-      store.edit('Add a quote', s => { at(s).items.push({ quote: '', author: '', role: '', photo: '' }) })
+      store.edit('Add a quote', s => { at(s).items.push({ id: newId(), quote: '', author: '', role: '', photo: '' }) })
       box.lastElementChild?.querySelector('textarea')?.focus()
     } })),
   ]

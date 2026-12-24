@@ -420,7 +420,7 @@ export function lightTable(options) {
     tick()
   }
 
-  /// Where a photo dropped at this point would go: an index between 0 and the number of photos.
+  /// Where a photo dropped at this point would go: before or after which other one.
   function slotAt(x, y) {
     const r = el.getBoundingClientRect(), px = x - r.left, py = y - r.top
     let best = null, score = Infinity
@@ -429,7 +429,7 @@ export function lightTable(options) {
       const dy = py < box.y ? box.y - py : py > box.y + box.h ? py - box.y - box.h : 0
       const middle = box.x + box.w / 2, dx = Math.abs(px - middle)
       const s = dy * 1000 + dx
-      if (s < score) { score = s; best = { index: px < middle ? i : i + 1, box, after: px >= middle } }
+      if (s < score) { score = s; best = { key: cell.item.key, box, after: px >= middle } }
     })
     return best
   }
@@ -479,7 +479,11 @@ export function lightTable(options) {
         if (!ok) return
         if (target) options.onDrop(target, photos, as)
         // Photos moved in another window while these hung in the air: the places here are other ones now.
-        else if (slot && options.onReorder && as === store.moved.peek()) options.onReorder(keysMoving, slot.index)
+        else if (slot && options.onReorder && as === store.moved.peek()) {
+          // Others may have come or gone meanwhile, but it still goes beside the one it was held to.
+          const at = order.findIndex(c => c.item.key === slot.key)
+          if (at >= 0) options.onReorder(keysMoving, slot.after ? at + 1 : at)
+        }
       },
     })
   }

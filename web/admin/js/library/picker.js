@@ -98,10 +98,11 @@ export function pickPhotos({ title, multiple = false, selected = [], category = 
     let added = []                   // what was added from here, in that order: { key, id }, without an id while it is on its way
     const stopAdded = store.keep({ names: () => added.map(a => a.id).filter(Boolean), follow: names => { for (const a of added) if (a.id) a.id = names.get(a.id) || 'gone' } })
     let old = list
+    const here = ids => ids.filter(id => store.photo.peek(id)).join('\n'), changed = () => typeof selected === 'function' && here(inList()) !== here(old.now())
     const finish = photos => {
       // Another window put other photos there. The owner has not seen that, and would replace it.
-      const now = inList(), here = ids => ids.filter(id => store.photo.peek(id)).join('\n')
-      if (typeof selected === 'function' && here(now) !== here(old.now())) {
+      const now = inList()
+      if (changed()) {
         if (old !== list) old.stop()
         old = following(now)
         return toast(`These photos were changed in another window while you were choosing. ${now.length ? plural(now.length, 'photo') : 'None'} ${now.length === 1 ? 'is' : 'are'} chosen there now. Confirm again to replace that with your choice.`, { kind: 'error', time: 12000 })
@@ -111,12 +112,12 @@ export function pickPhotos({ title, multiple = false, selected = [], category = 
       sheet.close()
     }
     const closed = async () => {
-      list.stop(); old.stop(); stopAdded()
       try {
         const now = answer && await store.today(answer.map(p => p.id), as), left = now?.map((id, i) => ({ id, print: answer[i].print })).filter((p, i) => p.id || !answer[i].id)
         if (left && left.length < now.length) toast(now.length === 1 ? 'That photo was deleted in another window just now.' : 'Photos that were deleted in another window just now are left out.', { kind: 'error' })
+        if (left && changed()) throw new Error('These photos were changed in another window just now. Look at them, then choose again.')
         done(left && (left.length || !now.length) ? left : null)
-      } catch (error) { toast(`Nothing was changed. ${error.message}`, { kind: 'error' }); done(null) }
+      } catch (error) { toast(`Nothing was changed. ${error.message}`, { kind: 'error' }); done(null) } finally { list.stop(); old.stop(); stopAdded() }
     }
 
     const usable = item => item.state !== 'problem'
@@ -170,7 +171,7 @@ export function pickPhotos({ title, multiple = false, selected = [], category = 
         })
       })
 
-      const search = h('input', { class: 'lib-line', type: 'search', placeholder: 'Search', 'aria-label': 'Search by title or file name', on: { input: () => words.set(search.value.trim()), keydown: e => { if (e.key === 'ArrowDown') { e.preventDefault(); table.focus() } } } })
+      const search = h('input', { class: 'lib-line', type: 'search', 'data-native-undo': true, placeholder: 'Search', 'aria-label': 'Search by title or file name', on: { input: () => words.set(search.value.trim()), keydown: e => { if (e.key === 'ArrowDown') { e.preventDefault(); table.focus() } } } })
       const tabs = h('nav', { class: 'lib-tabs', 'aria-label': 'Categories', hidden: () => only || none() }, () => [{ slug: '', name: 'All photos' }, ...store.library().categories].map(c =>
         h('button', { type: 'button', 'aria-pressed': () => String(where() === c.slug), dataset: { drop: c.slug || null }, on: { click: () => { where.set(c.slug); stage.scrollTop = 0 } } },
           c.name, h('span', { class: 'quiet' }, String(c.photos ? c.photos.length : store.library.peek().categories.reduce((n, k) => n + k.photos.length, 0))))))

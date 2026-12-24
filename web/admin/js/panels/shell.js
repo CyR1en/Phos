@@ -1,9 +1,9 @@
 // The console around the page: the live canvas, the inspector beside it, the dock below, and keys.
 import { h, effect, signal, scope, mount, untrack } from '../lib/dom.js'
 import { store } from '../lib/store.js'
-import { button, iconButton, icon, toast, sheet } from '../lib/ui.js'
+import { button, iconButton, icon, toast, sheet, finishTyping } from '../lib/ui.js'
 import { canvas } from '../lib/canvas.js'
-import { publishButton, publishNow } from './publish.js'
+import { publishButton, publishByKey } from './publish.js'
 import { showLost } from '../lib/lost.js'
 import { shortcuts, mod, shift } from './keys.js'
 
@@ -60,6 +60,7 @@ export function shell({ places, route }) {
   function enter(spot, params, id) {
     spot.load().then(m => m.default, error => { console.warn(error.message); return soon(spot) }).then(async m => {
       if (key !== id) return
+      finishTyping()
       // Someone on the keyboard stays where the change happened: on the new form's title, or on the row they came from.
       const at = document.activeElement
       const follow = !spot.whole && (at === document.body || body.contains(at) || inspector.firstElementChild.contains(at))
@@ -101,11 +102,12 @@ export function shell({ places, route }) {
 
   // Trouble with saving is said once, where it cannot be missed, until it is solved.
   effect(() => { if (store.conflict()) untrack(conflict) })
-  const trouble = h('div', { class: 'trouble', role: 'alert' }, () => store.trouble() && !store.conflict() && h('div', { class: 'trouble__in glass' },
-    icon('warning'), h('span', null, h('b', null, 'Not saved. '), store.trouble()),
-    store.lost().length > 0 && button({ label: 'See what it was', onClick: showLost }), (!store.lost().length || store.save() === 'failed') && button({ label: 'Try again', onClick: () => store.flush() })))
+  const trouble = h('div', { class: 'trouble', role: 'alert' }, () => (store.conflict() || store.trouble()) && h('div', { class: 'trouble__in glass' },
+    icon('warning'), h('span', null, h('b', null, 'Not saved. '), store.conflict() ? 'Someone else changed this site. Nothing is saved, and new photos may not show, until you decide.' : store.trouble()),
+    store.lost().length > 0 && button({ label: 'See what it was', onClick: showLost }),
+    store.conflict() ? button({ label: 'Decide', onClick: conflict }) : (!store.lost().length || store.save() === 'failed') && button({ label: 'Try again', onClick: () => store.flush() })))
 
-  shortcuts({ undo, redo, save, publish: () => publishNow(), panel: () => hidden.update(v => !v), places: Object.keys(places), back: () => { const b = head().back; if (b && !place().whole) go(b) } })
+  shortcuts({ undo, redo, save, publish: publishByKey, panel: () => hidden.update(v => !v), places: Object.keys(places), back: () => { const b = head().back; if (b && !place().whole) go(b) } })
 
   return [page.el, whole, inspector, dock({ places, route }), trouble]
 }
@@ -113,8 +115,11 @@ export function shell({ places, route }) {
 function undo() { const l = store.undo(); if (l) toast(`Undone: ${l}`, { time: 1800 }) }
 function redo() { const l = store.redo(); if (l) toast(`Redone: ${l}`, { time: 1800 }) }
 async function save() {
+  finishTyping()
   await store.flush()
-  if (!store.unsaved()) toast('Saved to your draft. Visitors see it when you publish.')
+  if (store.conflict.peek()) conflict()
+  else if (!store.unsaved()) toast('Saved to your draft. Visitors see it when you publish.')
+  else if (store.apart()) toast(`Saved to your draft, but ${store.apart()}.`)
 }
 
 function dock({ places, route }) {
@@ -136,10 +141,11 @@ function dock({ places, route }) {
     publishButton())
 }
 
+let deciding = false
 function conflict() {
-  let answered = false
-  const answer = (which, close) => async () => { await store.resolve(which); answered = true; close() }
-  const later = () => { if (!answered) toast('Your changes are not being saved.', { kind: 'error', time: 60000, action: { label: 'Decide', onClick: conflict } }) }
+  if (deciding) return
+  deciding = true
+  const answer = (which, close) => async () => { await store.resolve(which); close() }, later = () => { deciding = false }
   if (store.outdated.peek()) return void sheet({
     title: 'This window is too old', class: 'ui-sheet--small', onClose: later,
     content: h('p', { class: 'ui-sheet__text' }, 'So many photos were moved since you last worked here that Phos cannot tell which ones your changes are about, so they cannot be saved. Copy the words you still need out of the fields before you load the site as it is now.'),
