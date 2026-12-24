@@ -1128,9 +1128,14 @@ priv fn without_words(dir: str, file: str, heir: str) -> Rest needs { std.sys.Fs
     Rest { text: if after == before { .None } else { .Some(after) }, mark: mark_of(words) }
 }
 
-/// Takes back what `copy_words` wrote, as far as possible.
+/// Takes back what `copy_words` wrote, as far as possible. Without anything left in it, the file goes as well.
 priv fn drop_words(dir: str, name: str) needs { std.sys.Fs } {
-    try { if without_words(dir, name, "")?.text is .Some(text) { phos.store.put_file(dir, META, text, phos.store.PUBLIC)? } } catch { _ => {} }
+    try {
+        if without_words(dir, name, "")?.text is .Some(text) {
+            if text != "" { phos.store.put_file(dir, META, text, phos.store.PUBLIC)? }
+            else { std.sys.Fs.remove(std.path.join(dir, META)) catch { std.sys.IoError { .. } => {} } }
+        }
+    } catch { _ => {} }
 }
 
 /// 1.x could aim the cover on its own, with `cover_focus`. A photo has one focal point now, so the photo that
@@ -1413,21 +1418,15 @@ priv fn open_trash(photos: str) -> str needs { std.sys.Fs, std.sys.Clock } fails
     }
 }
 
-/// Removes the folder that `open_trash` made for `bin`, for a removal that did not happen. A folder with
-/// a photo in it stays.
+/// Removes the folder that `open_trash` made for `bin`, for a removal that did not happen. Other photos can have gone there
+/// with this one. They stay, and so do their words, also when somebody has taken the photos out again.
 pub fn close_trash(photos: str, bin: str) needs { std.sys.Fs } {
     let parts = bin.split("/")
     let stamp = parts.get_cloned(1) ?? return
     let folder = std.path.join(photos, "$TRASH/$stamp")
     let inner = std.path.join(folder, parts.get_cloned(2) ?? return)
     if std.sys.Fs.exists(std.path.join(photos, bin)) ?? true { return }
-    if parts.get_cloned(3) is .Some(file) {
-        // Other photos can have gone there with this one, and keep their words.
-        let others = false
-        let there: Vec<std.sys.DirEntry> = std.sys.Fs.list(inner) catch { std.sys.IoError { .. } => [] }
-        for e in there { if e.name != META { others = true } }
-        if others { drop_words(inner, file) } else { std.sys.Fs.remove(std.path.join(inner, META)) catch { std.sys.IoError { .. } => {} } }
-    }
+    if parts.get_cloned(3) is .Some(file) { drop_words(inner, file) }
     std.sys.Fs.remove(inner) catch { std.sys.IoError { .. } => {} }
     std.sys.Fs.remove(folder) catch { std.sys.IoError { .. } => {} }
 }

@@ -876,6 +876,32 @@ test "photos that leave together share a folder in the trash" {
     }
 }
 
+test "photos that left together and are put back together all have their words again" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let ids: Vec<str> = ["wedding/sample-01.jpg", "wedding/sample-02.JPG", "wedding/sample-04.webp"]
+        let bins = places_in_trash(root, ids.clone(), true)?
+        let moves: Vec<phos.moves.Move> = []
+        for i in 0..ids.len() {
+            let m = planned(root, ids[i], "", bins[i])?
+            begin(root, m, "")?
+            m.step = "decided"
+            moves.push(move m)
+        }
+        for m in moves { assert recover(root, m) is .Done(.None) }
+        assert mark_of_words(root, ids[0])? != moves[0].left && mark_of_words(root, ids[2])? != moves[2].left
+        // Phos stops before it has written down that this is done, and somebody puts all of them back.
+        for m in moves { std.sys.Fs.rename(std.path.join(root, m.bin), std.path.join(root, m.from))? }
+        for m in moves { assert recover(root, m) is .Undone(.None) }
+        for m in moves { assert mark_of_words(root, m.from)? == m.left }
+        // One is from the sample.
+        assert std.sys.Fs.list(std.path.join(root, ".trash"))?.len() == 1
+    }
+}
+
 test "photos that 1.x could read and Phos cannot are found" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("phos-library")?
