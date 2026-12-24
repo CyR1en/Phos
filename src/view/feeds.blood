@@ -7,10 +7,11 @@ pub fn sitemap(site: phos.Site, lib: phos.Library, origin: str) -> str {
     let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\">\n"
     page_entry(mut out, origin, "/", [])
     page_entry(mut out, origin, "/galleries/", [])
+    let there = index(lib)
     for g in site.galleries {
         if g.unlisted || g.slug == "" { continue }
         let images: Vec<str> = []
-        for s in spots(lib, g.photos) { if photo_at(lib, s) is .Some(p) { images.push(largest(p)) } }
+        for s in there.list(g.photos) { if photo_at(lib, s) is .Some(p) { images.push(largest(p)) } }
         page_entry(mut out, origin, gallery_href(g.slug), images)
     }
     page_entry(mut out, origin, "/photos/all/", [])

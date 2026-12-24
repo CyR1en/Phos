@@ -19,9 +19,10 @@ pub fn collections_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Libra
     }
     let body = http.HtmlBuf.new()
     let seen: Vec<str> = []
+    let there = index(lib)
     for one in items {
         if seen.contains(one.slug) { continue }
-        if home_panel(mut body, site, lib, one) { seen.push(one.slug.clone()) }
+        if home_panel(mut body, site, lib, there, one) { seen.push(one.slug.clone()) }
     }
     if seen.is_empty() { return }
     h.raw("<section class=\"stack\"")
@@ -37,7 +38,7 @@ pub fn collections_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Libra
     h.raw("</section>\n")
 }
 
-priv fn home_panel(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, one: phos.CollectionItem) -> bool {
+priv fn home_panel(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, there: Index, one: phos.CollectionItem) -> bool {
     if one.kind == "category" {
         let .Some(c) = category(lib, one.slug) else { return false }
         let .Some(p) = home_cover_of(lib, c) else { return false }
@@ -50,8 +51,8 @@ priv fn home_panel(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, one:
     }
     for g in site.galleries {
         if g.slug != one.slug || g.unlisted { continue }
-        let n = spots(lib, g.photos).len()
-        let .Some(p) = find(lib, cover_id(lib, g)) else { return false }
+        let n = there.list(g.photos).len()
+        let .Some(p) = there.find(cover_id(there, g)) else { return false }
         let name = if one.title != "" { one.title.clone() } else { g.name.clone() }
         let text = if one.text != "" { one.text.clone() } else { g.description.clone() }
         home_cover(mut h, p, gallery_href(g.slug), g.slug, name, text, n)

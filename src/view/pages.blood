@@ -261,8 +261,9 @@ pub fn missing(site: phos.Site, lib: phos.Library, ask: Ask) -> str {
 
 /// The photo that stands in for a missing portrait: the owner's first hero photo, or the one they rank highest.
 priv fn stand_in(site: phos.Site, lib: phos.Library) -> str {
-    for id in site.home.hero.photos { if find(lib, id) is .Some(_) { return id.clone() } }
-    let best = ""
+    let there = index(lib)
+    let best = there.first(site.home.hero.photos)
+    if best != "" { return best }
     let rank: i64 = 0
     for c in lib.categories {
         for p in c.photos {

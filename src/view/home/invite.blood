@@ -8,7 +8,8 @@ pub fn invite_section(mut h: http.HtmlBuf, home: phos.Home, lib: phos.Library) {
     let id = words.photo.clone()
     if find(lib, id).is_none() {
         id = ""
-        for one in home.hero.photos { if find(lib, one).is_some() { id = one.clone() } }
+        let there = index(lib)
+        for one in home.hero.photos { if there.find(one).is_some() { id = one.clone() } }
         if id == "" { for one in home_mixed(lib, [], 1) { id = one.clone() } }
     }
     if words.heading == "" && words.text == "" && words.button == "" { return }

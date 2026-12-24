@@ -14,6 +14,67 @@ pub fn find(lib: phos.Library, id: str) -> Option<view phos.Photo> from lib {
     .None
 }
 
+/// Where a photo stands in the library: in which category, and which of its photos it is.
+@derive(Copy, Eq, Hash)
+pub struct Spot {
+    pub category: u64
+    pub photo: u64
+}
+
+/// The photos of a library that can be seen, by id. `find` goes through the library for a single photo, and through all of
+/// it for one that is not there. Whoever has a list of ids asks this instead: a list may have thousands of them, and while a
+/// folder is away none of its photos is there.
+pub struct Index {
+    lib: view phos.Library
+    spots: Map<str, Spot>
+}
+
+pub fn index(lib: phos.Library) -> Index from lib {
+    let n: u64 = 0
+    for c in lib.categories { n += c.photos.len() }
+    let spots: Map<str, Spot> = Map.with_capacity<str, Spot>(n)
+    for i in 0..lib.categories.len() {
+        let .Some(c) = lib.categories.get_view(i) else { break }
+        for j in 0..c.photos.len() {
+            let .Some(p) = c.photos.get_view(j) else { break }
+            if p.key == "" || p.id == "" || spots.contains_str(p.id) { continue }
+            spots.insert(p.id.clone(), Spot { category: i, photo: j })
+        }
+    }
+    Index { lib, spots }
+}
+
+/// The same photo that `find` finds.
+pub fn Index.find(there: Index, id: str) -> Option<view phos.Photo> from there {
+    let .Some(s) = there.spots.get_cloned_str(id) else { return .None }
+    photo_at(there.lib, s)
+}
+
+/// The first photo of a list that is there, or empty.
+pub fn Index.first(there: Index, ids: Vec<str>) -> str {
+    for id in ids { if there.spots.contains_str(id) { return id.clone() } }
+    ""
+}
+
+/// Where the photos of a list stand, as far as they are there: once each, in the order of the list.
+pub fn Index.list(there: Index, ids: Vec<str>) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let seen: Set<Spot> = Set.new<Spot>()
+    for id in ids { if there.spots.get_cloned_str(id) is .Some(s) && seen.insert(s) { out.push(s) } }
+    out
+}
+
+pub fn Index.photos(there: Index, ids: Vec<str>) -> Vec<phos.Photo> {
+    let out: Vec<phos.Photo> = []
+    for s in there.list(ids) { if photo_at(there.lib, s) is .Some(p) { out.push(p.to_owned()) } }
+    out
+}
+
+pub fn photo_at(lib: phos.Library, s: Spot) -> Option<view phos.Photo> from lib {
+    let .Some(c) = lib.categories.get_view(s.category) else { return .None }
+    c.photos.get_view(s.photo)
+}
+
 pub fn category(lib: phos.Library, slug: str) -> Option<view phos.Category> from lib {
     for i in 0..lib.categories.len() {
         let .Some(c) = lib.categories.get_view(i) else { break }

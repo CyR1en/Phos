@@ -1,0 +1,142 @@
+// The viewer and the address of the page: Back and Forward come at any moment, also in the middle of a transition. Instead of a
+// browser there is just enough of one here, with a real list of entries and events that arrive as late as they do in one.
+import { test, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+
+const TURN = 30                     // how long an animation takes here, ms
+const wait = ms => new Promise(done => setTimeout(done, ms))
+const heard = {}
+const on = (type, f) => (heard[type] ??= []).push(f)
+const tell = (type, e = {}) => heard[type]?.forEach(f => f(e))
+
+class Element {
+  constructor(of = {}) { Object.assign(this, { dataset: {}, children: [], style: { setProperty() {}, getPropertyValue: () => '' }, isConnected: true, clientWidth: 1000, clientHeight: 700, on: {}, parts: {} }, of) }
+  classList = { add() {}, remove() {}, toggle() {}, contains: () => false }
+  addEventListener(type, f) { (this.on[type] ??= []).push(f) }
+  tell(type, e = {}) { this.on[type]?.forEach(f => f({ preventDefault() {}, target: this, ...e })) }
+  querySelector(what) { return this.parts[what] ??= new Element({ children: [new Element(), new Element()] }) }
+  querySelectorAll() { return [] }
+  getBoundingClientRect() { return { left: 10, top: 10, right: 310, bottom: 210, width: 300, height: 200 } }
+  getClientRects() { return [1] }
+  getAnimations() { return [] }
+  animate() { return { finished: wait(TURN), cancel() {}, finish() {}, commitStyles() {} } }
+  closest() { return null }
+  contains(other) { return other === this }
+  focus() { document.activeElement = this }
+  showModal() { this.open = true }
+  close() { this.open = false; setTimeout(() => this.tell('close')) }
+  append() {} remove() {} replaceChildren() {} setAttribute() {} scrollIntoView() {}
+}
+
+/** Links to the photos of one set, in the order they have on the page. */
+function set(name, ...ids) {
+  const box = new Element({ dataset: { viewSet: name } })
+  return ids.map(id => {
+    const img = new Element({ alt: '', complete: false, getAttribute: a => ({ srcset: '/p/k/480.jpg 480w', width: 300, height: 200 })[a] })
+    img.parentNode = new Element()
+    return new Element({ dataset: { view: id }, closest: what => (what === '[data-view-set]' ? box : null), querySelector: () => img, querySelectorAll: () => [img], set: name })
+  })
+}
+const links = [...set('one', 'a/1.jpg', 'a/2.jpg', 'a/3.jpg'), ...set('two', 'b/1.jpg')]
+const link = id => links.find(a => a.dataset.view === id)
+
+let dialog, entries, here
+const go = to => { here = to; tell('popstate') }
+Object.assign(globalThis, {
+  document: {
+    body: new Element(), documentElement: new Element(), activeElement: null, hasFocus: () => true, contains: () => true, addEventListener: on,
+    createElement: tag => { const el = new Element(); if (tag === 'dialog') dialog = el; return el },
+    querySelectorAll: what => { const name = what.match(/view-set="(\w+)"/)?.[1]; return links.filter(a => !name || a.set === name) },
+  },
+  history: {
+    get state() { return entries[here].state },
+    pushState(state, _, url) { entries.splice(++here, 9, { state, hash: url.slice(url.indexOf('#')) }) },
+    replaceState(state, _, url) { entries[here] = { state, hash: url.includes('#') ? url.slice(url.indexOf('#')) : '' } },
+    back() { setTimeout(() => go(here - 1)) },
+  },
+  location: { pathname: '/photos/all/', search: '', href: 'http://phos.test/photos/all/', get hash() { return entries[here].hash } },
+  addEventListener: on, matchMedia: () => ({ matches: false, addEventListener() {} }), getComputedStyle: () => ({ objectPosition: '50% 50%', borderTopLeftRadius: '0px', transform: 'none', getPropertyValue: () => '' }),
+  requestAnimationFrame: f => setTimeout(() => f(performance.now()), 4), cancelAnimationFrame: clearTimeout, Image: Element, IntersectionObserver: class { observe() {} }, CSS: { escape: s => s },
+  innerWidth: 1000, innerHeight: 700, devicePixelRatio: 1, scrollY: 0, scrollTo() {},
+})
+
+/** Someone types an address: a new entry, without anything of ours in it. */
+const type = hash => { entries.splice(here + 1, 9, { state: null, hash }); go(here + 1) }
+const click = id => tell('click', { target: { closest: () => link(id) }, preventDefault() {} })
+const key = name => dialog.tell('keydown', { key: name })
+const GONE = '#photo=a/gone.jpg'
+
+entries = [{ state: null, hash: GONE }]
+here = 0
+const { default: init } = await import('./viewer.js')
+init()
+
+const closed = (hash, id) => {
+  assert.equal(dialog.open, false)
+  assert.equal(entries[here].hash, hash)
+  assert.equal(document.activeElement, link(id))
+}
+beforeEach(async () => { entries = [{ state: null, hash: '' }]; go(0); await wait(TURN * 3); entries = [{ state: null, hash: GONE }] })
+
+test('Back to a photo that is not here closes the viewer, and the focus returns to the photo that was open', async () => {
+  click('a/2.jpg')
+  await wait(TURN * 2)
+  assert.equal(dialog.open, true)
+  assert.equal(entries[1].hash, '#photo=a/2.jpg')
+  go(0)
+  await wait(TURN * 3)
+  closed(GONE, 'a/2.jpg')
+  go(1)
+  assert.equal(dialog.open, true)
+  // Escape leads to the same entry and does not change it either.
+  key('Escape')
+  await wait(TURN * 3)
+  assert.equal(here, 0)
+  closed(GONE, 'a/2.jpg')
+})
+
+test('the address of the photo before is not written over the one that is not here', async () => {
+  type('#photo=a/1.jpg')
+  key('ArrowRight')
+  go(0)
+  await wait(300)
+  closed(GONE, 'a/2.jpg')
+})
+
+test('Back while Escape is closing the viewer leaves the address alone', async () => {
+  type('#photo=a/1.jpg')
+  await wait(TURN * 2)
+  key('Escape')
+  go(0)
+  await wait(TURN * 3)
+  closed(GONE, 'a/1.jpg')
+})
+
+test('Forward while the viewer closes opens it again, and it stays', async () => {
+  for (const pause of [0, TURN / 2]) {
+    type('#photo=a/3.jpg')
+    await wait(TURN * 2)
+    go(0)
+    await wait(pause)
+    go(1)
+    await wait(TURN * 3)
+    assert.equal(dialog.open, true)
+    assert.equal(entries[here].hash, '#photo=a/3.jpg')
+    assert.equal(document.activeElement, dialog)
+    go(0)
+    await wait(TURN * 3)
+    closed(GONE, 'a/3.jpg')
+  }
+})
+
+test('a photo of another set takes the place of the one that is open', async () => {
+  type('#photo=a/1.jpg')
+  await wait(TURN * 2)
+  type('#photo=b/1.jpg')
+  await wait(TURN * 3)
+  assert.equal(dialog.open, true)
+  assert.equal(entries[here].hash, '#photo=b/1.jpg')
+  go(0)
+  await wait(TURN * 3)
+  closed(GONE, 'b/1.jpg')
+})

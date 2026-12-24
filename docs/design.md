@@ -81,24 +81,30 @@ the browser is asked for a sixth less than it could show (`covering` in `src/vie
 that is a file 2560 pixels wide instead of 3840: half the download, less than half the memory, and no
 difference to the eye.
 
-What a page needs is measured against a page without any design that shows the same photos:
+What a page takes is measured against two pages without any design: one shows the very same image files at about
+the same sizes, the other shows every photo as wide as the window.
 
 ```sh
 node tests/graphics.mjs http://127.0.0.1:8080/
 ```
 
-This is what Chromium counts for the page itself, `cc/tile_memory` and `cc/image_memory`, with the 16 sample
-photos in a window of 1440 by 900 points, two pixels to the point:
+The numbers are what Chromium's renderer reports for the page itself: the tiles it has painted (`cc/tile_memory`)
+and the photos it keeps decoded (`cc/image_memory`). They are good for comparing pages. They are not the graphics
+memory of the machine, because the browser's graphics process, the window and the driver need more. This is the home
+page with every section and the 16 sample photos, in a window of 1440 by 900 points, two pixels to the point:
 
-| | Home page with every section | Page without design |
-| --- | --- | --- |
-| Right after scrolling through all of it in ten seconds | 290 MB | 380 MB |
-| Nine seconds later | 150 MB | 370 MB |
-| Back at the top, at rest | 200 MB | 340 MB |
+| | Home page | Same files, no design | Photos as wide as the window, no design |
+| --- | --- | --- | --- |
+| Right after scrolling through all of it in ten seconds | 330 MB | 220 MB | 440 to 500 MB |
+| Ten seconds later, untouched | 165 MB | 215 MB | 420 to 480 MB |
+| Back at the top, after ten more seconds | 165 MB | 185 MB | 390 to 460 MB |
 
-Chromium keeps what it has just shown for some seconds, which is why the first line is the highest. Its task
-manager shows more, because it adds the browser's own work. Compare a page there with another page full of
-photos. The device emulation in the developer tools enlarges the picture but not the memory.
+So the design costs something while you scroll: half as much again as the same files on a plain page. That is also
+the most it takes on the way. About half of the 330 MB are tiles that Chromium no longer shows and keeps for some
+seconds to paint on again. Once the page rests they are gone, and it takes a little less than the plain one.
+
+Chromium's task manager shows more, because it adds the browser's own work. Compare a page there with another
+page full of photos. The device emulation in the developer tools enlarges the picture but not the memory.
 
 ## Type
 

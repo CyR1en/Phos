@@ -12,8 +12,9 @@ namespace phos.view
 
 /// One scroll-driven collage, with the CSS that moves it.
 pub fn scene(mut h: http.HtmlBuf, scene: phos.Scene, lib: phos.Library, _look: phos.Look) {
-    let phone = scene_stand(scene, lib, true)
-    let wide = scene_stand(scene, lib, false)
+    let there = index(lib)
+    let phone = scene_stand(scene, there, true)
+    let wide = scene_stand(scene, there, false)
     if phone.prints.is_empty() && wide.prints.is_empty() { return }
     let words = scene_words(scene)
     let run = phos.motion.runway(scene.length, words)
@@ -37,8 +38,8 @@ pub fn scene(mut h: http.HtmlBuf, scene: phos.Scene, lib: phos.Library, _look: p
         h.raw("-line\"")
     }
     h.raw(" style=\"--run:${num(run)}\">\n<div class=\"scene__stage\">\n")
-    scene_set(mut h, scene, lib, phone, scope)
-    scene_set(mut h, scene, lib, wide, scope)
+    scene_set(mut h, scene, there, phone, scope)
+    scene_set(mut h, scene, there, wide, scope)
     if scene.atmosphere == "vignette" { h.raw("<canvas class=\"scene__vignette\" style=\"--a:$scope-vignette\" aria-hidden=\"true\"></canvas>\n") }
     if words { scene_line(mut h, scene, scope) }
     h.raw("</div>\n</section>\n")
@@ -54,10 +55,10 @@ priv struct SceneStand {
     dust: bool
 }
 
-priv fn scene_stand(scene: phos.Scene, lib: phos.Library, phone: bool) -> SceneStand {
+priv fn scene_stand(scene: phos.Scene, there: Index, phone: bool) -> SceneStand {
     let layers = if phone { scene.mobile } else { scene.desktop }
     let known: Vec<bool> = []
-    for l in layers { known.push(find(lib, l.photo).is_some()) }
+    for l in layers { known.push(there.find(l.photo).is_some()) }
     let prints = phos.motion.arrange(layers, known, phone)
     let words = scene_words(scene)
     let camera = phos.motion.camera(phos.motion.runway(scene.length, words), phos.motion.strength(scene.intensity), prints, words)
@@ -194,7 +195,7 @@ priv fn scene_vignette_keyframes(mut h: http.HtmlBuf, run: f64, scope: str) {
 
 // -- Markup ------------------------------------------------------------------
 
-priv fn scene_set(mut h: http.HtmlBuf, scene: phos.Scene, lib: phos.Library, s: SceneStand, scope: str) {
+priv fn scene_set(mut h: http.HtmlBuf, scene: phos.Scene, there: Index, s: SceneStand, scope: str) {
     if s.prints.is_empty() { return }
     let layers = if s.phone { scene.mobile } else { scene.desktop }
     h.raw("<div class=\"scene__set scene__set--${if s.phone { "phone" } else { "wide" }}\" data-view-set=\"")
@@ -207,7 +208,7 @@ priv fn scene_set(mut h: http.HtmlBuf, scene: phos.Scene, lib: phos.Library, s: 
         for p in s.prints {
             if scene_band(p.rank) != b { continue }
             let .Some(l) = layers.get_view(p.index) else { continue }
-            let .Some(photo) = find(lib, l.photo) else { continue }
+            let .Some(photo) = there.find(l.photo) else { continue }
             if !first { h.raw(" ") }
             first = false
             scene_spill(mut h, p, scene_hex(photo.tone))
@@ -220,7 +221,7 @@ priv fn scene_set(mut h: http.HtmlBuf, scene: phos.Scene, lib: phos.Library, s: 
     for k in 0..s.prints.len() {
         let .Some(p) = s.prints.get_cloned(k) else { break }
         let .Some(l) = layers.get_view(p.index) else { continue }
-        let .Some(photo) = find(lib, l.photo) else { continue }
+        let .Some(photo) = there.find(l.photo) else { continue }
         scene_print(mut h, s, p, l, photo, scene_name(s, scope, "${scene_twin(s, k)}"))
     }
     h.raw("</div>\n")

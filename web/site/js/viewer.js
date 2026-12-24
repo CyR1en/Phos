@@ -70,18 +70,21 @@ function linkFor(id) {
 
 /** Back, Forward, or an edited address. */
 function follow() {
-  const id = wanted()
-  if (!id) {
-    if (now && !now.closing) close(false)
+  // What was still to be written belongs to the entry that was just left.
+  clearTimeout(addressTimer)
+  const id = wanted(), link = id && linkFor(id)
+  // A photo that is not here cannot be shown, and the one before it is not what this address is about.
+  if (!link) {
+    if (now) now.back = false
+    close(false)
     // Only later: WebKit decides about scrolling after this event.
     setTimeout(() => { if (!now) history.scrollRestoration = 'auto' }, 200)
     // Some browsers go back to where the page was before the viewer opened. Stay with the photo.
     if (keep !== null) { const y = keep; keep = null; scrollTo({ top: y, behavior: 'instant' }) }
     return
   }
-  const link = linkFor(id)
-  if (!link) return
-  const i = now ? now.photos.findIndex(p => p.id === link.dataset.view) : -1
+  // A viewer on its way out is not turned round: the photo opens again.
+  const i = now && !now.closing ? now.photos.findIndex(p => p.id === link.dataset.view) : -1
   if (i >= 0) jump(i)
   else open(link)
 }
@@ -170,7 +173,8 @@ function build() {
   ui.prev.onclick = () => go(-1)
   ui.next.onclick = () => go(1)
   dialog.addEventListener('cancel', e => { e.preventDefault(); close() })
-  dialog.addEventListener('close', () => { if (now) { if (!now.closing) leave(); shut() } })
+  // This comes a moment after closing. By then the viewer may be open again with another photo.
+  dialog.addEventListener('close', () => { if (now && !dialog.open) { if (!now.closing) leave(); shut() } })
   dialog.addEventListener('keydown', onKey)
   dialog.addEventListener('wheel', onWheel, { passive: false })
   dialog.addEventListener('pointermove', e => e.pointerType === 'mouse' && wake(), { passive: true })
@@ -259,6 +263,7 @@ function leave() {
 function close(back = true) {
   if (!now || now.closing) return
   now.closing = true
+  now.back = back
   stop()
   const p = now.photos[now.index], slide = now.slides.get(now.index)
   let to = travels() ? placeOf(p) : null
@@ -271,7 +276,7 @@ function close(back = true) {
   else slide.photo.animate({ opacity: [1, 0] }, { duration: dur, fill: 'forwards' })
   const a = ui.room.animate({ opacity: [room, 0] }, { duration: dur, easing: 'ease-out', fill: 'forwards' })
   const mine = now
-  a.finished.catch(() => {}).then(() => { if (now === mine) { if (back) leave(); shut() } })
+  a.finished.catch(() => {}).then(() => { if (now === mine) { if (now.back) leave(); shut() } })
 }
 
 function shut() {

@@ -8,8 +8,9 @@ const COMPANY: u64 = 5
 
 /// The photo that fills the first screen: the owner's choice, the highest priority, or the first there is.
 pub fn hero_photo(site: phos.Site, lib: phos.Library) -> str {
-    for id in site.home.hero.photos { if find(lib, id) is .Some(_) { return id.clone() } }
-    let best = ""
+    let there = index(lib)
+    let best = there.first(site.home.hero.photos)
+    if best != "" { return best }
     let rank: i64 = 0
     for c in lib.categories {
         for p in c.photos {
@@ -26,8 +27,9 @@ pub fn hero_photo(site: phos.Site, lib: phos.Library) -> str {
 /// about to show in a scene come last.
 pub fn hero_company(site: phos.Site, lib: phos.Library, first: str) -> Vec<str> {
     let out: Vec<str> = []
+    let there = index(lib)
     for id in site.home.hero.photos {
-        if out.len() < COMPANY && id != first && !out.contains(id) && find(lib, id) is .Some(_) { out.push(id.clone()) }
+        if out.len() < COMPANY && id != first && !out.contains(id) && there.find(id) is .Some(_) { out.push(id.clone()) }
     }
     let soon: Vec<str> = []
     for s in site.home.scenes { for l in s.desktop { if !l.hidden { soon.push(l.photo.clone()) } } }

@@ -176,6 +176,66 @@ test "the photos of a list come in its order, once each, and only those that can
     assert photos_in(lib, []).is_empty() && photos_in(phos.Library {}, ["set/a.jpg"]).is_empty()
 }
 
+test "an index finds what a search finds, and a cover is the first photo that is there" {
+    let (_site, lib) = some_albums()
+    let there = index(lib)
+    for id in ["set/a.jpg", "set/b.jpg", "cars/a.jpg", "set/new.jpg", "gone/x.jpg", ""] {
+        let want = if find(lib, id) is .Some(p) { p.id.clone() } else { "none" }
+        assert (if there.find(id) is .Some(p) { p.id.clone() } else { "none" }) == want
+    }
+    let g = phos.Gallery { photos: ["gone/x.jpg", "gone/x.jpg", "set/new.jpg", "set/b.jpg", "set/a.jpg", "set/b.jpg"], cover: "gone/y.jpg" }
+    assert cover_id(there, g) == "set/b.jpg" && there.list(g.photos).len() == 2
+    g.cover = "cars/a.jpg"
+    assert cover_id(there, g) == "cars/a.jpg"
+    g.photos = ["gone/x.jpg"]
+    g.cover = ""
+    assert cover_id(there, g) == "" && there.list(g.photos).is_empty()
+}
+
+/// Blood counts the steps and ends the test at the limit. A page about 2,000 photos takes up to a quarter of this, and one
+/// that goes through 2,000 photos for each of 2,000 ids takes at least five times as much.
+@budget(max_steps: 40000000)
+priv fn drawn_at_once(site: phos.Site, lib: phos.Library, path: str) -> str {
+    if path == "/sitemap.xml" { return sitemap(site, lib, "https://example.com") }
+    render(site, lib, Ask { path: path.clone(), origin: "https://example.com" }).html
+}
+
+test "photos that are away do not keep anybody waiting" {
+    let photos: Vec<phos.Photo> = []
+    let away: Vec<str> = []
+    for i in 0..2000 {
+        photos.push(shot("set/$i.jpg", 300, 200, 0))
+        away.push("away/$i.jpg")
+    }
+    let lib = phos.Library { categories: [phos.Category { slug: "set", name: "The set", photos }] }
+    let site = phos.Site { galleries: [phos.Gallery { slug: "one", name: "One", photos: away.clone() }] }
+    for path in ["/galleries/", "/galleries/one/", "/about/", "/contact/", "/nowhere/", "/sitemap.xml"] {
+        assert drawn_at_once(site, lib, path) != ""
+    }
+    assert drawn_at_once(site, lib, "/galleries/one/").contains("There are no photographs in this gallery yet.")
+    // The lists of the home page, one section at a time.
+    let empty = phos.Site {}
+    empty.home.hero.photos = away.clone()
+    assert drawn_at_once(empty, lib, "/about/").contains("/p/k/1200.jpg")
+    let quotes: Vec<phos.Quote> = []
+    let layers: Vec<phos.Layer> = []
+    for i in 0..24 {
+        quotes.push(phos.Quote { quote: "Lovely.", photo: "away/$i.jpg" })
+        layers.push(phos.Layer { photo: "away/$i.jpg", w: 30.0, h: 30.0 })
+    }
+    empty.home.words.items = quotes
+    empty.home.scenes = [phos.Scene { id: "s", mobile: layers.clone(), desktop: layers }]
+    empty.home.work.photos = away
+    empty.home.invite.photo = "away/1.jpg"
+    for kind in ["scene", "work", "words", "invite"] {
+        empty.home.sections = [phos.Section { id: if kind == "scene" { "s" } else { kind.clone() }, kind: kind.clone() }]
+        assert drawn_at_once(empty, lib, "/").contains("class=\"hero__print\"")
+    }
+    site.home.sections = [phos.Section { id: "collections", kind: "collections" }]
+    site.home.collections.items = [phos.CollectionItem { kind: "gallery", slug: "one" }, phos.CollectionItem { slug: "set" }]
+    assert drawn_at_once(site, lib, "/").count("class=\"stack__item\"") == 1
+}
+
 test "the strip of a gallery starts with its cover and counts only its own photos" {
     let photos: Vec<phos.Photo> = []
     let ids: Vec<str> = []
@@ -187,12 +247,12 @@ test "the strip of a gallery starts with its cover and counts only its own photo
     let lib = phos.Library { categories: [phos.Category { slug: "set", photos }, phos.Category { slug: "cars", photos: [shot("cars/a.jpg", 300, 200, 0)] }] }
     let site = phos.Site { galleries: [phos.Gallery { slug: "one", name: "One", photos: ids, cover: "set/25.jpg" }] }
     let list = albums(site, lib)
-    let (strip, count) = strip_of(site, lib, list[0])
+    let (strip, count) = strip_of(site, lib, index(lib), list[0])
     assert count == 30 && strip.len() == FRAMES && strip[0].id == "set/25.jpg" && strip[1].id == "set/10.jpg"
     // A cover from somewhere else is shown, but it is not one of the thirty.
     let one = list[0].clone()
     one.cover = "cars/a.jpg"
-    let (strip, count) = strip_of(site, lib, one)
+    let (strip, count) = strip_of(site, lib, index(lib), one)
     assert count == 30 && strip.len() == FRAMES && strip[0].id == "cars/a.jpg" && strip[1].id == "set/10.jpg"
 }
 

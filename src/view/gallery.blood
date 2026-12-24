@@ -65,50 +65,10 @@ pub fn ratio(p: phos.Photo) -> f64 {
     std.num.clamp(p.width.to_f64() / p.height.to_f64(), 0.05, 20.0)
 }
 
-/// Where a photo stands in the library: in which category, and which of its photos it is.
-@derive(Copy)
-pub struct Spot {
-    pub category: u64
-    pub photo: u64
-}
-
-/// Where the photos of a gallery stand, as far as they exist and are developed: once each, in the owner's order. Goes
-/// through the library once and not once for each photo, because there may be thousands.
-pub fn spots(lib: phos.Library, ids: Vec<str>) -> Vec<Spot> {
-    let turn: Map<str, u64> = Map.new()
-    let found: Vec<Option<Spot>> = []
-    for id in ids {
-        if !turn.contains_str(id) { turn.insert(id.clone(), found.len()) }
-        found.push(.None)
-    }
-    let left = turn.len()
-    for i in 0..lib.categories.len() {
-        let .Some(c) = lib.categories.get_view(i) else { break }
-        for j in 0..c.photos.len() {
-            if left == 0 { break }
-            let .Some(p) = c.photos.get_view(j) else { break }
-            if p.key == "" { continue }
-            if turn.get_cloned_str(p.id) is .Some(n) {
-                found[n] = .Some(Spot { category: i, photo: j })
-                left -= 1
-            }
-        }
-    }
-    let out: Vec<Spot> = []
-    for one in found { if one is .Some(s) { out.push(s) } }
-    out
-}
-
-pub fn photo_at(lib: phos.Library, s: Spot) -> Option<view phos.Photo> from lib {
-    let .Some(c) = lib.categories.get_view(s.category) else { return .None }
-    c.photos.get_view(s.photo)
-}
-
 /// The photos of a gallery that exist and are developed, once each, in the owner's order.
 pub fn photos_in(lib: phos.Library, ids: Vec<str>) -> Vec<phos.Photo> {
-    let out: Vec<phos.Photo> = []
-    for s in spots(lib, ids) { if photo_at(lib, s) is .Some(p) { out.push(p.to_owned()) } }
-    out
+    let there = index(lib)
+    there.photos(ids)
 }
 
 /// The developed photos of a category with its cover first.
@@ -138,11 +98,12 @@ pub struct Album {
 /// Everything a visitor may open, in order: the owner's galleries, then the categories. Unlisted
 /// galleries are left out, and so is whatever has no photos.
 pub fn albums(site: phos.Site, lib: phos.Library) -> Vec<Album> {
+    let there = index(lib)
     let out: Vec<Album> = []
     for i in 0..site.galleries.len() {
         let .Some(g) = site.galleries.get_view(i) else { break }
         if g.unlisted || g.slug == "" { continue }
-        let cover = cover_id(lib, g)
+        let cover = cover_id(there, g)
         if cover == "" { continue }
         out.push(Album { slug: g.slug.clone(), href: gallery_href(g.slug), name: g.name.clone(), text: g.description.clone(), cover, picked: true })
     }
@@ -164,10 +125,8 @@ pub fn album_href(site: phos.Site, slug: str) -> str {
 
 /// The photo on the cover of a gallery: the owner's choice, or the first one there is. The cover may
 /// come from outside the gallery. Empty when there is none.
-pub fn cover_id(lib: phos.Library, g: phos.Gallery) -> str {
-    if find(lib, g.cover).is_some() { return g.cover.clone() }
-    for id in g.photos { if find(lib, id).is_some() { return id.clone() } }
-    ""
+pub fn cover_id(there: Index, g: phos.Gallery) -> str {
+    if there.find(g.cover).is_some() { g.cover.clone() } else { there.first(g.photos) }
 }
 
 priv fn category_cover(c: phos.Category) -> str {
@@ -183,10 +142,10 @@ priv fn category_cover(c: phos.Category) -> str {
 
 /// The first photos of an album, its cover before the others, and how many photos it has. A cover from outside is not one of
 /// them.
-priv fn strip_of(site: phos.Site, lib: phos.Library, one: Album) -> (Vec<phos.Photo>, u64) {
+priv fn strip_of(site: phos.Site, lib: phos.Library, there: Index, one: Album) -> (Vec<phos.Photo>, u64) {
     let all: Vec<Spot> = []
     if one.picked {
-        for g in site.galleries { if g.slug == one.slug { all = spots(lib, g.photos); break } }
+        for g in site.galleries { if g.slug == one.slug { all = there.list(g.photos); break } }
     } else {
         for i in 0..lib.categories.len() {
             let .Some(c) = lib.categories.get_view(i) else { break }
@@ -195,7 +154,7 @@ priv fn strip_of(site: phos.Site, lib: phos.Library, one: Album) -> (Vec<phos.Ph
         }
     }
     let out: Vec<phos.Photo> = []
-    if find(lib, one.cover) is .Some(p) { out.push(p.to_owned()) }
+    if there.find(one.cover) is .Some(p) { out.push(p.to_owned()) }
     for s in all {
         if out.len() >= FRAMES { break }
         if photo_at(lib, s) is .Some(p) && p.id != one.cover { out.push(p.to_owned()) }
@@ -238,12 +197,13 @@ pub fn galleries(site: phos.Site, lib: phos.Library, ask: Ask) -> str {
     if page.text != "" { h.elem("p", [("class", "lede quiet reels__text")], page.text) }
     h.raw("</header>\n")
     let names: Set<str> = Set.new<str>()
+    let there = index(lib)
     let first = true
     for one in all {
         // A name may be used once on a page, or the browser drops the whole transition.
         let morph = cover_name(one.slug)
         if !names.insert(morph.clone()) { morph = "" }
-        let (photos, count) = strip_of(site, lib, one)
+        let (photos, count) = strip_of(site, lib, there, one)
         reel(mut h, one, photos, count, morph, first)
         first = false
     }
@@ -396,9 +356,10 @@ pub fn gallery(site: phos.Site, lib: phos.Library, ask: Ask, slug: str) -> Optio
 }
 
 priv fn one_gallery(site: phos.Site, lib: phos.Library, ask: Ask, g: phos.Gallery) -> str {
-    let photos = photos_in(lib, g.photos)
+    let there = index(lib)
+    let photos = there.photos(g.photos)
     let path = gallery_href(g.slug)
-    let first = cover_id(lib, g)
+    let first = cover_id(there, g)
     let tone = ""
     if find(lib, first) is .Some(p) { tone = p.tone.clone() }
     let doc = Doc {

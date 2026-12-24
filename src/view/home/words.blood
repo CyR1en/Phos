@@ -12,11 +12,13 @@ pub fn words_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library) {
     if words.heading != "" { h.raw("<h2 class=\"words__heading wrap head whole\" id=\"words-heading\" style=\"${longest_word(words.heading)}\">"); h.text(words.heading); h.raw("</h2>") }
     h.raw("<ul class=\"words__list\"${if n > 1 { " tabindex=\"0\"" } else { "" }}>")
     let shown: Vec<str> = []
+    let there = index(lib)
+    let first = hero_photo(site, lib)
     for q in words.items {
         if q.quote.trim() == "" { continue }
         let size = if q.quote.len() <= 90 { "short" } else if q.quote.len() <= 220 { "middle" } else { "long" }
         h.raw("<li class=\"words__item\"><figure class=\"words__figure wrap\">")
-        let id = home_beside(q, site, lib, shown)
+        let id = home_beside(q, first, lib, there, shown)
         if find(lib, id) is .Some(p) {
             h.raw("<a class=\"words__print\" style=\"--r:${num(ratio(p))}\"${view_attrs(p, "")}>")
             img(mut h, p, Img { sizes: "(min-width: 60rem) 38vw, 90vw" })
@@ -43,9 +45,8 @@ pub fn words_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library) {
 
 /// The photo next to a quote: the owner's choice, or one from the category that `role` mentions ("Wedding clients" finds
 /// `weddings`), or else from the category of the first screen. Not one of `shown` while there are others.
-priv fn home_beside(q: phos.Quote, site: phos.Site, lib: phos.Library, shown: Vec<str>) -> str {
-    if find(lib, q.photo).is_some() { return q.photo.clone() }
-    let first = hero_photo(site, lib)
+priv fn home_beside(q: phos.Quote, first: str, lib: phos.Library, there: Index, shown: Vec<str>) -> str {
+    if there.find(q.photo).is_some() { return q.photo.clone() }
     let slug = ""
     for word in q.role.lower().split(" ") {
         for c in lib.categories { if slug == "" && (one_of(c.name, word) || one_of(c.slug, word)) { slug = c.slug.clone() } }
