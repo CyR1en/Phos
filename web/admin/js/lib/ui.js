@@ -330,6 +330,9 @@ export function sheet({ title, content, wide, actions, onClose, class: extra }) 
   const row = typeof actions === 'function' ? actions(close) : actions
   if (row) dialog.append(h('footer', { class: 'ui-sheet__actions' }, row))
   dialog.showModal()
+  // Not even a question comes before signing in again: until then its answer could go nowhere.
+  const door = document.querySelector('.door[open]')
+  if (door) { door.close(); door.showModal(); return close }
   const first = body.querySelector('[autofocus], input:not([type=hidden]), textarea, select')
   ;(first ?? dialog.querySelector('.ui-sheet__actions .ui-button--primary') ?? dialog.querySelector('button')).focus({ preventScroll: true })
   return close
