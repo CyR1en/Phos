@@ -680,37 +680,151 @@ test "a folder is known again by its photos, also when they were copied or saved
     }
 }
 
-test "the list of 1.x says whether a photo is a copy of another one" {
-    let one = "data:image/webp;base64,UklGRmYAAABXRUJQVlA4IFoAAAAQBACdASoUAA0APxF2sVAsJ6SisAgBgCIJbACdMoR3ACkPV65potAAAAD+nVjfrw0rFVOrxTr4SZd8lXlzTFI0sEZxPdPPZXkmXE7Q/G6x8EgnJn9608AAAAA="
-    let copy = "data:image/webp;base64,UklGRmQAAABXRUJQVlA4IFgAAAAQBACdASoUAA0APxF2sVAsJ6SisAgBgCIJbACdMoR3ACkPV65aC34AAAD+nVjfrw0rFVOrxTr4SZd8lXlzTFI0sEZxPdPPZXkmXE7Q/G6MKkqHVk2WiIQA"
-    let other = "data:image/webp;base64,UklGRmQAAABXRUJQVlA4IFgAAADwAwCdASoUAA0APxF4slEsJ6SisAgBgCIJbACdACFw0kniTsDcsIgAAP65BS4sldFxTPPLhrv1l3KPFTF3I0YE7/gouHUHaQUPrCBrJnqqM8Evna1UwAAA"
-    let first = Listed { ratio: 1.5, tiny: one.clone() }
-    for (ratio, tiny, same) in [(1.5f64, copy.clone(), true), (1.52, copy.clone(), true), (1.0, copy.clone(), false), (1.5, other.clone(), false)] {
-        assert same_picture(first, Listed { ratio, tiny: tiny.clone() }) == same
-    }
-    for no in ["", "data:image/webp;base64,", "data:image/webp;base64,%%%", "data:image/webp;base64,UklGRg=="] {
-        assert !same_picture(Listed { ratio: 1.5, tiny: no.clone() }, Listed { ratio: 1.5, tiny: no.clone() })
-    }
-    let lib = shelf(["sea:harbour.tiff=9@1 harbour.png=8@2 rest=7@3"])
-    let old = hung("sea/harbour.tiff sea/rest.jpg", "")
-    for (tiny, same) in [(copy, true), (other, false)] {
-        let list = list_of(lib, 100, one)
-        let all = list.folders.get_cloned("sea") ?? []
-        all[1].tiny = tiny.clone()
-        list.folders.insert("sea", move all)
-        let j = phos.moves.Journal {}
-        let s = old.clone()
-        let lines = take_in(mut s, mut j, lib, list)
-        if same {
-            // Somebody saved it while 1.x was running, and that showed both.
-            assert lines.is_empty() && hanging(s) == "sea/harbour.png sea/rest.jpg |" && j.waiting.is_empty()
-            assert photo_at(lib, j, "/photos/thumbs/sea/harbour.webp") is .Some(p) && p.id == "sea/harbour.png"
-            continue
+/// What 1.x kept of a picture and of a JPEG that was saved from it, and what Phos keeps of that one. See
+/// `tests/fixtures/make-looks.mjs`.
+@derive(std.Json)
+pub struct Picture { pub name: str = "", pub ratio: f64 = 0.0, pub old: str = "", pub copy: str = "", pub now: str = "" }
+
+priv fn pictures() -> Vec<Picture> needs { std.sys.Fs } { std.json.decode(std.sys.Fs.read_text("$FIXTURES/looks.json") ?? "[]") ?? [] }
+
+pub fn picture_of(name: str) -> Picture needs { std.sys.Fs } {
+    for p in pictures() { if p.name == name { return p.clone() } }
+    Picture {}
+}
+
+/// 1.x's list has `picture` for its photo `id`.
+priv fn list_shows(mut list: Shown, id: str, ratio: f64, tiny: str) {
+    let slash = id.find("/") ?? 0
+    let all = list.folders.get_cloned(old_slug(id[0..slash])) ?? []
+    for one in mut all { if one.file == id[slash + 1..id.len()] { one.ratio = ratio; one.tiny = tiny.clone() } }
+    list.folders.insert(old_slug(id[0..slash]), move all)
+}
+
+/// The photo `id` is not developed yet, or shows `picture` once it is.
+priv fn photo_shows(mut lib: phos.Library, id: str, picture: Option<Picture> = .None) {
+    for c in mut lib.categories {
+        for p in mut c.photos {
+            if p.id != id { continue }
+            p.key = ""
+            if picture is .Some(x) {
+                p.key = x.name.clone()
+                p.width = (x.ratio * 1000.0).round().to_u32()
+                p.height = 1000
+                p.blur = x.now.clone()
+            }
         }
-        assert hanging(s) == "sea/harbour.tiff sea/rest.jpg |" && lines.len() == 1 && lines[0].contains("such as \"sea/harbour.jpg\"")
-        assert photo_at(lib, j, "/photos/full/sea/harbour.tiff") is .None && photo_at(lib, j, "/photos/thumbs/sea/harbour.webp") is .None
-        assert find_waiting(mut j, shelf(["sea:harbour.tiff=9@1 harbour.png=8@2 harbour=6@200 rest=7@3"]), 50, list).len() == 1
-        assert phos.moves.catch_up(mut s, j) && hanging(s) == "sea/harbour.jpg sea/rest.jpg |"
+    }
+}
+
+test "a copy looks like the photo that it was saved from, and no other one does" {
+    provide { std.sys.Host } {
+        let all = pictures()
+        assert all.len() == 18
+        for a in all {
+            let one = Listed { ratio: a.ratio, tiny: a.old.clone() }
+            for b in all {
+                let (copy, now) = (unlike(one, b.ratio, b.copy) ?? 9.0, unlike(one, b.ratio, b.now) ?? 9.0)
+                assert "${a.name} ${b.name} ${copy < 1.0} ${now < 1.0}" == "${a.name} ${b.name} ${a.name == b.name} ${a.name == b.name}"
+            }
+            // One of another shape is another one.
+            assert unlike(one, a.ratio * 1.02, a.copy) is .Some(x) && x < 1.0 && unlike(one, a.ratio * 1.05, a.copy) is .Some(y) && y > 1.0
+            for no in ["", "data:image/webp;base64,", "data:image/webp;base64,%%%", "data:image/webp;base64,UklGRg=="] { assert unlike(one, a.ratio, no) is .None }
+        }
+    }
+}
+
+test "a photo with the right name is a copy only when it shows the same" {
+    provide { std.sys.Host } {
+        let (circle, square) = (picture_of("circle"), picture_of("square"))
+        // Both stood before the same wall in 1.x, and since then somebody saved one of them as a PNG.
+        let lib = shelf(["sea:harbour.tiff=9@1 harbour=8@2 harbour.png=6@200 rest=7@3"])
+        let listed = shelf(["sea:harbour.tiff=9@1 harbour=8@2 rest=7@3"])
+        let list = list_of(listed)
+        list_shows(mut list, "sea/harbour.tiff", circle.ratio, circle.old)
+        list_shows(mut list, "sea/harbour.jpg", square.ratio, square.copy)
+        photo_shows(mut lib, "sea/harbour.png")
+        for (shows, same) in [(circle.clone(), true), (square.clone(), false)] {
+            let j = phos.moves.Journal {}
+            let s = hung("sea/harbour.tiff sea/rest.jpg", "")
+            let lines = take_in(mut s, mut j, lib, list)
+            assert hanging(s) == "sea/harbour.tiff sea/rest.jpg |" && j.waiting.len() == 1 && j.waiting[0].open
+            assert lines.len() == 1 && lines[0].contains("showed as sea/harbour.tiff. Until then its place stays empty")
+            assert find_waiting(mut j, lib, 40, list).is_empty() && j.waiting[0].open
+            j = std.json.decode<phos.moves.Journal>(std.json.encode(j))?
+            let done = lib.clone()
+            photo_shows(mut done, "sea/harbour.png", .Some(shows.clone()))
+            let said = find_waiting(mut j, done, 50, list)
+            let _any = phos.moves.catch_up(mut s, j)
+            if same {
+                assert said == ["Where the 1.x site showed sea/harbour.tiff, there is sea/harbour.png now."] && j.waiting.is_empty()
+                assert hanging(s) == "sea/harbour.png sea/rest.jpg |"
+                assert photo_at(done, j, "/photos/full/sea/harbour.tiff") is .Some(p) && p.id == "sea/harbour.png"
+                continue
+            }
+            // It is said once. The right one may still come.
+            assert said.len() == 1 && said[0].starts_with("sea/harbour.png is no copy of sea/harbour.tiff") && find_waiting(mut j, done, 60, list).is_empty()
+            assert hanging(s) == "sea/harbour.tiff sea/rest.jpg |" && j.waiting.len() == 1 && !j.waiting[0].open
+            done.categories[0].photos.push(phos.Photo { id: "sea/harbour.jpeg", category: "sea", file: "harbour.jpeg" })
+            photo_shows(mut done, "sea/harbour.jpeg", .Some(circle.clone()))
+            assert find_waiting(mut j, done, 70, list).len() == 1 && phos.moves.catch_up(mut s, j) && hanging(s) == "sea/harbour.jpeg sea/rest.jpg |"
+        }
+        // Saved while 1.x was running, which showed both. Nobody has to wait for that.
+        list_shows(mut list, "sea/harbour.jpg", circle.ratio, circle.copy)
+        photo_shows(mut listed, "sea/harbour.jpg")
+        let j = phos.moves.Journal {}
+        let s = hung("sea/harbour.tiff sea/rest.jpg", "")
+        assert take_in(mut s, mut j, listed, list) == ["Where the 1.x site showed sea/harbour.tiff, there is sea/harbour.jpg now."]
+        assert hanging(s) == "sea/harbour.jpg sea/rest.jpg |" && j.waiting.is_empty()
+        photo_shows(mut listed, "sea/harbour.jpg", .Some(circle.clone()))
+        assert photo_at(listed, j, "/photos/thumbs/sea/harbour.webp") is .Some(p) && p.id == "sea/harbour.jpg"
+        // One that cannot be developed says nothing, and nobody waits for it.
+        for p in mut lib.categories[0].photos { if p.file == "harbour.png" { p.problem = "damaged" } }
+        list_shows(mut list, "sea/harbour.jpg", square.ratio, square.copy)
+        let k = phos.moves.Journal {}
+        assert take_in(mut hung("sea/harbour.tiff", ""), mut k, lib, list).len() == 1 && !k.waiting[0].open
+    }
+}
+
+test "a folder whose photos were saved again is known by what they show" {
+    provide { std.sys.Host } {
+        let (circle, square) = (picture_of("circle"), picture_of("square"))
+        for (shown, here, name) in [("street_photos", "Street Photos", "street-photos"), ("new_york", "new-york", "new-york"), ("cars", "cars", "cars")] {
+            let list = list_of(shelf(["$shown:a=40@1 b=50@2"]))
+            for file in ["a", "b"] { list_shows(mut list, "$name/$file.jpg", circle.ratio, circle.old) }
+            // As old as those in the list, or newer than the list itself.
+            for ages in ["a=24@1 b=25@2", "a=24@200 b=25@200", "a=24@200 new=25@200"] {
+                for (shows, same) in [(circle.clone(), true), (square.clone(), false)] {
+                    let lib = shelf(["$here:$ages", "sea:x=1@1"])
+                    for file in ["a", "b"] { photo_shows(mut lib, "$here/$file.jpg") }
+                    let j = phos.moves.Journal {}
+                    let s = hung("$name/a.jpg", name)
+                    // Nothing shows what may be another photo, not even for a moment.
+                    let lines = take_in(mut s, mut j, lib, list)
+                    let ids = phos.moves.ids_of(lib)
+                    assert !ids.contains(s.home.hero.photos[0]) && phos.view.category(lib, s.home.collections.items[0].slug) is .None
+                    assert lines.len() == 1 && lines[0].contains("showed as $name. Until then") && j.waiting[0].open
+                    assert find_waiting(mut j, lib, 40, list).is_empty()
+                    for file in ["a", "b"] { photo_shows(mut lib, "$here/$file.jpg", .Some(shows.clone())) }
+                    let said = find_waiting(mut j, lib, 50, list)
+                    let _any = phos.moves.catch_up(mut s, j)
+                    if same {
+                        assert hanging(s) == "$here/a.jpg | $here" && j.waiting.is_empty()
+                        assert photo_at(lib, j, "/photos/full/$name/a.jpg") is .Some(p) && p.id == "$here/a.jpg"
+                    } else if here == name {
+                        // Another folder has the name, so nobody can say any more what a document means by it.
+                        assert hanging(s) == " |" && said.len() == 1 && said[0].contains("showed as $name, so nothing was taken")
+                        assert photo_at(lib, j, "/photos/full/$name/a.jpg") is .None && !j.waiting[0].open
+                    } else {
+                        assert hanging(s) == "$name/a.jpg | $name" && said.is_empty() && !j.waiting[0].open
+                        // The right one is back.
+                        let all = lib.clone()
+                        all.categories.push(shelf(["$shown:a=40@1 b=50@2"]).categories[0].clone())
+                        assert find_waiting(mut j, all, 60, list) == ["The category \"$name\" of the 1.x site is the folder \"$shown\"."]
+                        assert phos.moves.catch_up(mut s, j) && hanging(s) == "$shown/a.jpg | $shown"
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -119,6 +119,7 @@ pub fn hands(app: App) -> u64 needs { std.tasks.Tasks } {
 /// Small jobs on a timer until the server stops.
 pub fn keep_house(app: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process } {
     let turn: u64 = 0
+    let seen: u64 = 0
     while !stopping(app) {
         std.sys.Clock.sleep(std.time.millis(250))
         turn += 1
@@ -128,6 +129,7 @@ pub fn keep_house(app: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, st
         if due || turn % 20 == 0 { phos.api.save_dirty_library(app) }
         // Said once already, when it did not work.
         if turn % 20 == 0 { Shared.with_mutex(app.desk, { mut _d => write_down(app) catch { phos.Trouble { .. } => {} } }) }
+        if turn % 20 == 10 { phos.api.look_out_again(app, mut seen) }
         if turn % 12 == 0 { load_snippets(app) }
         if turn % 240 == 1 { turn_year(app) }
         if turn % 240 == 0 { phos.repeat.tidy(app) }

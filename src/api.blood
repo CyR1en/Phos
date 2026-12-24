@@ -835,6 +835,15 @@ priv fn look_out(app: phos.server.App) needs { std.sys.Fs, std.sys.Clock, std.sy
     if phos.server.find_waiting(app.config, mut journal, lib) { adopt(app, journal) }
 }
 
+/// The same while photos are developed, as long as only those can tell whether something is what 1.x showed. `seen` is the
+/// state of the library that this looked at last.
+pub fn look_out_again(app: phos.server.App, mut seen: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let (open, news) = Shared.with_mutex(app.state, { mut s => (s.journal.waiting.any({ w => w.open }), s.news) })
+    if !open || news == seen { return }
+    seen = news
+    Shared.with_mutex(app.desk, { mut _d => look_out(app) })
+}
+
 /// Reads some folders again, for example after a photo came or went. True when somebody had changed them by
 /// hand as well; the photos in `but` are no news. Call with the desk held.
 priv fn look_into(app: phos.server.App, slugs: Vec<str>, but: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Stdio } {

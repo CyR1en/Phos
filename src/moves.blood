@@ -101,12 +101,15 @@ pub const NOBODY: str = "?"
 pub const ALL: str = "*/"
 
 /// What 1.x had and is not there, by the name it had as of the entry `at`.
-@derive(std.Json)
+@derive(std.Json, std.Eq)
 pub struct Waiting {
     pub at: i64 = 0
     pub name: str = ""
     /// Nobody can say what it was, so nothing is looked for any more. Its name stays taken.
     pub vain: bool = false
+    /// Something here may be it, and that shows once it is developed. A folder has `NOBODY` in front of its name then, if
+    /// there is one that is called so.
+    pub open: bool = false
 }
 
 /// A photo or a folder (`name/`) that somebody took away, and which picture it was.
@@ -235,7 +238,7 @@ pub fn shortened(j: Journal) -> Journal {
     out.waiting = []
     for w in j.waiting {
         let name = today(j, w.name, w.at)
-        if name != "" { out.waiting.push(Waiting { at: now, name, vain: w.vain }) }
+        if name != "" { out.waiting.push(Waiting { at: now, name, ..w.clone() }) }
     }
     let cut = j.moves.len() - KEPT * 3 / 4
     out.moves = []

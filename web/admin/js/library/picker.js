@@ -202,6 +202,9 @@ export function pickPhotos({ title, multiple = false, selected = [], category = 
 
 // -- Fields -------------------------------------------------------------------
 
+/// What to call something that is not there. A `?` in front says that Phos still has to find out what 1.x meant by the name.
+const nameOf = id => id.replace(/^\?/, '')
+
 let serial = 0
 function field({ label, hint, hideLabel }, ...children) {
   const id = `photo-field-${++serial}`
@@ -217,7 +220,7 @@ export function photoField({ label, hint, value, onInput, empty = 'No photo chos
   return field({ label, hint }, h('div', { class: 'photo-field__one' }, () => {
     const id = read(value), photo = id && store.photo(id)
     if (!id) return [h('span', { class: 'photo-field__none quiet' }, empty), button({ label: 'Choose a photo', onClick: () => { choose() } })]
-    if (!photo) return [h('span', { class: 'photo-field__none quiet' }, `${id} is no longer in the library.`), button({ label: 'Choose another', onClick: () => { choose() } }), button({ label: 'Remove', onClick: () => onInput('') })]
+    if (!photo) return [h('span', { class: 'photo-field__none quiet' }, `${nameOf(id)} is no longer in the library.`), button({ label: 'Choose another', onClick: () => { choose() } }), button({ label: 'Remove', onClick: () => onInput('') })]
     const ratio = photo.width / photo.height || 1.5
     return [
       h('button', { class: 'photo-field__print', type: 'button', 'aria-label': `Change ${photoName(photo)}`, style: { '--tone': photo.tone, aspectRatio: String(ratio), width: `${Math.round(Math.min(200, 116 * ratio))}px`, backgroundImage: photo.blur ? `url("${photo.blur}")` : '' }, on: { click: choose } },
@@ -243,7 +246,7 @@ export function listItems(ids) {
   return ids.map(id => {
     const n = times.get(id) || 0, photo = store.photo(id), key = n ? `${id}#${n}` : id
     times.set(id, n + 1)
-    return photo ? photoItem(photo, key) : { key, id, photo: null, ratio: 1.5, name: `${id}, which is no longer in the library`, state: 'missing' }
+    return photo ? photoItem(photo, key) : { key, id, photo: null, ratio: 1.5, name: `${nameOf(id)}, which is no longer in the library`, state: 'missing' }
   })
 }
 

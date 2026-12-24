@@ -724,25 +724,94 @@ priv fn shapes_of(list: Shown) -> Map<str, f64> {
     out
 }
 
-/// Whether one of two photos was saved from the other. 1.x made the small pictures of both in the same way: those of
-/// a copy are 6 levels of 255 apart at most, and those of two photos 20 and more.
-priv fn same_picture(a: Listed, b: Listed) -> bool {
-    if a.ratio <= 0.0 || b.ratio <= 0.0 || (a.ratio / b.ratio - 1.0).abs() > 0.03 { return false }
-    let (one, two) = (pixels_of(a.tiny), pixels_of(b.tiny))
-    let n = std.num.min(one.len(), two.len())
-    // The heights of both can be a row apart. More than that is another shape.
-    if n < 300 || std.num.max(one.len(), two.len()) - n > 80 { return false }
-    let far: u64 = 0
-    for i in 0..n { if i % 4 != 3 { far += (one[i].to_i64() - two[i].to_i64()).abs().to_u64() } }
-    far < n * 3 / 4 * 11
+/// How unlike the photo `one` of 1.x and another one look: less than 1 when one of them was saved from the other. Nothing
+/// when that cannot be told. `ratio` and `tiny` are those of the other one, and 1.x or Phos made its small picture.
+///
+/// Both come down to 12 cells on the longer side, where most of what shrinking and compressing do to a photo is gone.
+/// Three things are left to tell two photos apart: the colour of the whole, how far the rest differs compared with how
+/// much there is to see, which is little in a photo taken at night, and the one cell that differs most, because something
+/// small in front of the same wall changes nothing else. Each has a limit. Of 1000 copies of 200 pictures, saved in five
+/// ways, none comes above 0.92. Different pictures begin at 1.2, unless they are one picture in nearly the same colours.
+priv fn unlike(one: Listed, ratio: f64, tiny: str) -> Option<f64> {
+    if one.ratio <= 0.0 || ratio <= 0.0 { return .None }
+    let .Some(mine) = small_picture(one.tiny) else { return .None }
+    let .Some(other) = small_picture(tiny) else { return .None }
+    if (one.ratio / ratio - 1.0).abs() > 0.03 { return .Some(std.f64.INFINITY) }
+    let (w, h) = if one.ratio >= 1.0 { (12u64, cells(12.0 / one.ratio)) } else { (cells(12.0 * one.ratio), 12u64) }
+    let (a, b, n) = (shrunk(mine, w, h), shrunk(other, w, h), (w * h).to_f64())
+    let (colour, rest, all_a, all_b, cell): (f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0)
+    for k in 0..3u64 {
+        let (mean_a, mean_b): (f64, f64) = (0.0, 0.0)
+        for i in 0..w * h {
+            mean_a += a[i * 3 + k] / n
+            mean_b += b[i * 3 + k] / n
+        }
+        colour = colour.max((mean_a - mean_b).abs())
+        for i in 0..w * h {
+            let (x, y) = (a[i * 3 + k] - mean_a, b[i * 3 + k] - mean_b)
+            rest += (x - y) * (x - y) / n / 3.0
+            all_a += x * x / n / 3.0
+            all_b += y * y / n / 3.0
+        }
+    }
+    for i in 0..w * h { cell = cell.max(((a[i * 3] - b[i * 3]).abs() + (a[i * 3 + 1] - b[i * 3 + 1]).abs() + (a[i * 3 + 2] - b[i * 3 + 2]).abs()) / 3.0) }
+    // Two that 1.x made in the same way are closer.
+    let own = tiny.starts_with("data:image/webp")
+    let (most_colour, noise, share, most_cell): (f64, f64, f64, f64) = if own { (8.0, 6.0, 0.4, 32.0) } else { (9.0, 9.0, 0.5, 47.0) }
+    let most_rest = std.f64.sqrt(noise * noise + share * share * all_a.max(all_b))
+    .Some((colour / most_colour).max(std.f64.sqrt(rest) / most_rest).max(cell / most_cell))
 }
 
-/// The pixels of a small picture of 1.x, four bytes for each. None when it cannot be read.
-priv fn pixels_of(uri: str) -> Vec<u8> {
-    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(uri.strip_prefix("data:image/webp;base64,") ?? return []), .Standard) ?? return []
-    let img = image.decode(bytes, image.Caps.default()) catch { _ => return [] }
-    if img.w > 40 || img.pixels.len() != img.w.to_u64() * img.h.to_u64() * 4 { return [] }
-    move img.pixels
+priv fn cells(x: f64) -> u64 { std.num.max(x.round().to_u64(), 1u64) }
+
+/// The average colour of each of `w` by `h` equal parts of a picture, on white paper.
+priv fn shrunk(img: view image.Image, w: u64, h: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let (across, down) = (img.w.to_f64() / w.to_f64(), img.h.to_f64() / h.to_f64())
+    for y in 0..h {
+        for x in 0..w {
+            let (left, top) = (x.to_f64() * across, y.to_f64() * down)
+            let sum: [f64; 3] = [0.0, 0.0, 0.0]
+            for j in 0..img.h.to_u64() {
+                let high = (top + down).min(j.to_f64() + 1.0) - top.max(j.to_f64())
+                if high <= 0.0 { continue }
+                for i in 0..img.w.to_u64() {
+                    let wide = (left + across).min(i.to_f64() + 1.0) - left.max(i.to_f64())
+                    if wide <= 0.0 { continue }
+                    let at = (j * img.w.to_u64() + i) * 4
+                    let ink = img.pixels[at + 3].to_f64() / 255.0
+                    for k in 0..3u64 { sum[k] += wide * high * (img.pixels[at + k].to_f64() * ink + 255.0 * (1.0 - ink)) }
+                }
+            }
+            for k in 0..3u64 { out.push(sum[k] / (across * down)) }
+        }
+    }
+    out
+}
+
+/// A picture that is small enough to be part of a page. Nothing when it cannot be read.
+priv fn small_picture(uri: str) -> Option<image.Image> {
+    let at = uri.find(";base64,") ?? return .None
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(uri[at + 8..uri.len()]), .Standard) ?? return .None
+    let img = image.decode(bytes, image.Caps.default()) catch { _ => return .None }
+    if img.w == 0 || img.w > 40 || img.pixels.len() != img.w.to_u64() * img.h.to_u64() * 4 { return .None }
+    .Some(move img)
+}
+
+/// The same for a photo that is here. Nothing until it is developed.
+priv fn unlike_photo(one: Listed, p: phos.Photo) -> Option<f64> {
+    if p.key == "" || p.height == 0 { return .None }
+    unlike(one, p.width.to_f64() / p.height.to_f64(), p.blur)
+}
+
+/// What can be said about something that 1.x showed.
+priv enum Match {
+    /// The folder or the photo with this name is the one.
+    It(str)
+    /// None of those that are here.
+    Nothing
+    /// Only a picture can tell, and that takes until it is developed.
+    Later
 }
 
 // ---------------------------------------------------------------------------
@@ -756,6 +825,9 @@ priv fn pixels_of(uri: str) -> Vec<u8> {
 // names. What is not there waits in the journal. Once it turns up, an entry says what it is called here, and
 // every document follows as it does when a photo moves. Where more than one thing could be meant, nothing is
 // taken.
+//
+// A file that has the name of one that 1.x showed can be another picture. So a file counts when it is as long as the one in
+// the list of 1.x. Any other one is compared with the small picture in that list, once it is developed.
 
 /// Puts down what 1.x called everything in `lib`, on the first import. `lib` has the photos that Phos cannot read as
 /// well. Whatever comes later can be something new, so only `match_names` and `find_waiting` add to it.
@@ -765,25 +837,33 @@ pub fn learn_names(mut j: phos.moves.Journal, lib: phos.Library, list: Shown = S
     let done: Set<str> = Set.new<str>()
     for c in lib.categories {
         let slug = old_slug(c.slug)
-        if done.insert(slug.clone()) && !learn_folder(mut j, lib, list, slug, Set.new<str>()) { miss_folder(mut j, lib, list, slug) }
+        if done.insert(slug.clone()) { learn_or_miss(mut j, lib, list, slug, Set.new<str>()) }
     }
-    for slug in list.folders.keys() { if done.insert(slug.clone()) { miss_folder(mut j, lib, list, slug) } }
+    for slug in list.folders.keys() { if done.insert(slug.clone()) { miss_folder(mut j, lib, list, slug, false) } }
     if done.is_empty() { j.waiting.push(phos.moves.Waiting { at: j.imported, name: phos.moves.ALL.clone() }) }
 }
 
-/// Puts down what 1.x called `slug` and everything in it, as it is in `lib` now. False when there is no such
-/// folder. Nobody can say it of the names in `touched`, which something has happened to.
+priv fn learn_or_miss(mut j: phos.moves.Journal, lib: phos.Library, list: Shown, slug: str, touched: Set<str>) {
+    match learn_folder(mut j, lib, list, slug, touched) {
+        .It(_) => {}
+        .Nothing => miss_folder(mut j, lib, list, slug, false),
+        .Later => miss_folder(mut j, lib, list, slug, true),
+    }
+}
+
+/// Puts down what 1.x called `slug` and everything in it, as it is in `lib` now, when there is such a folder. Nobody can
+/// say it of the names in `touched`, which something has happened to.
 ///
 /// Its list says which folder it was. Without one: 1.x went through the folders in the order of their bytes and
 /// kept the last one of a name. Only when that one is called exactly so, it is the one that is meant for certain. Else
 /// a photo that only one of them has is.
-priv fn learn_folder(mut j: phos.moves.Journal, lib: phos.Library, list: Shown, slug: str, touched: Set<str>) -> bool {
+priv fn learn_folder(mut j: phos.moves.Journal, lib: phos.Library, list: Shown, slug: str, touched: Set<str>) -> Match {
     let fits: Vec<phos.Category> = [c.clone() for c in lib.categories if old_slug(c.slug) == slug]
     fits.sort_by { a, b => a.slug.cmp(b.slug) }
     if list.folders.get_cloned(slug) is .Some(all) { return learn_listed(mut j, fits, all, list.written, slug, touched) }
     let having: Map<str, u64> = Map.new()
     for f in fits { for p in f.photos { having.insert(p.file.clone(), (having.get_cloned(p.file) ?? 0) + 1) } }
-    let .Some(last) = fits.get_cloned(fits.len() - std.num.min(fits.len(), 1)) else { return false }
+    let .Some(last) = fits.get_cloned(fits.len() - std.num.min(fits.len(), 1)) else { return .Nothing }
     let at = phos.moves.last(j)
     let old = "$slug/"
     let clear = fits.len() == 1 || last.slug == slug
@@ -807,63 +887,93 @@ priv fn learn_folder(mut j: phos.moves.Journal, lib: phos.Library, list: Shown, 
     }
     if !clear && !exact { j.waiting.push(phos.moves.Waiting { at, name: old.clone(), vain: true }) }
     put_down(mut j, folder, apart)
-    true
+    .It(last.slug.clone())
 }
 
 /// The same for a folder that is in the list of 1.x.
-priv fn learn_listed(mut j: phos.moves.Journal, fits: Vec<phos.Category>, all: Vec<Listed>, written: i64, slug: str, touched: Set<str>) -> bool {
-    let .Some(name) = the_shown(fits, all, written) else { return false }
+priv fn learn_listed(mut j: phos.moves.Journal, fits: Vec<phos.Category>, all: Vec<Listed>, written: i64, slug: str, touched: Set<str>) -> Match {
+    let found = the_shown(fits, all, written)
+    let .It(name) = found else { return found }
     let at = phos.moves.last(j)
     let folder = phos.moves.OldName { at, from: "$slug/", to: if touched.contains("$name/") { phos.moves.NOBODY } else { "$name/" }, listed: true }
     let apart: Vec<phos.moves.OldName> = []
     for one in all {
-        // Somebody saved it in another format while 1.x was running, and that showed both.
-        let file = if phos.library.is_unread(one.file) { copy_in(all, one) } else { one.file.clone() }
-        if touched.contains("$name/$file") { apart.push(phos.moves.OldName { at, from: "$slug/${one.file}", to: phos.moves.NOBODY }) }
-        else if file != one.file { apart.push(phos.moves.OldName { at, from: "$slug/${one.file}", to: phos.moves.inside(folder.to, file) }) }
-        else { folder.files.push(move file) }
+        if touched.contains("$name/${one.file}") { apart.push(phos.moves.OldName { at, from: "$slug/${one.file}", to: phos.moves.NOBODY }) }
+        else { folder.files.push(one.file.clone()) }
     }
     put_down(mut j, folder, apart)
-    true
+    .It(name.clone())
 }
 
+/// How many photos of a folder are compared by what they show.
+priv const LOOKS: u64 = 12
+
 /// Which of the folders `fits`, sorted by their names, has the photos that 1.x showed. A file with the name of one is
-/// that photo when it is as long or as old: saving a photo again can keep its time, and copying it its length. Where
-/// several folders have them, 1.x took the last one. One that has none of them is another folder, unless nothing in it
-/// is as old as the list: then somebody saved them all again.
-priv fn the_shown(fits: Vec<phos.Category>, all: Vec<Listed>, written: i64) -> Option<str> {
+/// that photo when it is as long. When it is not, but as old, or newer than the list, somebody can have saved the photo
+/// again, and then the picture tells. Where several folders have them, 1.x took the last one. One that has none of them is
+/// another folder, unless nothing in it has the name of one or is as old as the list: then somebody filled it anew.
+priv fn the_shown(fits: Vec<phos.Category>, all: Vec<Listed>, written: i64) -> Match {
     let found: Option<str> = .None
     let most: (u64, u64) = (0, 0)
     let fresh: Vec<str> = []
+    let open = false
     for f in fits {
-        let there: Map<str, (u64, i64)> = Map.new()
-        for p in f.photos { there.insert(p.file.clone(), (p.source_bytes, p.source_mtime)) }
+        let places: Map<str, u64> = Map.new()
+        for i in 0..f.photos.len() { places.insert(f.photos[i].file.clone(), i) }
         let same: Set<str> = Set.new<str>()
-        let timely: u64 = 0
+        let (timely, looks, later, others): (u64, u64, u64, u64) = (0, 0, 0, 0)
         for one in all {
-            let .Some((bytes, time)) = there.get_cloned(one.file) else { continue }
+            let .Some(i) = places.get_cloned(one.file) else { continue }
+            let p = f.photos[i].clone()
             // The list has thousandths of a second, with a few more digits that are not exact.
-            let then = (time - one.time).abs() < 1_000_000
-            if bytes == one.bytes || then { let _ = same.insert(one.file.clone()) }
+            let then = (p.source_mtime - one.time).abs() < 1_000_000
+            let is_it = p.source_bytes == one.bytes
+            if !is_it && one.tiny == "" { is_it = then }
+            else if !is_it && (then || p.source_mtime > written) && looks < LOOKS {
+                looks += 1
+                match unlike_photo(one, p) {
+                    .Some(x) => { if x < 1.0 { is_it = true } else { others += 1 } }
+                    .None => { later += 1 }
+                }
+            }
+            if !is_it { continue }
+            let _ = same.insert(one.file.clone())
             if then { timely += 1 }
         }
-        if !same.is_empty() && (same.len() > most.0 || (same.len() == most.0 && timely >= most.1)) {
-            most = (same.len(), timely)
-            found = .Some(f.slug.clone())
+        if later > 0 { open = true }
+        if !same.is_empty() {
+            if same.len() > most.0 || (same.len() == most.0 && timely >= most.1) {
+                most = (same.len(), timely)
+                found = .Some(f.slug.clone())
+            }
+            continue
         }
-        let old = false
-        for p in f.photos { if !same.contains(p.file) && p.source_mtime <= written { old = true } }
-        if !old && !f.photos.is_empty() { fresh.push(f.slug.clone()) }
+        let old = others > 0
+        for p in f.photos { if p.source_mtime <= written { old = true } }
+        if !old && later == 0 && !f.photos.is_empty() { fresh.push(f.slug.clone()) }
     }
-    if found is .None && fresh.len() == 1 { fresh.get_cloned(0) } else { found }
+    // With only one folder, or one that has everything, the photos that are still to be compared change nothing.
+    if found is .Some(name) && (!open || fits.len() == 1 || most.0 == all.len()) { return .It(name.clone()) }
+    if open { return .Later }
+    if fresh.len() == 1 { .It(fresh[0].clone()) } else { .Nothing }
 }
 
-/// The photo in the list that was saved from `one`, or `one` itself when there is none.
-priv fn copy_in(all: Vec<Listed>, one: Listed) -> str {
-    for other in all {
-        if !phos.library.is_unread(other.file) && stem(other.file) == stem(one.file) && same_picture(one, other) { return other.file.clone() }
+/// Which of the photos `all` was saved from `one`. `known` has what 1.x knew of them, if it had them too.
+priv fn saved_from(one: Listed, all: Vec<phos.Photo>, known: Map<str, Listed>) -> Match {
+    let best: f64 = 1.0
+    let found: Option<str> = .None
+    let later = false
+    for p in all {
+        let far = unlike_photo(one, p)
+        if known.get_cloned(p.id) is .Some(two) && two.bytes == p.source_bytes { far = unlike(one, two.ratio, two.tiny) }
+        if far is .Some(x) {
+            if x < best {
+                best = x
+                found = .Some(p.id.clone())
+            }
+        } else if p.key == "" && p.problem == "" { later = true }
     }
-    one.file.clone()
+    if later { .Later } else if found is .Some(id) { .It(id.clone()) } else { .Nothing }
 }
 
 /// Puts `folder` into the journal with the photos in it, and `apart` with those that are not what they were called there.
@@ -878,16 +988,18 @@ priv fn put_down(mut j: phos.moves.Journal, folder: phos.moves.OldName, apart: V
     for n in apart { j.old_names.push(n.clone()) }
 }
 
-/// Puts down that no folder in `lib` is the one that 1.x called `slug`. What was in it keeps its old name until it turns
-/// up, unless another folder is called so.
-priv fn miss_folder(mut j: phos.moves.Journal, lib: phos.Library, list: Shown, slug: str) {
+/// Puts down that no folder in `lib` is the one that 1.x called `slug`, or that this shows `later`. What was in it keeps
+/// its old name until it turns up. When a folder is called so, that name is wrong, or stays open.
+priv fn miss_folder(mut j: phos.moves.Journal, lib: phos.Library, list: Shown, slug: str, later: bool) {
     let at = phos.moves.last(j)
     let one = phos.moves.OldName { at, from: "$slug/", to: "$slug/" }
     if list.folders.get_cloned(slug) is .Some(all) {
         one.listed = true
         for f in all { one.files.push(f.file.clone()) }
     }
-    if phos.view.category(lib, slug) is .None { j.waiting.push(phos.moves.Waiting { at, name: one.to.clone() }) }
+    let there = phos.view.category(lib, slug).is_some()
+    if there && later { one.to = "${phos.moves.NOBODY}$slug/" }
+    if !there || later { j.waiting.push(phos.moves.Waiting { at, name: one.to.clone(), open: later }) }
     else if one.listed {
         j.waiting.push(phos.moves.Waiting { at, name: one.to.clone(), vain: true })
         one.to = phos.moves.NOBODY
@@ -950,7 +1062,7 @@ pub fn match_names(mut site: phos.Site, mut j: phos.moves.Journal, lib: phos.Lib
         let folder = "$slug/"
         if names.get_view(folder) is .None {
             if !sure { j.old_names.push(phos.moves.OldName { at, from: folder.clone(), to: phos.moves.NOBODY }) }
-            else if !learn_folder(mut j, lib, list, slug, touched) { miss_folder(mut j, lib, list, slug) }
+            else { learn_or_miss(mut j, lib, list, slug, touched) }
             names = meanings(j)
             for n in j.old_names { let _ = own.insert(n.from.clone()) }
         }
@@ -1020,28 +1132,41 @@ pub fn find_waiting(mut j: phos.moves.Journal, lib: phos.Library, now: i64, list
         }
         let asked: Set<str> = Set.new<str>()
         for n in j.old_names { let _ = asked.insert(n.from.clone()) }
-        let slug = name[0..name.len() - 1].clone()
+        // What 1.x called it. See `miss_folder` for the sign in front.
+        let sign = if name.starts_with(phos.moves.NOBODY) { phos.moves.NOBODY } else { "" }
+        let folder = name[sign.len()..name.len()].clone()
+        let slug = folder.trim_matches("/")
         let before = j.old_names.clone()
-        if !learn_folder(mut j, lib, list, slug, touched_since(j, w.at)) {
-            j.waiting.push(w.clone())
-            continue
+        match learn_folder(mut j, lib, list, slug, touched_since(j, w.at)) {
+            .It(_) => {}
+            .Nothing if sign != "" => {
+                // The folder that is called so is another one.
+                j.old_names.retain { n => n.from != folder }
+                miss_folder(mut j, lib, list, slug, false)
+            }
+            how => {
+                j.waiting.push(phos.moves.Waiting { open: how is .Later, ..w.clone() })
+                continue
+            }
         }
         let real = name.clone()
         let learned = j.old_names.clone()
         for n in learned {
-            if n.from == name { real = n.to.clone() }
-            else if n.from != n.to && asked.contains(n.from) && !has(before, n) { phos.moves.note(mut j, n.from, if n.to == phos.moves.NOBODY { "" } else { n.to.clone() }, now) }
+            let was = "$sign${n.from}"
+            if n.from == folder { real = n.to.clone() }
+            else if n.to != was && asked.contains(n.from) && !has(before, n) { phos.moves.note(mut j, was, if n.to == phos.moves.NOBODY { "" } else { n.to.clone() }, now) }
         }
         if real == name { continue }
         phos.moves.note(mut j, name, if real == phos.moves.NOBODY { "" } else { real.clone() }, now)
-        if real == phos.moves.NOBODY { unclear.push(slug) } else { lines.push("The category \"$slug\" of the 1.x site is the folder \"${real.trim_matches("/")}\".") }
+        if real == phos.moves.NOBODY { unclear.push(slug) } else if real != folder { lines.push("The category \"$slug\" of the 1.x site is the folder \"${real.trim_matches("/")}\".") }
     }
     // Then photos that were saved in another format.
     all = std.mem.take(mut j.waiting)
     let names: Vec<str> = []
     for w in all { names.push(phos.moves.today(j, w.name, w.at)) }
+    let known = listed_now(j, list)
     let asked: Set<str> = Set.new<str>()
-    // Photos that the site showed itself, so none of them is a copy of another one.
+    // Photos that the site showed itself, so by its name alone none of them is a copy of another one.
     let used: Set<str> = Set.new<str>()
     for n in phos.moves.known_to_1x(j) {
         if n.from.ends_with("/") && n.listed { for file in n.files { if !phos.library.is_unread(file) { let _ = used.insert(phos.moves.inside(n.to, file)) } } }
@@ -1059,22 +1184,32 @@ pub fn find_waiting(mut j: phos.moves.Journal, lib: phos.Library, now: i64, list
         }
         // Whatever Phos can read comes back under its own name.
         if !phos.library.is_unread(name) { continue }
-        let copies: Vec<str> = []
+        let copies: Vec<phos.Photo> = []
         if phos.view.category(lib, name.split("/")[0]) is .Some(c) {
             // A photo that was moved here was something else before.
             let touched = touched_since(j, all[i].at)
-            for p in c.photos { if stem(p.id) == stem(name) && !phos.library.is_unread(p.id) && !used.contains(p.id) && !touched.contains(p.id) { copies.push(p.id.clone()) } }
+            for p in c.photos { if stem(p.id) == stem(name) && !phos.library.is_unread(p.id) && !touched.contains(p.id) { copies.push(p.clone()) } }
         }
-        let .Some(copy) = copies.get_cloned(0) else {
-            j.waiting.push(all[i].clone())
-            continue
+        let found = Match.Nothing
+        if known.get_cloned(name) is .Some(one) && small_picture(one.tiny) is .Some(_) {
+            found = saved_from(one, copies, known)
+            if all[i].open && found is .Nothing { lines.push("${some_of([p.id.clone() for p in copies if known.get_view(p.id) is .None])} is no copy of $name, which the 1.x site showed: it looks different. Choose it in the admin area where you want it.") }
+        } else {
+            copies.retain { p => !used.contains(p.id) }
+            let only = copies.len() == 1
+            for other in names { if other != name && !is_file_address(other) && stem(other) == stem(name) { only = false } }
+            if only { found = .It(copies[0].id.clone()) } else if !copies.is_empty() {
+                if asked.contains(name) { unclear.push(name) }
+                continue
+            }
         }
-        let only = copies.len() == 1
-        for other in names { if other != name && !is_file_address(other) && stem(other) == stem(name) { only = false } }
-        if only {
-            phos.moves.note(mut j, name, copy, now)
-            lines.push("Where the 1.x site showed $name, there is $copy now.")
-        } else if asked.contains(name) { unclear.push(name) }
+        match found {
+            .It(copy) => {
+                phos.moves.note(mut j, name, copy, now)
+                lines.push("Where the 1.x site showed $name, there is $copy now.")
+            }
+            _ => j.waiting.push(phos.moves.Waiting { open: found is .Later, ..all[i].clone() })
+        }
     }
     // Then smaller copies, because it takes all photos of a folder to say what they were made of.
     all = std.mem.take(mut j.waiting)
@@ -1094,6 +1229,19 @@ pub fn find_waiting(mut j: phos.moves.Journal, lib: phos.Library, now: i64, list
     }
     if !unclear.is_empty() { lines.push(nobody_knows(unclear)) }
     lines
+}
+
+/// What 1.x knew of each photo in its list, by what that is called now. A photo that has a copy is not among them.
+priv fn listed_now(j: phos.moves.Journal, list: Shown) -> Map<str, Listed> {
+    let out: Map<str, Listed> = Map.new()
+    let names = meanings(j)
+    for slug in list.folders.keys() {
+        for one in list.folders.get_cloned(slug) ?? [] {
+            let id = names.get_cloned("$slug/${one.file}") ?? ""
+            if id != "" && phos.library.is_unread(id) == phos.library.is_unread(one.file) { out.insert(id, one.clone()) }
+        }
+    }
+    out
 }
 
 priv fn has(names: Vec<phos.moves.OldName>, one: phos.moves.OldName) -> bool {
@@ -1117,18 +1265,22 @@ pub fn open_ends(site: phos.Site, lib: phos.Library, done: Vec<str> = [], j: pho
     }
     let unclear: Vec<str> = []
     let missing: Vec<str> = []
+    // What only shows once a photo is developed is neither missing nor to be saved again.
+    let open: Vec<str> = [w.name.clone() for w in j.waiting if w.open]
+    due.retain { id => !open.contains(id) }
     let copy = site.clone()
     phos.moves.each_photo(mut copy) { mut id =>
-        if here.contains(id) || missing.contains(id) { return true }
+        if here.contains(id) || missing.contains(id) || open.contains(id) || open.contains("${id.split("/")[0]}/") { return true }
         missing.push(id.clone())
         let folder = id.split("/")[0].clone()
         if !slugs.contains(folder) && !unclear.contains(folder) { unclear.push(move folder) }
         true
     }
     for item in site.home.collections.items {
-        if item.kind == "category" && item.slug != "" && !slugs.contains(item.slug) && !unclear.contains(item.slug) { unclear.push(item.slug.clone()) }
+        if item.kind == "category" && item.slug != "" && !slugs.contains(item.slug) && !unclear.contains(item.slug) && !open.contains("${item.slug}/") { unclear.push(item.slug.clone()) }
     }
     let lines: Vec<str> = []
+    if !open.is_empty() { lines.push("Phos has to develop some photos before it can say whether they are what the 1.x site showed as ${some_of([(name.strip_prefix(phos.moves.NOBODY) ?? name.clone()).trim_matches("/") for name in open])}. Until then ${if open.len() == 1 { "its place stays" } else { "their places stay" }} empty.") }
     for name in unclear {
         let fits = folders.get_cloned(name) ?? []
         if fits.len() > 1 { lines.push("The 1.x site calls a category \"$name\", and more than one folder could be meant: ${std.text.join(fits, ", ")}. Choose it again in the admin area.") }
@@ -1138,7 +1290,7 @@ pub fn open_ends(site: phos.Site, lib: phos.Library, done: Vec<str> = [], j: pho
         if fits.len() > 1 { lines.push("The 1.x site called the folders ${std.text.join(fits, ", ")} the same, so it showed only one of them. Phos shows each of them. Take out of the photos folder what visitors should not see.") }
     }
     let away: Vec<str> = []
-    for w in j.waiting { if w.name.ends_with("/") && !w.vain && w.name != phos.moves.ALL { away.push("\"${w.name[0..w.name.len() - 1]}\"") } }
+    for w in j.waiting { if w.name.ends_with("/") && !w.vain && !w.open && w.name != phos.moves.ALL { away.push("\"${w.name[0..w.name.len() - 1]}\"") } }
     if lib.categories.is_empty() { lines.push("There is no folder with photos yet. If yours are somewhere else, check PHOTOS_PATH and start again.") }
     else if !away.is_empty() { lines.push("No folder here has the photos of ${if away.len() == 1 { "this category" } else { "these categories" }} of the 1.x site: ${some_of(away)}. They show again once their folders are back.") }
     if !missing.is_empty() {

@@ -205,6 +205,44 @@ test "a photo without its developed files is developed again" {
     }
 }
 
+priv fn on_the_wall(app: phos.server.App) -> str { std.text.join(state(app).site.home.hero.photos, " ") }
+
+priv fn is_open(app: phos.server.App) -> bool { Shared.with_mutex(app.state, { mut s => s.journal.waiting.any({ w => w.open }) }) }
+
+test "what 1.x showed is found while the photos are developed, and nobody has to look again" {
+    let (circle, square) = provide { std.sys.Host } { (phos.legacy.picture_of("circle"), phos.legacy.picture_of("square")) }
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        for dir in ["/config", "/cache", "/photos/sea"] { std.sys.Fs.make_dir_all(dir)? }
+        // Since then somebody has saved the TIFF as a PNG, and put another picture next to it.
+        for (name, bytes) in [("harbour.tiff", b"II*\0 a photo".to_vec()), ("harbour.png", PNG.to_vec()), ("harbour.jpg", JPEG.to_vec()), ("rest.jpg", b"\xff\xd8\xff the rest".to_vec())] {
+            std.sys.Fs.write("/photos/sea/$name", bytes)?
+        }
+        std.sys.Fs.write("/config/site-config.json", std.bytes.of_str(r#"{"home":{"hero":{"photos":["sea/harbour.tiff","sea/rest.jpg"]}}}"#))?
+        let harbour = "\"width\":${(circle.ratio * 1000.0).round().to_u64()},\"height\":1000,\"size\":14,\"blur\":\"${circle.old}\""
+        std.sys.Fs.write("/config/photos-cache.json", std.bytes.of_str("{\"files\":{\"sea/harbour.tiff\":{$harbour},\"sea/rest.jpg\":{\"size\":12}}}"))?
+        let app = start()?
+        defer app.release()
+        let seen: u64 = 0
+        look_out_again(app, mut seen)
+        assert on_the_wall(app) == "sea/harbour.tiff sea/rest.jpg"
+        for (file, picture) in [("harbour.jpg", square), ("harbour.png", circle)] {
+            assert on_the_wall(app) == "sea/harbour.tiff sea/rest.jpg" && is_open(app)
+            let p = known_photo(app, "sea/$file")?
+            p.key = picture.name.clone()
+            p.width = (picture.ratio * 1000.0).round().to_u32()
+            p.height = 1000
+            p.blur = picture.now.clone()
+            put_known(app, p)
+            look_out_again(app, mut seen)
+        }
+        assert on_the_wall(app) == "sea/harbour.png sea/rest.jpg" && !is_open(app)
+        assert std.sys.Fs.read_text("/config/site.json")?.contains("sea/harbour.png") && !std.sys.Fs.read_text("/config/moves.json")?.contains("\"open\":true")
+        let again = start()?
+        defer again.release()
+        assert on_the_wall(again) == "sea/harbour.png sea/rest.jpg"
+    }
+}
+
 test "looking again finds developed files that are gone" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
         lay_out()?

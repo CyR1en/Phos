@@ -63,8 +63,10 @@ The service name, the port, both folders and the variables `PHOTOS_PATH`, `CONFI
 
 1.x also took `.tiff`, `.bmp` and `.avif` files. Phos 2 leaves them where they are, but does not show them.
 Before you upgrade, put a JPEG or PNG with the same name and its own ending beside each one, or in its place:
-`harbour.jpg` for `harbour.tiff`. The import then takes the new file wherever your site named the old one. If 1.x has
-shown both already, Phos takes the new one only when it is the same picture.
+`harbour.jpg` for `harbour.tiff`. The import then takes the new file wherever your site named the old one, if it shows
+the same picture. Version 1.9 kept a small picture of every photo, and Phos compares the new file with that as soon as
+it has developed it. Until then those places stay empty. A copy that is cropped, or has very different colours, does not
+count. The log names it, and you choose it yourself in the admin area.
 
 On a Mac this makes a JPEG beside every such photo in `AppData/photos`, or wherever your photos folder is. It skips
 photos that have one already:
@@ -100,9 +102,10 @@ old file. The same goes for a folder that was not there during the import.
 differ only in capitals, spaces or signs, look into them before you upgrade, and take out what your visitors should
 not see. On its first start Phos names such folders in the log.
 
-Titles, places and old addresses go to the folder that 1.x showed. Phos finds it in the list from step 5. Versions
-before 1.9 had no such list in the config folder. After one of those, Phos leaves out what it cannot tell for certain,
-and says so in the log.
+Titles, places and old addresses go to the folder that 1.x showed. Phos finds it in the list from step 5. If you have
+saved its photos again since, Phos knows them by what they show, once it has developed them. Versions before 1.9 had no
+such list in the config folder. After one of those, Phos leaves out what it cannot tell for certain, and says so in the
+log.
 
 ## What changes
 

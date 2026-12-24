@@ -189,10 +189,10 @@ pub fn named_by_1x(mut site: phos.Site, mut journal: phos.moves.Journal, lib: ph
 /// Looks for what a site from 1.x shows and was not there so far. True when `journal` is another one after that.
 pub fn find_waiting(config: phos.config.Config, mut journal: phos.moves.Journal, lib: phos.Library) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     if journal.waiting.is_empty() { return false }
-    let (waiting, names, moves) = (journal.waiting.len(), journal.old_names.len(), journal.moves.len())
+    let (waiting, names, moves) = (journal.waiting.clone(), journal.old_names.len(), journal.moves.len())
     let all = phos.library.with_unread(config.photos, lib)
     for line in phos.legacy.find_waiting(mut journal, all, std.sys.Clock.wall().ns / 1_000_000, phos.legacy.read_list(config.dir)) { log(line) }
-    journal.waiting.len() != waiting || journal.old_names.len() != names || journal.moves.len() != moves
+    journal.waiting != waiting || journal.old_names.len() != names || journal.moves.len() != moves
 }
 
 /// Gives the categories the places that a stop kept from being written down. One whose folder is away gets its own
