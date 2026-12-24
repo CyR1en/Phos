@@ -21,9 +21,10 @@ that is away is kept in the same way. To put a newer file in the place of an old
 
 Your originals are never changed. Deleting photos or a category, or replacing a photo with another file, moves
 the old ones to a folder in `.trash/` in the photos folder, named after the moment. Their names and
-descriptions are in the `_meta.yaml` beside them. To get a photo back, move it to its category by hand, copy its
-words into the `_meta.yaml` there if you want them, and look for new photos. You then choose its places on your
-site again. Empty `.trash/` yourself when you need the space.
+descriptions are in the `_meta.yaml` beside them. If the folder of a category is a disk of its own, its photos go
+there and the empty category stays, because Phos cannot take a disk away. To get a photo back, move it to its
+category by hand, copy its words into the `_meta.yaml` there if you want them, and look for new photos. You then
+choose its places on your site again. Empty `.trash/` yourself when you need the space.
 
 Phos can be stopped at any moment, even by a power cut. When it starts again it finishes a move or takes it
 back. If one of the two folders is away by then, the photo stays in the other one. What is still in the first is not

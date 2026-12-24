@@ -847,6 +847,37 @@ test "the very same picture gets its name back, whatever it is called now" {
     }
 }
 
+test "only what Phos has deleted is called deleted" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        let then = now_of(app)
+        std.sys.Fs.rename("/photos/wedding", "/photos/.away")?
+        let _lib = rescan(app)?
+        let done = drop_all(app, then, Picked { photos: ["wedding/a.jpg", "cars/a.jpg"] })?
+        assert done.deleted == ["cars/a.jpg"] && done.trouble.contains("wedding/a.jpg")
+        // One that another window has deleted is.
+        let more = drop_all(app, then, Picked { photos: ["cars/a.jpg", "cars/b.jpg"] })?
+        assert more.deleted == ["cars/a.jpg", "cars/b.jpg"] && more.trouble == ""
+        std.sys.Fs.rename("/photos/.away", "/photos/wedding")?
+        assert rescan(app)?.library.categories.len() == 2 && titles(app) == "wedding/a.jpg=Title w"
+    }
+}
+
+test "a document from after the end of the list of moves is not guessed at" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        let later: i64 = 9_000_000_000_000
+        let site = state(app).site.clone()
+        site.moved = later
+        assert status_of(try save(app, "*", site)) == 410
+        assert status_of(try move_photo(app, "cars/a.jpg", .Some(later), MoveTo { to: "wedding" })) == 410
+    }
+}
+
 test "answers say how new they are, and when there is more to read" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
         lay_out()?

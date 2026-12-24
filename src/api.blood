@@ -623,7 +623,7 @@ priv fn as_of(req: http.Request) -> Option<i64> fails { phos.Trouble } {
 }
 
 priv fn too_old() -> phos.Trouble {
-    trouble(410, "This window is older than what Phos remembers about moved photos, so it cannot tell which ones you mean. Nothing was changed. Reload the page and do it again.")
+    trouble(410, "Phos does not remember which photos have moved since this window was opened, so it cannot tell which ones you mean. Nothing was changed. Reload the page and do it again.")
 }
 
 /// What the photo `id` is called now, or the category when it ends with `/`. Call with the desk held, or the
@@ -1162,20 +1162,36 @@ priv fn drop_all(app: phos.server.App, at: Option<i64>, wish: Picked) -> Deleted
         }
         // Somebody else was faster with one photo that was asked for by itself.
         if ids.is_empty() && wish.photos.len() == 1 { fail trouble(404, "That photo no longer exists.") }
-        let why = ""
-        if !ids.is_empty() {
-            let bins = phos.library.places_in_trash(app.config.photos, ids, true)?
-            let steps: Vec<Step> = []
-            for i in 0..ids.len() { steps.push(Step { from: ids[i].clone(), bin: bins[i].clone() }) }
-            why = relocate(app, steps)?
-            let _stale = look_into(app, folders, [])
+        let then = at ?? Shared.with_mutex(app.state, { mut s => phos.moves.last(s.journal) })
+        let why = trash(app, ids) catch {
+            phos.Trouble { status, .. } if status == phos.library.OWN_DISK => {
+                // Its photos can go, one by one.
+                folders.push(what.category.clone())
+                let rest = trash(app, [p.id.clone() for p in known_category(app, what.category)?.photos])?
+                if rest != "" { rest } else { "The photos of \"${what.category}\" are in the trash. The category is still there, because its folder is a disk of its own, and Phos cannot take that away. Unmount it if you do not need it any more." }
+            }
+            _ => ?
         }
-        let here = Shared.with_mutex(app.state, { mut s => phos.moves.ids_of(s.library) })
+        if !folders.is_empty() { let _stale = look_into(app, folders, []) }
         let gone: Vec<str> = []
-        for i in 0..what.photos.len() { if !here.contains(what.photos[i]) { gone.push(wish.photos[i].clone()) } }
+        Shared.with_mutex(app.state, { mut s => {
+            let here = phos.moves.ids_of(s.library)
+            for id in wish.photos {
+                let now = phos.moves.today(s.journal, id, then)
+                if now == "" { gone.push(id.clone()) }
+                else if why == "" && !here.contains(now) { why = "Phos cannot find $now right now, so it was not deleted. Perhaps its folder is away. When it is back, so are its places on your site." }
+            }
+        } })
         (gone, why)
     } })
     Shared.with_mutex(app.state, { mut s => DeletedBody { library: s.library.clone(), developing: progress(s), moved: phos.moves.last(s.journal), seen: how_new(s), deleted: deleted.clone(), trouble: why.clone() } })
+}
+
+/// Moves photos, or a category, to the trash. The answer as from `relocate`.
+priv fn trash(app: phos.server.App, ids: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    if ids.is_empty() { return "" }
+    let bins = phos.library.places_in_trash(app.config.photos, ids, true)?
+    relocate(app, [Step { from: ids[i].clone(), bin: bins[i].clone() } for i in 0..ids.len()])?
 }
 
 priv fn move_photo(app: phos.server.App, name: str, at: Option<i64>, wish: MoveTo, print: str = "") -> PhotoBody needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {

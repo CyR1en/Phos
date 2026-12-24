@@ -244,8 +244,9 @@ pub fn shortened(j: Journal) -> Journal {
     out
 }
 
-/// Whether `j` knows everything that happened since the entry `moved`.
-pub fn reaches(j: Journal, moved: i64) -> bool { moved >= j.since }
+/// Whether `j` knows everything that happened since the entry `moved`. It does not when an older copy of it was put back
+/// and does not even have that one.
+pub fn reaches(j: Journal, moved: i64) -> bool { moved >= j.since && moved <= last(j) }
 
 /// What the photo is called today that was called `id` as of the entry `moved`. Empty when it was deleted.
 /// The same for a category, whose id ends with `/`.

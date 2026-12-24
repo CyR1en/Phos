@@ -28,7 +28,7 @@ pub fn prepare(move config: phos.config.Config) -> App
     finish_order(config, journal)
     let known = opened.library.clone()
     // The library is written down later than the rest, so it may still have to follow.
-    let follows = phos.moves.reaches(journal, opened.library_moved)
+    let follows = opened.library_moved >= journal.since
     if follows { phos.moves.follow(mut known, journal, opened.library_moved) }
     forget(mut known, lost(config.cache, known))
     forgive(mut known)

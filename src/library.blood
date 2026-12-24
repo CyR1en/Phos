@@ -661,7 +661,11 @@ pub fn begin(photos: str, m: phos.moves.Move, temp: str) needs { std.sys.Fs } fa
     if m.from.ends_with("/") {
         let from = category_dir(photos, m.from.trim_matches("/"))?
         std.sys.Fs.rename(from, std.path.join(photos, m.bin)) catch {
-            e => fail phos.store.trouble(e, "move the category to the trash"),
+            e => {
+                let why = phos.store.trouble(e, "move the category to the trash")
+                if e.kind is .Other(code) && (code == std.os.EXDEV || code == std.os.EBUSY) { why.status = OWN_DISK }
+                fail why
+            }
         }
         sync_dir(photos)
         return
@@ -681,6 +685,9 @@ pub fn begin(photos: str, m: phos.moves.Move, temp: str) needs { std.sys.Fs } fa
         second_name(source, path) catch { e => fail phos.store.trouble(e, doing(m)) }
     }
 }
+
+/// The status of a category that cannot leave the photos folder, because it is a disk of its own.
+pub const OWN_DISK: u64 = 409
 
 /// What could not be done when `m` fails.
 pub fn doing(m: phos.moves.Move) -> str {

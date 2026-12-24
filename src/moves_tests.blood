@@ -90,7 +90,7 @@ test "a long journal says from when on it knows everything" {
     let short = shortened(long)
     assert short.moves.len() == KEPT * 3 / 4 + 1 && short.moves[0].at == 4
     assert short.since == short.moves[1].at - 1 && last(short) == last(long)
-    assert reaches(short, short.since) && !reaches(short, short.since - 1)
+    assert reaches(short, short.since) && !reaches(short, short.since - 1) && reaches(short, last(short)) && !reaches(short, last(short) + 1)
     let old = phos.Site { moved: 2 }
     assert lost(old, short, phos.Library {}).unsure && !lost(old, long, phos.Library {}).unsure
     let now = phos.Site { moved: short.since }
