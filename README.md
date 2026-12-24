@@ -24,7 +24,8 @@ young, Phos is not for you yet.
 
 ## Quick start
 
-You need Docker with Compose, on an x86-64 or arm64 machine.
+You need Docker with Compose, on an x86-64 or arm64 machine. The compiler asks for an Intel Haswell (2013), AMD Zen
+(2017) or Raspberry Pi 5 processor, or a newer one. On an older machine, use the published image.
 
 ```sh
 git clone https://github.com/CyR1en/Phos.git && cd Phos
@@ -35,7 +36,8 @@ docker compose up -d
 
 The site is at <http://localhost:8080> and the admin area at <http://localhost:8080/admin/>. The
 first build downloads a compiler and takes a few minutes. To skip it, use the published image: in
-`docker-compose.yml`, replace `build: .` with the `image:` line below it.
+`docker-compose.yml`, replace `build: .` with the `image:` line below it. It runs on any x86-64 or arm64
+processor.
 
 Before you put the site on the internet, place it behind a reverse proxy such as Caddy or nginx.
 Phos speaks plain HTTP only. See [HTTPS](docs/configuration.md#https).
