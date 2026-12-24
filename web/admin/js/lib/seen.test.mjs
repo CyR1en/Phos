@@ -2,7 +2,7 @@
 // never came is not taken for a no.
 import { test, beforeEach, mock } from 'node:test'
 import assert from 'node:assert/strict'
-import { server, wait, changes } from './stub.test.mjs'
+import { server, wait, changes, said } from './stub.test.mjs'
 import { fresh, text } from './phos.test.mjs'
 const { store } = await import('./store.js')
 const { saver } = await import('./saver.js')
@@ -21,7 +21,7 @@ const choose = (id, photos = [store.photo.peek(id)].filter(Boolean)) => store.ed
 const drafts = () => server.asked.filter(r => r.method === 'PUT' && r.path === 'draft')
 /** Lets everything happen that does not wait for a clock. */
 const settled = async () => { for (let i = 0; i < 30; i++) await new Promise(done => setImmediate(done)) }
-const scene = photo => ({ id: 's1', name: 'Scene', mobile: [], desktop: [{ photo, x: 1, y: 2, w: 3, h: 4, z: 5 }] })
+const scene = photo => ({ id: 's1', name: 'Scene', mobile: [], desktop: [{ id: 'l1', photo, x: 1, y: 2, w: 3, h: 4, z: 5 }] })
 beforeEach(() => start())
 
 // The first one here, because its clock must not find a real one that another test has started.
@@ -91,11 +91,32 @@ test('places that show the photo already go on showing it, and a scene keeps the
   await start({ live: text('Live', { home: { scenes: [scene('a/x.jpg')] } }) })
   const seen = store.photo('a/x.jpg'), y = store.photo('a/y.jpg')
   phos.swap('a/x.jpg'); phos.swap('a/y.jpg')
-  store.edit('Both', s => { s.home.scenes[0].desktop.push({ photo: 'a/y.jpg', x: 9 }); s.home.hero.photos = ['a/x.jpg'] }, [seen, y])
+  store.edit('Both', s => { s.home.scenes[0].desktop.push({ id: 'l2', photo: 'a/y.jpg', x: 9 }); s.home.hero.photos = ['a/x.jpg'] }, [seen, y])
   await store.flush(); await wait(5)
   for (const site of [phos.draft, store.site.peek()]) {
     assert.deepEqual(site.home.scenes[0].desktop.map(l => [l.photo, l.x]), [['a/x.jpg', 1], ['', 9]])
     assert.deepEqual(site.home.hero.photos, [])
+  }
+})
+
+test('a photo that one quote or one frame shows is not chosen for the one beside it', async () => {
+  const quote = (id, photo = '') => ({ id, quote: id, author: '', role: '', photo })
+  const show = s => [...s.home.words.items, ...s.home.scenes[0].desktop, ...s.home.scenes[0].mobile].map(at => `${at.id} ${at.photo}`).join(', ')
+  const before = 'q1 a/x.jpg, q2 , l1 a/x.jpg'
+  for (const [put, after] of [
+    [s => { s.home.words.items[1].photo = 'a/x.jpg' }, before],
+    [s => { s.home.scenes[0].desktop.push({ id: 'l2', photo: 'a/x.jpg' }) }, `${before}, l2 `],
+    [s => { s.home.scenes[0].mobile.push({ id: 'l1', photo: 'a/x.jpg' }) }, `${before}, l1 `],
+  ]) {
+    await start({ live: text('Live', { home: { scenes: [scene('a/x.jpg')], words: { items: [quote('q1', 'a/x.jpg'), quote('q2')] } } }) })
+    const seen = store.photo('a/x.jpg')
+    phos.swap('a/x.jpg')
+    store.edit('Put it there', put, [seen]); await store.flush(); await wait(5)
+    assert.deepEqual([show(phos.draft), show(store.site.peek())], [after, after])
+    // Now that the owner has seen it, it goes there.
+    store.edit('Again', s => { for (const at of [...s.home.words.items, ...s.home.scenes[0].desktop, ...s.home.scenes[0].mobile]) at.photo = 'a/x.jpg' }, [store.photo('a/x.jpg')])
+    await store.flush()
+    assert.ok(!/ (,|$)/.test(show(phos.draft)))
   }
 })
 
@@ -284,6 +305,77 @@ test('going back to what visitors see without an answer is not blamed on another
   assert.equal(store.undoLabel.peek(), 'Discard changes')
   store.undo(); await store.flush()
   assert.equal(phos.draft.home.hero.heading, 'Typed just before')
+})
+
+test('a version that was not restored after all is not taken for the changes of another window', async () => {
+  heading('Mine'); await store.flush()
+  const held = phos.hold(r => /restore$/.test(r.path))
+  held.came.then(() => held.drop())
+  await assert.rejects(store.restore('7'), /It may have got this/)
+  phos.edit(d => { d.home.hero.heading = 'From another window' })
+  await store.refresh()
+  assert.equal(hero().heading, 'From another window')
+  assert.equal(store.unseen.peek(), true, 'nobody publishes that without having seen it')
+  assert.equal(store.undoLabel.peek(), 'Changes from another window')
+  assert.deepEqual([store.changes.peek()[0], store.changes.peek().includes('Restored version')], ['Changes from another window', false])
+  store.undo(); await store.flush()
+  assert.equal(phos.draft.home.hero.heading, 'Mine')
+})
+
+test('one that was restored without an answer says so, and is an entry in the list of changes', async () => {
+  heading('Mine'); await store.flush(); store.saw()
+  const held = phos.hold(r => /restore$/.test(r.path))
+  held.came.then(() => held.lose())
+  await assert.rejects(store.restore('7'), /It may have got this/)
+  phos.move('a/y.jpg', 'b')
+  await store.refresh()
+  assert.deepEqual([hero().heading, store.unseen.peek(), store.undoLabel.peek(), store.changes.peek()[0]], ['From before', false, 'Restore a version', 'Restored version'])
+  assert.ok(said.includes('“Restore a version” was done after all.'))
+})
+
+test('one that is restored long after this window has given up on it is not taken in silence', async () => {
+  heading('Mine'); await store.flush()
+  const held = phos.hold(r => /restore$/.test(r.path)), asked = assert.rejects(store.restore('7'))
+  const request = await held.came
+  const { answer } = request
+  answer(0); await asked
+  await store.refresh()
+  assert.equal(hero().heading, 'Mine', 'nothing has happened so far')
+  request.answer = () => {}
+  held.go()
+  await store.refresh()
+  assert.deepEqual([hero().heading, store.undoLabel.peek()], ['From before', 'Restore a version'])
+})
+
+test('when the server has started again meanwhile, nobody can say what it was, and this says so', async () => {
+  for (const what of ['restored', 'another window']) {
+    await start()
+    heading('Mine'); await store.flush(); store.saw(); said.length = 0
+    const held = phos.hold(r => /restore$/.test(r.path))
+    held.came.then(() => (what === 'restored' ? held.lose() : held.drop()))
+    await assert.rejects(store.restore('7'))
+    heading('Typed since', 'Words')
+    if (what !== 'restored') phos.edit(d => { d.home.hero.text = 'Theirs' })
+    phos.restart(); phos.revision += 50; phos.edited += 50
+    await store.refresh()
+    assert.equal(store.unseen.peek(), true)
+    assert.match(said.join(' '), /Either that was done, or another window changed your site/)
+    assert.deepEqual([hero().heading, hero().text], ['Typed since', what === 'restored' ? '' : 'Theirs'], 'and nothing is lost')
+    store.undo(); store.undo(); await store.flush()
+    assert.equal(phos.draft.home.hero.heading, 'Mine')
+  }
+})
+
+test('a save that arrives long after this window has given up on it is not from another window', async () => {
+  const held = phos.hold(r => r.path === 'draft')
+  heading('Mine')
+  const request = await held.came
+  request.answer(0); await store.refresh()
+  request.answer = () => {}
+  held.go()
+  phos.move('a/x.jpg', 'b')
+  heading('Mine, longer', 'Two'); await store.flush()
+  assert.deepEqual([store.conflict.peek(), phos.draft.home.hero.heading], [false, 'Mine, longer'])
 })
 
 test('when that did not arrive, everything is as it was and is saved', async () => {

@@ -2,7 +2,7 @@
 import { h, signal, effect, untrack, onStop, batch } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { store, photoUrl } from '../lib/store.js'
-import { saver } from '../lib/saver.js'
+import { saver, shown } from '../lib/saver.js'
 import { lostWords } from '../lib/lost.js'
 import { PHOTO_TITLE, PHOTO_TEXT } from '../lib/limits.js'
 import { button, iconButton, text, area, number, select, toast } from '../lib/ui.js'
@@ -119,9 +119,9 @@ export function openPhoto(id, { ids = () => [id], onClose, linked } = {}) {
 function page(photo, { step, close, remove, here, order, again }) {
   const id = photo.id, at = path(id)
   // The photo with everything the owner changed about it, also while that is still being saved.
-  const live = () => saver.view(at, store.photo(id) || photo), first = untrack(live)
+  const live = () => saver.view(at, store.photo(id) || photo)
   const x = () => live().focus_x, y = () => live().focus_y
-  const title = signal(first.title), description = signal(first.description), priority = signal(first.priority)
+  const [title, description, priority] = ['title', 'description', 'priority'].map(key => shown(at, key, () => store.photo(id) || photo))
   const change = (key, s) => value => { s.set(value); saver.change(at, { [key]: value }) }
   const saved = () => ({ saving: 'Saving', saved: 'Saved', failed: 'Not saved' })[saver.state(at)] ?? ''
   // Another file, or the same one after another try: a new picture, a new shape, or new words about what is wrong with it.
@@ -169,8 +169,8 @@ function page(photo, { step, close, remove, here, order, again }) {
 
   // -- Another file in its place ----------------------------------------------------
   const refused = signal('')
-  let shown = true
-  onStop(() => { shown = false })
+  let open = true
+  onStop(() => { open = false })
   const replace = async () => {
     // The owner may take a while to choose, and the photo may be moved meanwhile.
     const name = photoName(untrack(live)), it = following([id]), [chosen] = await chooseFiles({ one: true }), [now] = it.now()
@@ -183,7 +183,7 @@ function page(photo, { step, close, remove, here, order, again }) {
       toast(`${name} has a new file`)
     } catch (error) {
       // When another file is there by now, this page is drawn again to show it.
-      if (shown && error.status !== 412) refused.set(error.message)
+      if (open && error.status !== 412) refused.set(error.message)
       else toast(`${name}: ${error.message}`, { kind: 'error', time: 12000 })
     }
   }
@@ -194,6 +194,7 @@ function page(photo, { step, close, remove, here, order, again }) {
   const cat = () => store.library().categories.find(c => c.slug === photo.category)
   const form = h('div', { class: 'lib-photo__form' },
     h('header', { class: 'lib-photo__head' }, h('h2', { class: 'lib-photo__name' }, () => title().trim() || photo.file), h('span', { class: 'quiet', role: 'status' }, () => saved()), iconButton({ label: 'Close', icon: 'close', onClick: close })),
+    () => store.lost().length > 0 && h('section', { class: 'ui-group' }, h('p', { class: 'ui-hint' }, 'These changes of yours could not be saved. Copy what you still need, then let it go.'), lostWords()),
     h('section', { class: 'ui-group' },
       text({ label: 'Title', value: title, onInput: change('title', title), placeholder: photoName({ ...photo, title: '' }), limit: PHOTO_TITLE }),
       area({ label: 'Description', value: description, onInput: change('description', description), rows: 2, limit: PHOTO_TEXT, hint: 'Say what is in the photo. Screen readers read this aloud to people who cannot see it, and search engines use it.' })),
@@ -255,7 +256,7 @@ function usesOf(id, category) {
 function gone(id, { step, close }) {
   const top = h('div', { class: 'lib-photo__top' }, iconButton({ label: 'Previous photo', icon: 'left', onClick: () => { step(-1) } }), iconButton({ label: 'Next photo', icon: 'right', onClick: () => { step(1) } }), iconButton({ label: 'Close', icon: 'close', onClick: close }))
   return [h('div', { class: 'lib-photo__view' }, top, h('div', { class: 'lib-photo__trouble' }, h('p', { class: 'head' }, 'This photo is gone'), h('p', {}, `${id.split('/')[1]} was deleted, or its file is no longer in the photos folder.`))),
-    h('div', { class: 'lib-photo__form' }, h('section', { class: 'ui-group' }, () => store.lost().length > 0 && h('p', { class: 'ui-hint' }, 'What you changed could not be saved any more. Copy what you still need.'), lostWords()))]
+    h('div', { class: 'lib-photo__form' }, h('section', { class: 'ui-group' }, () => store.lost().length > 0 && h('p', { class: 'ui-hint' }, 'These changes of yours could not be saved. Copy what you still need, then let it go.'), lostWords()))]
 }
 
 /// How far the new file is, and why it was refused.

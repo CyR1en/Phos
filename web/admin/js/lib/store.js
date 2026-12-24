@@ -49,6 +49,7 @@
 
 import { signal, computed, effect, batch } from './dom.js'
 import { api, namesAsOf, onNoAnswer, slow } from './api.js'
+import { newId } from './ids.js'
 import { alike, merge, words } from './merge.js'
 import { toast } from './ui.js'
 
@@ -74,12 +75,14 @@ const changes = signal([])         // labels since the last publish, newest firs
 const earlierDraft = signal(false) // the draft was there before this visit
 const others = signal([])          // what else saves itself, see `join` below
 const unseen = signal(false)       // another window changed the site, and the owner has not had the list of changes open since
-const doubt = signal(null)         // the owner asked for another site, and nobody knows yet whether that was done: { label, clicked }
+const doubt = signal(false)        // the owner asked for another site, and nobody knows yet whether that was done, see `asks`
 const lost = signal([])            // what can never be saved: [{ key, name, why, values }]
 
 let revision = ''
 let known = null    // what the server's draft was when we last heard of it
 const tried = new Set()  // sites that were sent since then: any of them can be the draft by now
+const saves = new Set()  // requests that sent or published this site and got no answer, by their ids
+const asks = new Map()   // the same for those that asked for another site: id -> { label, clicked, note }
 // Which picture each photo of the site was when the owner put it there. `mine` has what they chose, `saw` how the library
 // looked at the last edit, for the rest. A step of undo has both as well, because going back can put photos into the site.
 let mine = new Map()
@@ -151,16 +154,16 @@ namesAsOf(() => (site.peek() ? moved.peek() : undefined))
 const held = () => [...new Set([...keepers].flatMap(k => k.names()))]
 function keep(keeper) { keepers.add(keeper); return () => keepers.delete(keeper) }
 
-/** Every place of a site that shows photos, [name, holder, key], named as `each_place` does it in src/moves.blood. */
+/** Every place of a site that shows photos, [name, holder, key], named as `each_place` does it in src/moves.blood: none has a photo twice. */
 const places = s => [
   ['share', s.identity, 'share_photo'], ['invite', s.home.invite, 'photo'], ['about', s.about, 'photo'], ['hero', s.home.hero, 'photos'], ['work', s.home.work, 'photos'],
   ...Object.entries({ home: s.home, services: s.home.services, galleries: s.galleries_page, about: s.about, contact: s.contact }).map(([page, at]) => [`${page} share`, at.seo, 'photo']),
-  ...s.home.words.items.map(q => ['words', q, 'photo']),
-  ...s.home.scenes.flatMap(x => ['mobile', 'desktop'].map(d => [`scene ${x.id} ${d}`, x, d])),
+  ...s.home.words.items.map(q => [`words ${q.id}`, q, 'photo']),
+  ...s.home.scenes.flatMap(x => ['mobile', 'desktop'].flatMap(d => x[d].map(l => [`scene ${x.id} ${d} ${l.id}`, l, 'photo']))),
   ...s.galleries.flatMap(g => [[`cover ${g.id}`, g, 'cover'], [`gallery ${g.id}`, g, 'photos']]),
 ].filter(([, at, key]) => at?.[key]?.length)
-/** What is in one of them: a photo, a list of photos, or the frames of a scene. */
-const shows = ([, at, key]) => [at[key]].flat().map(x => x.photo ?? x)
+/** What is in one of them: a photo, or a list of photos. */
+const shows = ([, at, key]) => [at[key]].flat()
 const photosIn = s => [...new Set(places(s).flatMap(shows))].filter(Boolean)
 /** Every photo and category that a site names. */
 const namesIn = s => new Set([...photosIn(s), ...s.home.collections.items.map(i => i.kind === 'category' && i.slug)].filter(Boolean))
@@ -179,8 +182,8 @@ function added(before, next) {
 function renamed(s, name) {
   const next = structuredClone(s)
   for (const [place, at, key] of places(next)) {
-    const now = id => id && name(id, place)
-    at[key] = !Array.isArray(at[key]) ? now(at[key]) : at[key].flatMap(x => (x.photo === undefined ? now(x) || [] : { ...x, photo: now(x.photo) }))
+    const now = id => (id && name(id, place)) || ''
+    at[key] = Array.isArray(at[key]) ? at[key].map(now).filter(Boolean) : now(at[key])
   }
   return next
 }
@@ -382,9 +385,10 @@ async function send() {
 async function put(doc) {
   const photos = chosen(doc), fresh = photos.size ? added(complete(known, SHAPE), doc.site) : []
   tried.add(doc.site)
-  const r = await asked(options => api.put('draft', photos.size ? { ...doc.site, chosen: Object.fromEntries(photos) } : doc.site, options))
+  const r = await asked(options => api.put('draft', photos.size ? { ...doc.site, chosen: Object.fromEntries(photos) } : doc.site, options)).catch(unsure)
   if (!r) return null
-  tried.clear()
+  // Whatever may still arrive from before this has come too late.
+  for (const late of [tried, saves, asks]) late.clear()
   revision = r.revision
   known = r.site
   const newest = site.peek() === doc.site
@@ -398,6 +402,11 @@ async function put(doc) {
   })
   settle(newest ? site.peek() : doc.site, r.site)
   return r
+}
+/** The server may have done it all the same. */
+function unsure(error) {
+  if (error.id && (error.status === 0 || error.status >= 500)) saves.add(error.id)
+  throw error
 }
 function notSaved(error) {
   dirty = true
@@ -427,11 +436,15 @@ function ask(why, tooOld = false) {
   batch(() => { conflict.set(true); outdated.set(tooOld); save.set('failed'); problem.set(why) })
 }
 
-/** Asks for a change to the draft this window knows. When somebody else changed it nothing happens, the owner is asked what to do, and the answer is null. */
+/**
+ * Asks for a change to the draft this window knows. When somebody else changed it nothing happens, the owner is asked what to do,
+ * and the answer is null. When there is none, `error.id` is the id of the request.
+ */
 async function asked(request) {
   for (;;) {
-    try { return await request({ headers: { 'If-Match': revision } }) } catch (error) {
-      if (error.status !== 409) throw error
+    const id = newId()
+    try { return await request({ id, headers: { 'If-Match': revision } }) } catch (error) {
+      if (error.status !== 409) throw Object.assign(error, { id })
       if (await stillOurs()) continue
       ask(error.message)
       return null
@@ -439,10 +452,10 @@ async function asked(request) {
   }
 }
 // Another revision is no conflict as long as nobody else edited the site: photos that moved were moved in the draft too, and
-// the server does the same to what this window sends. A restarted server counts anew, and then the draft itself decides. So it
-// does when an answer got lost: what this window has sent is not from another one.
+// the server does the same to what this window sends. When an answer got lost, the server still says whose edit was the last. A
+// restarted one counts anew and has forgotten that, and then the draft itself decides: what this window has sent is its own.
 async function ours(state) {
-  if ((+state.edited <= +revision && +revision <= +state.revision) || same(state.site, known)) return true
+  if ((+state.edited <= +revision && +revision <= +state.revision) || saves.has(state.by) || same(state.site, known)) return true
   for (const sent of tried) if (same(state.site, await arrived(sent, state))) return true
   return false
 }
@@ -461,9 +474,9 @@ async function arrived(sent, { site: there, library: lib }) {
   const missing = new Set(added(complete(there, SHAPE), now).filter(([, id]) => other.has(id)).map(use => use.join(' ')))
   return missing.size ? renamed(now, (id, place) => (missing.has(`${place} ${id}`) ? '' : id)) : now
 }
-// When that cannot be read, nobody knows yet, and this fails like the request itself.
+// When that cannot be read, nobody knows yet, and this fails like the request itself, which has done nothing.
 async function stillOurs() {
-  const state = await api.get('state').catch(error => { throw Object.assign(error, { read: true }) })
+  const state = await api.get('state')
   if (state.revision === revision || !await ours(state)) return false
   revision = state.revision
   known = state.site
@@ -679,14 +692,23 @@ async function refresh() {
   return false
 }
 async function reread() {
-  const until = owed, [state, names] = await withNames(await api.get('state')), own = await ours(state), was = here(), asked = !own && !conflict.peek() && doubt.peek()
+  const until = owed, [state, names] = await withNames(await api.get('state')), own = await ours(state), was = here()
   paid = Math.max(paid, until)
-  if (asked) {
-    await exchange(state, names, asked)
-    toast(`“${asked.label}” was done after all.`)
+  // The other site that the owner asked for, however late. A server that has started again meanwhile cannot say whose it is.
+  const done = asks.get(state.by), perhaps = !done && !own && !state.by && doubt.peek() && [...asks.values()].at(-1)
+  if (done && !conflict.peek()) {
+    await exchange(state, names, done)
+    toast(`“${done.label}” was done after all.`)
     return true
   }
-  doubt.set(null)
+  if (perhaps && !conflict.peek()) {
+    const label = 'Changes from before the restart'
+    await exchange(state, names, { ...perhaps, label, note: label })
+    unseen.set(true)
+    toast(`Phos has started again since you chose “${perhaps.label}”. Either that was done, or another window changed your site. You see it here as it is now.`, { kind: 'error', time: 20000 })
+    return true
+  }
+  doubt.set(false)
   // Edits that wait here may only be saved over the draft they were made in.
   if (conflict.peek() || (dirty && !own)) {
     beside(state)
@@ -784,7 +806,7 @@ async function publish(as = shown(), what = site.peek() && decide()) {
         if (!await put(what).catch(error => { notSaved(error); throw error })) return null
         agreed(as, 'published')
       }
-      const r = await asked(options => api.post('publish', undefined, options))
+      const r = await asked(options => api.post('publish', undefined, options)).catch(unsure)
       if (!r) return null
       const newer = site.peek() !== what.site && !same(site.peek(), known)
       revision = r.revision
@@ -803,18 +825,19 @@ async function publish(as = shown(), what = site.peek() && decide()) {
   } finally { if (dirty && save.peek() !== 'failed') schedule(0) }
 }
 
-// A whole new site from the server, as one step that can be undone. Null when somebody else changed the draft.
-async function replace(label, as, what, request) {
+// A whole new site from the server, as one step that can be undone. Null when somebody else changed the draft. `note` is what
+// the list of changes says about it.
+async function replace(label, as, what, request, note = '') {
   const clicked = { ...here(), steps: undos.slice() }
   if (doubt.peek()) await refresh()
   clearTimeout(timer)
   try {
     return await alone(async () => {
       agreed(as, what)
-      const answer = await asked(request).catch(error => { if (error.status === 0 && !error.read) doubt.set({ label, clicked }); throw error })
+      const answer = await asked(request).catch(error => { if (error.status === 0 && error.id) { asks.set(error.id, { label, clicked, note }); doubt.set(true) } throw error })
       if (!answer) return null
       const [state, names] = await withNames(answer).catch(error => { readLater(); throw error })
-      return await exchange(state, names, { label, clicked })
+      return await exchange(state, names, { label, clicked, note })
     })
   } finally { if (dirty) schedule() }
 }
@@ -822,20 +845,21 @@ async function replace(label, as, what, request) {
  * The other site that the owner asked for takes the place of this one. Undo goes back to the site as it was in that click. What
  * they did here since then, while the answer was on its way, is done in the new one too. Answers with the state and the step.
  */
-async function exchange(state, names, { label, clicked }) {
+async function exchange(state, names, { label, clicked, note }) {
   let typed, called
   do {
     typed = site.peek()
     called = await Promise.all([clicked.site, typed].map(doc => namesFor(doc, state.moved).catch(error => { if (error.status !== 410) throw error; return () => '' })))
   } while (typed !== site.peek())
   const { mine: prints, saw: looks } = here(), last = undos.at(-1), [then, now] = [clicked.site, typed].map((doc, i) => renamed(doc, called[i] ?? (() => ''))), stuck = []
-  doubt.set(null)
+  asks.clear()
+  doubt.set(false)
   dirty = false
   take(state, { names })
   turn('own')
   undos = undos.filter(s => clicked.steps.includes(s))
   const { steps: _, ...was } = clicked, step = JSON.stringify(was.site) === JSON.stringify(site.peek()) ? null : stepped(label, was)
-  batch(() => { redos = []; steps(); save.set('saved'); problem.set('') })
+  batch(() => { redos = []; steps(); save.set('saved'); problem.set(''); if (note) noted(note) })
   if (typed !== clicked.site) {
     const { moved: as, published } = site.peek(), what = clicked.steps.includes(last) || !last ? 'Words typed meanwhile' : last.label
     const next = merge({ ...then, moved: as, published }, { ...now, moved: as, published }, site.peek(), stuck)
@@ -848,11 +872,7 @@ async function exchange(state, names, { label, clicked }) {
 /** Goes back to what visitors see. Undo brings the changes back. */
 const discard = (as = shown()) => replace('Discard changes', as, 'discarded', options => api.del('draft', options))
 /** Makes an earlier version the draft. The answer's `lost` says which of its photos are not there. */
-async function restore(id, as = shown()) {
-  const state = await replace('Restore a version', as, 'changed', options => api.post(`versions/${id}/restore`, undefined, options))
-  if (state) noted('Restored version')
-  return state
-}
+const restore = (id, as = shown()) => replace('Restore a version', as, 'changed', options => api.post(`versions/${id}/restore`, undefined, options), 'Restored version')
 
 /** After a 409: 'theirs' loads the other version, 'mine' saves this one over it. */
 async function resolve(which) {

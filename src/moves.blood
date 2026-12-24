@@ -294,17 +294,15 @@ pub fn notice(mut j: Journal, was: phos.Library, now: phos.Library) -> bool {
     true
 }
 
-/// What the picture `print` was called among the photos `all` of one folder. It has `size` bytes, and comes as one of
-/// `names`: those are first when it had several.
-pub fn was_called(all: Vec<Gone>, print: str, size: u64, names: Vec<str>) -> Vec<str> {
+/// What the picture `print` was called among the photos `all` of one folder. It comes as one of `names`: those are first
+/// when it had several. One that nobody had read before it went may have been any picture, so it is not among them.
+pub fn was_called(all: Vec<Gone>, print: str, names: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
     let others: Vec<str> = []
     for g in all {
+        if g.print != print { continue }
         let file = g.name.split("/").get_cloned(1) ?? ""
-        let named = names.contains(file)
-        // Nobody had read some of them, and then the length and the name have to do.
-        if g.print != print && !(named && g.print.starts_with("~$size-")) { continue }
-        if named { out.push(move file) } else { others.push(move file) }
+        if names.contains(file) { out.push(move file) } else { others.push(move file) }
     }
     out.append_move(move others)
     out
@@ -459,13 +457,17 @@ pub fn each_photo(mut site: phos.Site, look: |mut str| -> bool) {
     each_place(mut site) { _place, mut id => look(mut id) }
 }
 
-/// The same, and says which place it is. A gallery and a scene go by the id that stays theirs.
+/// The same, and says which place it is. Everything that there can be several of goes by the id that stays its own. No place
+/// can have the same photo twice, so its name and the photo together say what somebody has put where.
 pub fn each_place(mut site: phos.Site, look: |str, mut str| -> bool) {
     one(mut site.identity.share_photo, "share", look)
     one(mut site.home.seo.photo, "home share", look)
     one(mut site.home.services.seo.photo, "services share", look)
     one(mut site.home.invite.photo, "invite", look)
-    for q in mut site.home.words.items { one(mut q.photo, "words", look) }
+    for q in mut site.home.words.items {
+        let id = q.id.clone()
+        one(mut q.photo, "words $id", look)
+    }
     one(mut site.galleries_page.seo.photo, "galleries share", look)
     one(mut site.about.photo, "about", look)
     one(mut site.about.seo.photo, "about share", look)
@@ -506,7 +508,7 @@ priv fn frames(mut layers: Vec<phos.Layer>, place: str, look: |str, mut str| -> 
     let kept: Vec<phos.Layer> = []
     for l in layers {
         let next = l.clone()
-        if next.photo == "" || look(place, mut next.photo) { kept.push(move next) }
+        if next.photo == "" || look("$place ${l.id}", mut next.photo) { kept.push(move next) }
     }
     layers = move kept
 }

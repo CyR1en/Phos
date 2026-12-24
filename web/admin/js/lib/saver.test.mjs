@@ -3,11 +3,13 @@ import assert from 'node:assert/strict'
 import { server, wait } from './stub.test.mjs'
 import { fresh } from './phos.test.mjs'
 const { store } = await import('./store.js')
-const { saver, merged } = await import('./saver.js')
+const { saver, merged, shown } = await import('./saver.js')
 const { api } = await import('./api.js')
 
 const P = 'photos/a/x.jpg', Q = 'photos/b/x.jpg'
 const patches = () => server.asked.filter(r => r.method === 'PATCH')
+/** What a request wants, without what the window had seen before. */
+const wish = ({ body: { over, ...values } }) => values
 const library = title => ({ library: { categories: [{ slug: 'a', name: 'A', photos: [{ id: 'a/x.jpg', file: 'x.jpg', title, key: 'k', problem: '' }] }] } })
 const fine = r => r.answer(200, { photo: { id: 'a/x.jpg', category: 'a', file: 'x.jpg', title: r.body.title, key: 'k', problem: '' }, at: 0, moved: 0 })
 let n = 0
@@ -26,7 +28,7 @@ test('one request at a time, and what was typed last wins', async () => {
   server.on = fine
   fine(patches()[0])
   assert.equal(await saver.flush(P), true)
-  assert.deepEqual(patches().map(r => r.body), [{ title: 'First' }, { title: 'Last', description: 'Words' }])
+  assert.deepEqual(patches().map(wish), [{ title: 'First' }, { title: 'Last', description: 'Words' }])
   assert.equal(store.unsaved(), false)
   assert.equal(saver.state(P), 'saved')
 })
@@ -38,7 +40,7 @@ test('store.flush() sends what still waits for its moment', async () => {
   assert.deepEqual(patches().map(r => r.body.title), ['Just typed'])
 })
 
-test('a failed save is kept, says so, and goes along with the next one', async () => {
+test('a save without an answer is kept, says so, and goes out again as it was before anything else does', async () => {
   server.on = r => r.answer(0)
   saver.change(P, { title: 'Kept' }, { wait: 0 })
   assert.equal(await saver.flush(P), false)
@@ -48,7 +50,9 @@ test('a failed save is kept, says so, and goes along with the next one', async (
   server.on = fine
   saver.change(P, { description: 'More' }, { wait: 0 })
   assert.equal(await saver.flush(P), true)
-  assert.deepEqual(patches().at(-1).body, { title: 'Kept', description: 'More' })
+  assert.deepEqual(patches().map(wish), [{ title: 'Kept' }, { title: 'Kept' }, { description: 'More' }])
+  const [first, again, next] = patches().map(r => r.id)
+  assert.ok(first === again && again !== next)
   assert.equal(store.trouble(), '')
 })
 
@@ -153,6 +157,127 @@ test('words typed while a photo is being deleted are kept when it is gone, and s
   assert.deepEqual(store.lost().map(l => [l.name, l.values]), [['x.jpg', { title: 'About the one that went' }]])
   assert.equal(store.unsaved(), true)
   store.letGo(store.lost()[0].key)
+})
+
+// -- Two windows ---------------------------------------------------------------------------------------------------------------
+
+/** Loses the answer to the next change of a photo or a category. */
+const lose = phos => { const held = phos.hold(r => r.method === 'PATCH'); return held.came.then(() => held.lose()) }
+const lost = () => { const all = store.lost().map(l => [l.name, l.values]); for (const { key } of store.lost()) store.letGo(key); return all }
+
+test('a save whose answer got lost is not done again over what another window has written since', async () => {
+  const phos = await load({ photos: ['a/x.jpg'] }), { who } = phos.photos[0]
+  lose(phos)
+  saver.change(P, { title: 'First' }, { wait: 0 })
+  assert.equal(await saver.flush(), false)
+  assert.equal(phos.title(who), 'First')
+  phos.write('a/x.jpg', { title: 'Newer, from another window' })
+  assert.equal(await saver.flush(), true)
+  assert.equal(phos.title(who), 'Newer, from another window')
+  assert.deepEqual(lost(), [], 'the words were saved, and somebody changed them after that')
+  // The server has started again and forgotten what it did. Now nobody can say that they were saved.
+  lose(phos)
+  saver.change(P, { title: 'Second' }, { wait: 0 })
+  await saver.flush()
+  phos.write('a/x.jpg', { title: 'Newest' }); phos.restart()
+  assert.equal(await saver.flush(), false)
+  assert.equal(phos.title(who), 'Newest')
+  assert.deepEqual(lost(), [['x.jpg', { title: 'Second' }]])
+  assert.equal(saver.state(P), 'failed')
+})
+
+test('nor is what was typed after it', async () => {
+  const phos = await load({ photos: ['a/x.jpg'] }), { who } = phos.photos[0]
+  lose(phos)
+  saver.change(P, { title: 'First' }, { wait: 0 })
+  await saver.flush()
+  saver.change(P, { title: 'First, and more' })
+  phos.write('a/x.jpg', { title: 'Newer' })
+  await saver.flush()
+  assert.equal(phos.title(who), 'Newer')
+  assert.deepEqual(lost(), [['x.jpg', { title: 'First, and more' }]])
+  // Without another window everything arrives, whether the first request did or not.
+  for (const what of ['lose', 'drop']) {
+    const held = phos.hold(r => r.method === 'PATCH')
+    held.came.then(() => held[what]())
+    saver.change(P, { title: `${what} 1` }, { wait: 0 })
+    await saver.flush()
+    saver.change(P, { title: `${what} 2` })
+    assert.equal(await saver.flush(), true)
+    assert.equal(phos.title(who), `${what} 2`)
+  }
+  assert.deepEqual(lost(), [])
+})
+
+test('words are not saved over some that this window has never shown, and what else was changed is', async () => {
+  const phos = await load({ photos: ['a/x.jpg'] }), { who } = phos.photos[0]
+  phos.write('a/x.jpg', { title: 'From another window' })
+  saver.change(P, { title: 'Mine', description: 'Also mine' }, { wait: 0 })
+  assert.equal(await saver.flush(), false)
+  assert.deepEqual([phos.title(who), phos.photos[0].description], ['From another window', 'Also mine'])
+  assert.deepEqual(lost(), [['x.jpg', { title: 'Mine' }]])
+  // It is shown now. Whoever goes on from there means it.
+  assert.equal(store.photo('a/x.jpg').title, 'From another window')
+  saver.change(P, { title: 'Mine all the same' }, { wait: 0 })
+  assert.equal(await saver.flush(), true)
+  assert.equal(phos.title(who), 'Mine all the same')
+})
+
+test('typing on while the first words are on their way is no reason to save over somebody else', async () => {
+  const phos = await load({ photos: ['a/x.jpg'] })
+  const held = phos.hold(r => r.method === 'PATCH')
+  saver.change(P, { title: 'Title' }, { wait: 0 })
+  await held.came
+  saver.change(P, { title: 'Title, longer', description: 'Mine' })
+  phos.write('a/x.jpg', { description: 'Theirs' })
+  held.go()
+  await saver.flush()
+  assert.deepEqual([phos.photos[0].title, phos.photos[0].description], ['Title, longer', 'Theirs'])
+  assert.deepEqual(lost(), [['x.jpg', { description: 'Mine' }]])
+})
+
+test('a cover, a name and an order that somebody else has changed since are left as they are', async () => {
+  const phos = await load({ categories: ['a', 'b', 'c'] }), C = 'categories/a', cover = id => ({ cover: id, cover_print: store.photo(id).print })
+  phos.write('a', { cover: 'a/y.jpg' })
+  saver.change(C, { ...cover('a/x.jpg'), name: 'Animals' }, { wait: 0 })
+  await saver.flush()
+  assert.deepEqual([phos.categories[0].cover, phos.categories[0].name], ['a/y.jpg', 'Animals'])
+  assert.deepEqual(lost(), [], 'a cover is no words that anybody could copy')
+  saver.change(C, cover('a/x.jpg'), { wait: 0 })
+  await saver.flush()
+  assert.equal(phos.categories[0].cover, 'a/x.jpg')
+  // The one that this window has seen goes along when it gets another name.
+  saver.change(C, { cover: '' })
+  phos.move('a/x.jpg', 'b'); phos.move('b/x.jpg', 'a'); phos.write('a', { cover: 'a/x.jpg' })
+  await store.refresh(); await saver.flush()
+  assert.equal(phos.categories[0].cover, '')
+  const order = slugs => saver.change('/api/categories/order', { slugs }, { wait: 0, method: 'put', was: { slugs: store.library.peek().categories.map(c => c.slug) } }), now = () => phos.categories.map(c => c.slug).join('')
+  phos.categories.reverse(); phos.n++
+  order(['b', 'a', 'c']); await saver.flush(); await store.refresh()
+  assert.equal(now(), 'cba', 'nobody here has seen that')
+  order(['b', 'a', 'c']); await saver.flush()
+  assert.equal(now(), 'bac')
+})
+
+test('an open field shows what another window writes, and never takes anything from under the cursor', async () => {
+  const phos = await load({ photos: ['a/x.jpg'] })
+  const title = shown(P, 'title', () => store.photo('a/x.jpg')), type = value => { title.set(value); saver.change(P, { title: value }, { wait: 0 }) }
+  type('Dawn ')
+  phos.write('a/x.jpg', { description: 'By hand' })
+  await saver.flush(); await store.refresh()
+  phos.photos[0].title = 'Dawn'; phos.n++; await store.refresh()
+  assert.equal(title(), 'Dawn ', 'the server has taken the space away, and the owner is about to type the next word')
+  phos.write('a/x.jpg', { title: 'Theirs' }); await store.refresh()
+  assert.equal(title(), 'Theirs')
+  type('Theirs, and mine'); await saver.flush()
+  assert.equal(phos.photos[0].title, 'Theirs, and mine')
+  // While something of ours waits, that stays. When it could not be saved, the field shows what is there.
+  type('Mine')
+  phos.write('a/x.jpg', { title: 'Theirs again' }); await store.refreshLibrary()
+  assert.equal(title(), 'Mine')
+  await saver.flush()
+  assert.equal(title(), 'Theirs again')
+  assert.deepEqual(lost(), [['x.jpg', { title: 'Mine' }]])
 })
 
 test('a point of the owner and leaving it to Phos rule each other out', () => {

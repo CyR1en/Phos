@@ -25,6 +25,8 @@ priv struct StateBody {
     has_draft: bool
     revision: str
     edited: str
+    /// The `X-Phos-Request` of whoever made the last edit, so that a window can tell its own. Empty after a restart.
+    by: str
     published_at: i64
     library: phos.Library
     /// As of when every name in this answer is meant: the last change of place that it knows.
@@ -69,12 +71,14 @@ priv struct VersionsBody {
 priv struct LibraryBody { library: phos.Library, developing: Developing, moved: i64, seen: Seen }
 /// A category after a change, without its photos. The owner's window has the library already, and all of it may
 /// be megabytes long. `stale` says that somebody changed other words of the category by hand, so the window has
-/// to read the library again.
+/// to read the library again. `left_out` are the parts that were not changed, because somebody else has written there
+/// since: `name`, `description` or `cover`.
 @derive(std.Json)
-priv struct CategoryBody { category: phos.Category, moved: i64, seen: Seen, stale: bool = false }
-/// A photo after a change, and its place in its category. `stale` as above.
+priv struct CategoryBody { category: phos.Category, moved: i64, seen: Seen, stale: bool = false, left_out: Vec<str> = [] }
+/// A photo after a change, and its place in its category. `stale` as above, and so is `left_out`: `title`, `description`,
+/// `priority` or `focus`.
 @derive(std.Json)
-priv struct PhotoBody { photo: phos.Photo, at: u64, moved: i64, seen: Seen, stale: bool = false }
+priv struct PhotoBody { photo: phos.Photo, at: u64, moved: i64, seen: Seen, stale: bool = false, left_out: Vec<str> = [] }
 /// Where some photos are shown, or a category with all of its photos.
 @derive(std.Json)
 priv struct UsesBody {
@@ -133,7 +137,7 @@ priv struct Login { password: str = "" }
 @derive(std.Json)
 priv struct NewCategory { name: str = "" }
 @derive(std.Json)
-priv struct Order { slugs: Vec<str> = [] }
+priv struct Order { slugs: Vec<str> = [], over: OrderLook = OrderLook {} }
 @derive(std.Json)
 priv struct MoveTo { to: str = "" }
 /// Some photos, or one category with all of its photos. `prints` says which picture each of the photos was when the
@@ -151,6 +155,7 @@ priv struct CategoryPatch {
     description: Option<str> = .None
     cover: Option<str> = .None
     offer_service: Option<bool> = .None
+    over: CategoryLook = CategoryLook {}
 }
 @derive(std.Json)
 priv struct PhotoPatch {
@@ -161,7 +166,24 @@ priv struct PhotoPatch {
     focus_y: Option<f64> = .None
     /// Goes back to the point that developing found.
     focus_auto: bool = false
+    over: PhotoLook = PhotoLook {}
 }
+/// What the sender of a change saw when they began it, as far as they change it, and as it is in the library. A request can
+/// arrive long after that, and somebody else may have written there meanwhile. Nothing is saved over what its sender has not
+/// seen. Whoever leaves this out means it whatever is there.
+@derive(std.Json)
+priv struct PhotoLook {
+    title: Option<str> = .None
+    description: Option<str> = .None
+    priority: Option<i64> = .None
+    focus_own: Option<bool> = .None
+    focus_x: f64 = 50.0
+    focus_y: f64 = 50.0
+}
+@derive(std.Json)
+priv struct CategoryLook { name: Option<str> = .None, description: Option<str> = .None, cover: Option<str> = .None }
+@derive(std.Json)
+priv struct OrderLook { slugs: Option<Vec<str>> = .None }
 
 priv fn trouble(status: u64, message: str) -> phos.Trouble { phos.Trouble { status, message: message.clone() } }
 priv fn not_found() -> phos.Trouble { trouble(404, "There is no such thing here.") }
@@ -291,8 +313,8 @@ priv fn route(app: phos.server.App, req: http.Request) -> http.Response
         }
         .Post => {
             if n == 2 && a == "logout" { return logout(app, req) }
-            if n == 2 && a == "publish" { return phos.server.json(200, publish(app, seen(req)?)?) }
-            if n == 4 && a == "versions" && c == "restore" { return phos.server.json(200, restore(app, seen(req)?, b)?) }
+            if n == 2 && a == "publish" { return phos.server.json(200, publish(app, seen(req)?, phos.repeat.id_of(req))?) }
+            if n == 4 && a == "versions" && c == "restore" { return phos.server.json(200, restore(app, seen(req)?, b, phos.repeat.id_of(req))?) }
             if n == 3 && a == "library" && b == "rescan" { return phos.server.json(200, rescan(app)?) }
             if n == 2 && a == "categories" { return phos.server.json(200, add_category(app, body<NewCategory>(req)?)?) }
             if n == 5 && a == "photos" && d == "move" { return phos.server.json(200, move_photo(app, "$b/$c", as_of(req)?, body<MoveTo>(req)?, print_of(req))?) }
@@ -306,7 +328,7 @@ priv fn route(app: phos.server.App, req: http.Request) -> http.Response
             if n == 2 && a == "draft" {
                 // Every part of a site has a default, so `{}` would pass for an empty site.
                 let _whole = body<WholeSite>(req)?
-                return phos.server.json(200, save(app, seen(req)?, body<phos.Site>(req)?, body<Choice>(req)?.chosen)?)
+                return phos.server.json(200, save(app, seen(req)?, body<phos.Site>(req)?, body<Choice>(req)?.chosen, phos.repeat.id_of(req))?)
             }
             if n == 3 && a == "categories" && b == "order" { return phos.server.json(200, order(app, body<Order>(req)?, as_of(req)?)?) }
             if n == 4 && a == "photos" {
@@ -325,7 +347,7 @@ priv fn route(app: phos.server.App, req: http.Request) -> http.Response
             if n == 3 && a == "messages" { return phos.server.json(200, mark(app, b, body<ReadMark>(req)?.read)?) }
         }
         .Delete => {
-            if n == 2 && a == "draft" { return phos.server.json(200, discard(app, seen(req)?)?) }
+            if n == 2 && a == "draft" { return phos.server.json(200, discard(app, seen(req)?, phos.repeat.id_of(req))?) }
             if n == 3 && a == "categories" {
                 let _gone = drop_all(app, as_of(req)?, Picked { category: b })?
                 return phos.server.json(200, library(app))
@@ -435,6 +457,7 @@ priv fn state(app: phos.server.App) -> StateBody {
         has_draft: s.draft.is_some(),
         revision: "${s.revision}",
         edited: "${s.edited}",
+        by: s.by.clone(),
         published_at: s.published_at,
         library: s.library.clone(),
         moved: phos.moves.last(s.journal),
@@ -465,15 +488,15 @@ priv fn agree(app: phos.server.App, seen: str) needs { std.sys.Fs } fails { phos
     if n < edited || n > now { fail trouble(409, "This site was changed in another window. Nothing was saved or published here.") }
 }
 
-/// Makes `next` the draft, or drops the draft when that is what visitors see already. Call with the desk
-/// held.
-priv fn keep_draft(app: phos.server.App, move next: phos.Site) -> DraftBody needs { std.sys.Fs } fails { phos.Trouble } {
+/// Makes `next` the draft, or drops the draft when that is what visitors see already. `by` is the id of the request, here
+/// and below. Call with the desk held.
+priv fn keep_draft(app: phos.server.App, move next: phos.Site, by: str) -> DraftBody needs { std.sys.Fs } fails { phos.Trouble } {
     let live = Shared.with_mutex(app.state, { mut s => s.live.clone() })
     let news = !phos.store.same(next, live)
     if news { phos.store.save_draft(app.config.dir, next)? } else { phos.store.discard_draft(app.config.dir)? }
     Shared.with_mutex(app.state, { mut s => {
         s.draft = if news { .Some(next.clone()) } else { .None }
-        s.was_edited()
+        s.was_edited(by)
         DraftBody { revision: "${s.revision}", has_draft: news, site: next.clone() }
     } })
 }
@@ -489,7 +512,7 @@ priv fn bring_up(app: phos.server.App, mut site: phos.Site) -> phos.moves.Lost {
     lost
 }
 
-priv fn save(app: phos.server.App, seen: str, move site: phos.Site, chosen: Map<str, str> = Map.new()) -> DraftBody needs { std.sys.Fs } fails { phos.Trouble } {
+priv fn save(app: phos.server.App, seen: str, move site: phos.Site, chosen: Map<str, str> = Map.new(), by: str = "") -> DraftBody needs { std.sys.Fs } fails { phos.Trouble } {
     let cuts: Vec<str> = []
     let neat = phos.store.tidied(move site, mut cuts)
     if cuts.get_view(0) is .Some(why) { fail trouble(422, "$why Nothing is saved until that fits.") }
@@ -497,7 +520,7 @@ priv fn save(app: phos.server.App, seen: str, move site: phos.Site, chosen: Map<
         agree(app, seen)?
         let left_out = leave_out(app, mut neat, chosen)?
         if bring_up(app, mut neat).unsure { fail too_old() }
-        let done = keep_draft(app, neat.clone())?
+        let done = keep_draft(app, neat.clone(), by)?
         done.left_out = left_out
         done
     } })
@@ -538,19 +561,19 @@ priv fn leave_out(app: phos.server.App, mut site: phos.Site, chosen: Map<str, st
     out
 }
 
-priv fn discard(app: phos.server.App, seen: str) -> StateBody needs { std.sys.Fs } fails { phos.Trouble } {
+priv fn discard(app: phos.server.App, seen: str, by: str = "") -> StateBody needs { std.sys.Fs } fails { phos.Trouble } {
     Shared.with_mutex(app.desk, { mut _d => {
         agree(app, seen)?
         phos.store.discard_draft(app.config.dir)?
         Shared.with_mutex(app.state, { mut s => {
             s.draft = .None
-            s.was_edited()
+            s.was_edited(by)
         } })
     } })
     state(app)
 }
 
-priv fn publish(app: phos.server.App, seen: str) -> PublishBody needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+priv fn publish(app: phos.server.App, seen: str, by: str = "") -> PublishBody needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
     let done = Shared.with_mutex(app.desk, { mut _d => {
         agree(app, seen)?
         let (now, site) = Shared.with_mutex(app.state, { mut s => (s.live.clone(), s.desk_site()) })
@@ -565,7 +588,7 @@ priv fn publish(app: phos.server.App, seen: str) -> PublishBody needs { std.sys.
             }
             s.live = site.clone()
             s.draft = .None
-            s.was_edited()
+            s.was_edited(by)
             s.published_at = version.at
             s.changed()
             PublishBody { revision: "${s.revision}", published_at: version.at, version: version.clone(), site: site.clone(), note: note.clone() }
@@ -585,12 +608,12 @@ priv fn versions(app: phos.server.App) -> VersionsBody needs { std.sys.Fs } {
     VersionsBody { versions: phos.store.versions(app.config.dir), live: live.published.clone(), note: unfiled(app, live) }
 }
 
-priv fn restore(app: phos.server.App, seen: str, id: str) -> StateBody needs { std.sys.Fs } fails { phos.Trouble } {
+priv fn restore(app: phos.server.App, seen: str, id: str, by: str = "") -> StateBody needs { std.sys.Fs } fails { phos.Trouble } {
     let lost = Shared.with_mutex(app.desk, { mut _d => {
         agree(app, seen)?
         let site = phos.store.version(app.config.dir, id)?
         let lost = bring_up(app, mut site)
-        let _draft = keep_draft(app, move site)?
+        let _draft = keep_draft(app, move site, by)?
         lost
     } })
     let now = state(app)
@@ -718,7 +741,7 @@ priv fn kept_folders(app: phos.server.App) -> Set<str> needs { std.sys.Fs } fail
 }
 
 /// What the picture in `file` was called in `category` before somebody took it away, or now. Call with the desk held.
-priv fn was_called(app: phos.server.App, category: str, file: str, bytes: [u8], print: str) -> Vec<str> {
+priv fn was_called(app: phos.server.App, category: str, file: str, print: str) -> Vec<str> {
     let all = Shared.with_mutex(app.state, { mut s => {
         let out = s.journal.gone.clone()
         // Somebody may have taken it away a moment ago.
@@ -726,7 +749,7 @@ priv fn was_called(app: phos.server.App, category: str, file: str, bytes: [u8], 
         out
     } })
     all.retain { g => g.name.starts_with("$category/") }
-    phos.moves.was_called(all, print, bytes.len(), [file.clone(), phos.library.file_name(file)])
+    phos.moves.was_called(all, print, [file.clone(), phos.library.file_name(file)])
 }
 
 // -- Photos ------------------------------------------------------------------
@@ -896,12 +919,13 @@ priv fn named(text: Option<str>) -> Option<str> fails { phos.Trouble } {
     name
 }
 
-priv fn add_category(app: phos.server.App, wish: NewCategory) -> CategoryBody needs { std.sys.Fs } fails { phos.Trouble } {
+priv fn add_category(app: phos.server.App, wish: NewCategory) -> CategoryBody needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
     let name = named(.Some(wish.name.clone()))? ?? ""
     Shared.with_mutex(app.desk, { mut _d => {
         // New categories go last.
         let last: f64 = 0.0
         Shared.with_mutex(app.state, { mut s => { for c in s.library.categories { if c.order < 100_000.0 { last = last.max(c.order.floor()) } } } })
+        for p in places_away(app) catch { phos.Trouble { .. } => [] } { last = last.max(p.place) }
         let slug = phos.library.create_category(app.config.photos, name, last + 1.0, kept_folders(app)?)?
         // It is there now, even when nobody can look at it.
         let made = phos.library.scan_category(app.config.photos, slug, phos.Library {}) catch { phos.Trouble { .. } => phos.Category { slug: slug.clone(), name: name.clone(), order: last + 1.0, offer_service: true } }
@@ -913,20 +937,45 @@ priv fn add_category(app: phos.server.App, wish: NewCategory) -> CategoryBody ne
     } })
 }
 
+/// Those of the categories `slugs` that `lib` has, by what they are called now.
+priv fn still_there(app: phos.server.App, lib: phos.Library, slugs: Vec<str>, at: Option<i64>) -> Vec<str> fails { phos.Trouble } {
+    let out: Vec<str> = []
+    for old in slugs {
+        let slug = today_category(app, old, at) catch {
+            phos.Trouble { status, .. } if status == 404 => continue
+            _ => ?
+        }
+        if phos.view.category(lib, slug).is_some() && !out.contains(slug) { out.push(move slug) }
+    }
+    out
+}
+
+/// Places that wait for a category whose folder is away, see `phos.server.finish_order`. Call with the desk held.
+priv fn places_away(app: phos.server.App) -> Vec<phos.store.Place> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    let (journal, lib) = Shared.with_mutex(app.state, { mut s => (s.journal.clone(), s.library.clone()) })
+    let all = phos.store.load_places(app.config.dir)?
+    let out: Vec<phos.store.Place> = []
+    if !phos.moves.reaches(journal, all.moved) { return out }
+    for p in all.places {
+        let slug = phos.moves.today(journal, "${p.slug}/", all.moved).trim_matches("/")
+        if slug != "" && phos.view.category(lib, slug).is_none() { out.push(phos.store.Place { slug, place: p.place }) }
+    }
+    out
+}
+
 /// Puts the categories in another order. Each has its own place in its own file, so this takes several steps. The
 /// order is written down first, and a start after a crash finishes it.
-priv fn order(app: phos.server.App, wish: Order, at: Option<i64> = .None) -> LibraryBody needs { std.sys.Fs, std.sys.Stdio } fails { phos.Trouble } {
+priv fn order(app: phos.server.App, wish: Order, at: Option<i64> = .None) -> LibraryBody needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
     let photos = app.config.photos.clone()
-    let dir = app.config.dir.clone()
     Shared.with_mutex(app.desk, { mut _d => {
         let lib = Shared.with_mutex(app.state, { mut s => s.library.clone() })
-        let sorted: Vec<str> = []
-        for old in wish.slugs {
-            let slug = today_category(app, old, at) catch {
-                phos.Trouble { status, .. } if status == 404 => continue
-                _ => ?
-            }
-            if phos.view.category(lib, slug).is_some() && !sorted.contains(slug) { sorted.push(move slug) }
+        let sorted = still_there(app, lib, wish.slugs, at)?
+        if wish.over.slugs is .Some(seen) {
+            // As far as the sender knew them: another one may have come or gone since.
+            let then = still_there(app, lib, seen, at)?
+            let now: Vec<str> = [c.slug.clone() for c in lib.categories if then.contains(c.slug)]
+            let next: Vec<str> = [slug.clone() for slug in sorted if then.contains(slug)]
+            if now != then && now != next { fail trouble(409, "Your categories were put in another order somewhere else in the meantime, so nothing was changed. Look at the order they have now, then change it again if you still want to.") }
         }
         for c in lib.categories { if !sorted.contains(c.slug) { sorted.push(c.slug.clone()) } }
         // As the files have it now, because somebody may have changed one by hand. A damaged one has none, and nothing
@@ -935,21 +984,30 @@ priv fn order(app: phos.server.App, wish: Order, at: Option<i64> = .None) -> Lib
         for slug in sorted { was.push(phos.library.order_of(photos, slug)?) }
         phos.server.write_down(app)?
         let moved = Shared.with_mutex(app.state, { mut s => phos.moves.last(s.journal) })
-        phos.store.save_places(dir, phos.store.Places { moved, places: [phos.store.Place { slug: sorted[i].clone(), place: i.to_f64() + 1.0 } for i in 0..sorted.len()] })?
-        for i in 0..sorted.len() {
-            phos.library.put_place(photos, sorted[i], i.to_f64() + 1.0) catch {
+        // One that is away keeps the place that waits for it, and the others go around that.
+        let away = places_away(app)?
+        let places: Vec<phos.store.Place> = []
+        let next: f64 = 1.0
+        for slug in sorted {
+            while away.any({ p => p.place == next }) { next += 1.0 }
+            places.push(phos.store.Place { slug: slug.clone(), place: next })
+            next += 1.0
+        }
+        write_places(app, moved, places, away)?
+        for i in 0..places.len() {
+            phos.library.put_place(photos, places[i].slug, places[i].place) catch {
                 why => {
                     // Half an order is no order.
-                    put_back(app, moved, sorted, was, i)
+                    put_back(app, moved, [phos.store.Place { slug: sorted[k].clone(), place: was[k] } for k in 0..i], away)
                     fail why
                 }
             }
         }
-        forget_places(app)
+        forget_places(app, moved, away)
         Shared.with_mutex(app.state, { mut s => {
             // Only the order: photos may have finished developing since `lib` was read.
             for c in mut s.library.categories {
-                for i in 0..sorted.len() { if sorted[i] == c.slug { c.order = i.to_f64() + 1.0 } }
+                for p in places { if p.slug == c.slug { c.order = p.place } }
             }
             s.library.categories.sort_by { a, b => if a.order < b.order { .Less } else if a.order > b.order { .Greater } else { .Equal } }
             s.library_changed()
@@ -958,22 +1016,29 @@ priv fn order(app: phos.server.App, wish: Order, at: Option<i64> = .None) -> Lib
     library(app)
 }
 
-/// Goes back to the order before, in which the categories `sorted` had the places `was`. Only the first `n` have others
-/// by now.
-priv fn put_back(app: phos.server.App, moved: i64, sorted: Vec<str>, was: Vec<f64>, n: u64) needs { std.sys.Fs, std.sys.Stdio } {
+/// Goes back to the order before, in which those that have another place by now had the places `was`. `away` as in
+/// `forget_places`.
+priv fn put_back(app: phos.server.App, moved: i64, was: Vec<phos.store.Place>, away: Vec<phos.store.Place>) needs { std.sys.Fs, std.sys.Stdio } {
     try {
-        phos.store.save_places(app.config.dir, phos.store.Places { moved, places: [phos.store.Place { slug: sorted[i].clone(), place: was[i] } for i in 0..n] })?
-        for i in 0..n { phos.library.put_place(app.config.photos, sorted[i], was[i])? }
-        forget_places(app)
+        write_places(app, moved, was, away)?
+        for p in was { phos.library.put_place(app.config.photos, p.slug, p.place)? }
+        forget_places(app, moved, away)
     } catch {
         // The next start does the rest.
         phos.Trouble { message, .. } => phos.server.log(message),
     }
 }
 
-/// All places are written down. If this fails, the next start writes them once more.
-priv fn forget_places(app: phos.server.App) needs { std.sys.Fs } {
-    phos.store.save_places(app.config.dir, phos.store.Places {}) catch { phos.Trouble { .. } => {} }
+/// All places are written down but those of categories that are `away`. If this fails, the next start writes them once more.
+priv fn forget_places(app: phos.server.App, moved: i64, away: Vec<phos.store.Place>) needs { std.sys.Fs } {
+    write_places(app, moved, [], away) catch { phos.Trouble { .. } => {} }
+}
+
+/// Keeps the places that some categories are about to get, and those of the ones that are `away`.
+priv fn write_places(app: phos.server.App, moved: i64, next: Vec<phos.store.Place>, away: Vec<phos.store.Place>) needs { std.sys.Fs } fails { phos.Trouble } {
+    let places = next.clone()
+    for p in away { places.push(p.clone()) }
+    phos.store.save_places(app.config.dir, phos.store.Places { moved, places })?
 }
 
 /// `print` stands for the cover, when there is one in `wish`.
@@ -989,7 +1054,10 @@ priv fn edit_category(app: phos.server.App, name: str, at: Option<i64>, wish: Ca
         if wish.cover is .Some(asked) {
             let file = ""
             if asked != "" {
-                let id = today(app, asked, at)?
+                let id = today(app, asked, at) catch {
+                    phos.Trouble { status, .. } if status == 404 => ""
+                    _ => ?
+                }
                 for p in c.photos { if p.id == id { file = p.file.clone() } }
                 if file == "" { fail trouble(400, "The cover has to be a photo of this category.") }
                 let _same = meant_photo(app, asked, at, print)?
@@ -997,8 +1065,21 @@ priv fn edit_category(app: phos.server.App, name: str, at: Option<i64>, wish: Ca
             words.cover = .Some(move file)
         }
         let stale = take_words(app, slug)?
+        let now = known_category(app, slug)?
+        let left_out: Vec<str> = []
+        if written_since(now.name, words.name, wish.over.name) { words.name = .None; left_out.push("name") }
+        if written_since(now.description, words.description, wish.over.description) { words.description = .None; left_out.push("description") }
+        if words.cover is .Some(file) && wish.over.cover is .Some(seen) {
+            // The one that was the cover then may be gone, or in another category.
+            let was = if seen == "" { "" } else { today(app, seen, at) catch { phos.Trouble { .. } => "" } }
+            if !was.starts_with("$slug/") { was = "" }
+            let next = if file == "" { "" } else { "$slug/$file" }
+            if now.cover != was && now.cover != next { words.cover = .None; left_out.push("cover") }
+        }
         let _mine = take_words(app, slug, .Some(phos.library.edit_category(app.config.photos, slug, words)?))?
-        category_body(app, slug, stale)?
+        let done = category_body(app, slug, stale)?
+        done.left_out = move left_out
+        done
     } })
 }
 
@@ -1008,7 +1089,7 @@ priv fn upload(app: phos.server.App, name: str, at: Option<i64>, file: str, byte
         let category = today_category(app, name, at)?
         let _there = known_category(app, category)?
         let print = phos.develop.names_of(bytes).print
-        let id = phos.library.add_photo(app.config.photos, category, file, bytes, kept_names(app, category)?, was_called(app, category, file, bytes, print))?
+        let id = phos.library.add_photo(app.config.photos, category, file, bytes, kept_names(app, category)?, was_called(app, category, file, print))?
         // Listed even when its folder cannot be read right now. Developing finds out the rest.
         put_known(app, phos.library.stored(app.config.photos, id, print))
         let stale = look_into(app, [category.clone()], [id.clone()])
@@ -1018,22 +1099,33 @@ priv fn upload(app: phos.server.App, name: str, at: Option<i64>, file: str, byte
 }
 
 /// The photo that this very file became, when it arrived before and only the answer to that got lost. It may have
-/// moved on since.
+/// moved on since, or have got a name that it had here long ago. Fails when it was deleted since: whoever did that does
+/// not want it back.
 priv fn arrived(app: phos.server.App, name: str, at: Option<i64>, file: str, bytes: [u8]) -> Option<PhotoBody> needs { std.sys.Fs } fails { phos.Trouble } {
     Shared.with_mutex(app.desk, { mut _d => {
         let category = today_category(app, name, at)?
+        let print = phos.develop.names_of(bytes).print
         let (journal, lib) = Shared.with_mutex(app.state, { mut s => (s.journal.clone(), s.library.clone()) })
         let ids: Vec<str> = []
-        if phos.view.category(lib, category) is .Some(c) { for p in c.photos { if phos.library.is_named_after(p.file, file) { ids.push(p.id.clone()) } } }
-        for m in journal.moves {
-            if m.step == "planned" || m.at <= (at ?? std.i64.MAX) { continue }
-            if phos.library.is_named_after(m.from.strip_prefix("$name/") ?? "", file) { ids.push(phos.moves.today(journal, m.from, m.at - 1)) }
+        let others: Vec<str> = []
+        if phos.view.category(lib, category) is .Some(c) {
+            for p in c.photos {
+                if phos.library.is_named_after(p.file, file) { ids.push(p.id.clone()) }
+                else if p.source_bytes == bytes.len() { others.push(p.id.clone()) }
+            }
         }
-        let print = phos.develop.names_of(bytes).print
+        ids.append_move(move others)
+        let gone = false
+        for m in journal.moves {
+            if m.step == "planned" || m.at <= (at ?? std.i64.MAX) || m.print != print || !m.from.starts_with("$name/") { continue }
+            let now = phos.moves.today(journal, m.from, m.at - 1)
+            if now == "" { gone = true } else { ids.push(move now) }
+        }
         for id in ids {
             let p: Option<phos.Photo> = Shared.with_mutex(app.state, { mut s => s.photo(id) })
             if p is .Some(there) && phos.library.is_print(app.config.photos, there, print)? { return .Some(photo_body(app, id, false)?) }
         }
+        if gone { fail trouble(404, "It had arrived already, and was deleted since. Choose it again if you want it back.") }
         .None
     } })
 }
@@ -1059,10 +1151,35 @@ priv fn edit_photo(app: phos.server.App, name: str, at: Option<i64>, wish: Photo
         else if wish.focus_x is .Some(_) || wish.focus_y is .Some(_) {
             words.focus = .Some(.Own(percent(wish.focus_x ?? now.focus_x), percent(wish.focus_y ?? now.focus_y)))
         }
+        let left_out: Vec<str> = []
+        if written_since(now.title, words.title, wish.over.title) { words.title = .None; left_out.push("title") }
+        if written_since(now.description, words.description, wish.over.description) { words.description = .None; left_out.push("description") }
+        if words.priority is .Some(n) && wish.over.priority is .Some(was) && now.priority != n && now.priority != was {
+            words.priority = .None
+            left_out.push("priority")
+        }
+        // A point that Phos found is nobody's, and may be another one as soon as the photo is developed.
+        if words.focus is .Some(point) && wish.over.focus_own is .Some(own) && now.focus_own {
+            let same = own && is_at(now, wish.over.focus_x, wish.over.focus_y)
+            if point is .Own(x, y) && is_at(now, x, y) { same = true }
+            if !same { words.focus = .None; left_out.push("focus") }
+        }
         let _mine = take_words(app, category, .Some(phos.library.edit_photo(app.config.photos, id, words)?))?
-        photo_body(app, id, stale)?
+        let done = photo_body(app, id, stale)?
+        done.left_out = move left_out
+        done
     } })
 }
+
+/// Whether somebody has written something since the sender of a change began it: what is there `now` is neither what they
+/// have `seen` nor what they wish for.
+priv fn written_since(now: str, wish: Option<str>, seen: Option<str>) -> bool {
+    let .Some(next) = wish else { return false }
+    let .Some(was) = seen else { return false }
+    now.trim() != next.trim() && now.trim() != was.trim()
+}
+
+priv fn is_at(p: phos.Photo, x: f64, y: f64) -> bool { (p.focus_x - x).abs() < 0.01 && (p.focus_y - y).abs() < 0.01 }
 
 priv fn percent(x: f64) -> f64 { if x.is_nan() { 50.0 } else if x < 0.0 { 0.0 } else if x > 100.0 { 100.0 } else { x } }
 

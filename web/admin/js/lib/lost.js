@@ -1,5 +1,6 @@
-// What the owner typed about something that is gone: a photo, or another picture by now, or a part of the site. It cannot be
-// saved any more, so it is shown here to be copied, and stays until the owner lets it go.
+// What the owner typed and nothing can take any more: about a photo that is gone or another picture by now, about a part of the
+// site that is not there, or where somebody else has written since. It is shown here to be copied, and stays until the owner lets
+// it go.
 import { h } from './dom.js'
 import { store } from './store.js'
 import { button, sheet, toast } from './ui.js'
@@ -28,6 +29,6 @@ export const lostWords = () => h('ul', { class: 'lost' }, () => store.lost().map
 }))
 
 export const showLost = () => sheet({
-  title: 'Not saved', content: close => h('div', {}, h('p', { class: 'ui-sheet__text' }, () => (store.lost().length ? 'You changed this about something that is gone or replaced by now. Copy what you still need, then let it go.' : 'Nothing is left here.')), lostWords()),
+  title: 'Not saved', content: close => h('div', {}, h('p', { class: 'ui-sheet__text' }, () => (store.lost().length ? 'These changes of yours could not be saved. Copy what you still need, then let it go.' : 'Nothing is left here.')), lostWords()),
   actions: close => [button({ label: 'Close', onClick: close })],
 })

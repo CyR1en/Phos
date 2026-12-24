@@ -85,7 +85,8 @@ now.
 A photo or a folder that is merely gone, because somebody took it away or a disk is not there, has no entry. Its name
 and its `print` are in `gone`, and its places and its words wait for it. Nothing new gets a name that is in `gone`, or
 that the site, the draft, an earlier version, the words in a folder or an unfinished move still means. Only the
-same picture gets its name back, whatever its file is called now. When an earlier version, a `_meta.yaml` or a
+same picture gets its name back, whatever its file is called now. One that nobody had read before it went has no
+`print` that says so, and its name stays taken. When an earlier version, a `_meta.yaml` or a
 `_meta.damaged-1.yaml` cannot be read, nobody knows which names those are, and nothing is added or moved until it can
 be.
 
@@ -104,7 +105,8 @@ file it goes by the names.
 
 Documents and photos are written to a new file that then takes the place of the old one (`put_file` in
 `src/store.blood`). What takes several files is written down first: moves in `moves.json`, and in `order.json` the
-places of categories that their folders do not have yet. `src/crash_tests.blood` cuts the power before and after every single write, on a
+places of categories that their folders do not have yet. When such a folder is away, its place waits there, and the
+others are numbered around it. `src/crash_tests.blood` cuts the power before and after every single write, on a
 simulated disk, and lets the disk fail or run full at each of them, and checks that nothing is lost.
 `src/owner_tests.blood` lives through random days with Phos, in which folders go away and come back, files are
 exchanged and the power fails, and compares what Phos shows with what the owner did.
@@ -135,7 +137,9 @@ Saving, publishing, discarding and going back to a version need `If-Match` with 
 in front of it. Phos accepts every revision since the last real edit, so a photo that moved meanwhile is no
 conflict, but an edit in another window is one: the answer is 409 and nothing changes. Without the header it
 is 428. `If-Match: *` stands for whichever revision there is. It is for a script that has the site to itself,
-because it replaces or publishes edits that nobody asking for it has seen. The admin area never sends it.
+because it replaces or publishes edits that nobody asking for it has seen. The admin area never sends it. `by` in
+`GET /api/state` is the `X-Phos-Request` of the last edit, so a window that never got its answer can tell its own edit
+from one of another window. It is empty after a restart.
 
 Everything that names a photo or category can say as of when it means the name, with the `moved` of the library
 that the name came from in the header `X-Phos-Moved`. Phos then finds the photo wherever it is now. 404 means that
@@ -147,7 +151,13 @@ is meant.
 
 `PUT /api/draft` can have `chosen` beside the site: the photos that somebody chose since the window was opened, by
 their ids, and the `print` of each. A new place whose photo is gone or another picture by now stays empty, and the
-answer names the photo in `left_out`.
+answer names the photo in `left_out`. Each quote and each photo of a scene is a place of its own.
+
+Photos and categories have no revision, so a change to one of them says what its sender had in front of them when they
+began: `over` has the old value of every part that is to change. If the library has something else there by now, and not
+what is wished for either, that part stays as it is and the answer names it in `left_out`. For the order of the
+categories `over` has the order before, and when somebody has changed that since, the answer is 409. Without `over`,
+whatever comes last counts.
 
 An answer can get lost, so a request can be sent twice, by the browser or by the admin area. It does its work once.
 Each request that changes something has an id of its own in `X-Phos-Request`, and the same id for the same address
@@ -156,8 +166,9 @@ answers for ten minutes, 16 MB of them at most, and only in memory. A request th
 that is not remembered, and the same one can be tried again.
 
 After a restart Phos knows none of them. Then the revision still stops a second edit, and an upload with
-`X-Phos-Again: 1` answers with the photo that arrived the first time, if it did. Replacing a photo with the file
-that is there already changes nothing.
+`X-Phos-Again: 1` answers with the photo that arrived the first time, if it did, whatever that is called by now. When
+somebody has deleted it since, the answer is 404 and it stays deleted. Replacing a photo with the file that is there
+already changes nothing.
 
 Quotes, footer links and the photos of a scene have an `id`, like scenes and galleries, so that a window can say which
 one it means after another window has changed the list. What comes without one gets it when the document is tidied,

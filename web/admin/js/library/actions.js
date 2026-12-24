@@ -135,9 +135,10 @@ export async function deleteCategory({ slug }) {
 
 /// Shown at once, and kept whatever else the server answers until it has the new order too. `as` is as of when the names are meant.
 export function orderCategories(slugs, as = store.moved.peek()) {
+  const was = { slugs: store.library.peek().categories.map(c => c.slug) }
   store.arrange(slugs)
   // Written in full, so that it is never taken for a category called “order”.
-  saver.change('/api/categories/order', { slugs }, { wait: 0, method: 'put', moved: as, refused: () => store.arrange(null), took: (answer, more) => batch(() => { if (!more) store.arrange(null); store.setLibrary(answer) }) })
+  saver.change('/api/categories/order', { slugs }, { wait: 0, method: 'put', moved: as, was, refused: () => store.arrange(null), took: (answer, more) => batch(() => { if (!more) store.arrange(null); store.setLibrary(answer) }) })
 }
 
 export const moveMenu = (anchor, photos, then, as = store.moved.peek()) => menu(anchor, [

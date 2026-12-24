@@ -414,6 +414,16 @@ test "a photo that nobody saw is not chosen" {
         assert two.site.home.scenes[0].mobile[0].photo == "" && two.site.home.scenes[0].mobile[0].z == 3.0
         assert two.site.about.photo == "wedding/a.jpg" && two.site.home.hero.photos.len() == 3 && two.site.home.scenes[0].desktop[0].photo == "wedding/a.jpg"
         assert state(app).site.contact.seo.photo == ""
+        // Every quote and every frame is a place of its own, also in the same scene.
+        let shown = two.site.clone()
+        shown.home.words.items = [phos.Quote { id: "q1", quote: "Lovely", photo: "wedding/a.jpg" }]
+        let _first = save(app, "*", shown.clone())?
+        shown.home.words.items.push(phos.Quote { id: "q2", quote: "Quick", photo: "wedding/a.jpg" })
+        shown.home.scenes[0].desktop.push(phos.Layer { photo: "wedding/a.jpg", z: 4.0 })
+        let more = save(app, "*", shown.clone(), chosen)?
+        assert more.left_out == ["wedding/a.jpg"] && more.site.home.words.items[0].photo == "wedding/a.jpg" && more.site.home.words.items[1].photo == ""
+        assert more.site.home.scenes[0].desktop[0].photo == "wedding/a.jpg" && more.site.home.scenes[0].desktop[1].photo == "" && more.site.home.scenes[0].desktop[1].z == 4.0
+        assert state(app).site.home.words.items[1].photo == ""
         // Seen, it can be chosen, and the name counts as of what the window knows.
         let _lib = rescan(app)?
         chosen.insert("wedding/a.jpg", seen_as(app, "wedding/a.jpg")?)
@@ -429,6 +439,69 @@ test "a photo that nobody saw is not chosen" {
         let four = save(app, "*", site.clone(), chosen)?
         assert four.left_out == ["wedding/a.jpg"] && four.site.identity.share_photo == "" && four.site.about.photo == ""
     }
+}
+
+test "words are not saved over some that their sender has not seen" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        let _first = edit_photo(app, "cars/b.jpg", .None, PhotoPatch { title: .Some("Newer"), priority: .Some(5) })?
+        // Began when there was nothing yet. What nobody else has touched is saved all the same.
+        let old = PhotoLook { title: .Some(""), description: .Some(""), priority: .Some(0), focus_own: .Some(false) }
+        let one = edit_photo(app, "cars/b.jpg", .None, PhotoPatch { title: .Some("Older"), description: .Some("Mine"), priority: .Some(7), focus_x: .Some(20.0), focus_y: .Some(30.0), over: old.clone() })?
+        assert one.left_out == ["title", "priority"] && one.photo.title == "Newer" && one.photo.priority == 5 && one.photo.description == "Mine" && one.photo.focus_own
+        assert std.sys.Fs.read_text("/photos/cars/_meta.yaml")?.contains("title: Newer")
+        // The same once more, because the answer got lost: that is what they wished for.
+        assert edit_photo(app, "cars/b.jpg", .None, PhotoPatch { description: .Some(" Mine "), focus_x: .Some(20.0), focus_y: .Some(30.0), over: old.clone() })?.left_out.is_empty()
+        // Somebody else's point stays, and so it does when it should be left to Phos. One that Phos found is nobody's.
+        let other = PhotoPatch { focus_x: .Some(80.0), focus_y: .Some(30.0), over: old.clone() }
+        assert edit_photo(app, "cars/b.jpg", .None, other)?.left_out == ["focus"] && edit_photo(app, "cars/b.jpg", .None, PhotoPatch { focus_auto: true, over: old.clone() })?.left_out == ["focus"]
+        other.over = PhotoLook { focus_own: .Some(true), focus_x: 20.0, focus_y: 30.0 }
+        assert edit_photo(app, "cars/b.jpg", .None, other)?.photo.focus_x == 80.0
+        let _found = edit_photo(app, "cars/b.jpg", .None, PhotoPatch { focus_auto: true })?
+        assert edit_photo(app, "cars/b.jpg", .None, other)?.left_out.is_empty()
+        // Whoever has seen the newer words may change them, and so may whoever says nothing about it.
+        assert edit_photo(app, "cars/b.jpg", .None, PhotoPatch { title: .Some("Third"), over: PhotoLook { title: .Some("Newer") } })?.photo.title == "Third"
+        assert edit_photo(app, "cars/b.jpg", .None, PhotoPatch { title: .Some("Fourth") })?.photo.title == "Fourth"
+        // By hand, and nobody has looked since.
+        std.sys.Fs.write("/photos/cars/_meta.yaml", b"name: Motors\norder: 3\ncover: b.jpg\n")?
+        let c = edit_category(app, "cars", .None, CategoryPatch { name: .Some("Cars"), description: .Some("Fast"), over: CategoryLook { name: .Some("Autos"), description: .Some("") } })?
+        assert c.left_out == ["name"] && c.category.name == "Motors" && c.category.description == "Fast" && c.category.cover == "cars/b.jpg"
+        std.sys.Fs.write("/photos/cars/_meta.yaml", b"name: Motors\norder: 3\ncover: b.jpg\n")?
+        assert edit_category(app, "cars", .None, CategoryPatch { cover: .Some("cars/a.jpg"), over: CategoryLook { cover: .Some("") } })?.left_out == ["cover"]
+        // The cover that they saw has another name by now, or is in another category. Then nobody has chosen one since.
+        let then = now_of(app)
+        let _away = move_photo(app, "cars/b.jpg", .None, MoveTo { to: "wedding" })?
+        let last = edit_category(app, "cars", then, CategoryPatch { cover: .Some("cars/a.jpg"), over: CategoryLook { cover: .Some("cars/b.jpg") } })?
+        assert last.left_out.is_empty() && last.category.cover == "cars/a.jpg"
+        // One that was chosen and is gone is no cover of this category any more.
+        assert status_of(try edit_category(app, "cars", then, CategoryPatch { name: .Some("Cars"), cover: .Some("cars/b.jpg") })) == 400
+    }
+}
+
+test "a state says whose edit was the last" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        assert state(app).by == ""
+        let _saved = save(app, "*", state(app).site.clone(), Map.new(), "one")?
+        assert state(app).by == "one"
+        let _moved = move_photo(app, "cars/a.jpg", .None, MoveTo { to: "wedding" })?
+        assert state(app).by == "one"
+        assert publish(app, "*", "two")?.note == "" && state(app).by == "two"
+        let version = phos.store.versions("/config")[0].id.clone()
+        assert restore(app, "*", version, "three")?.by == "three"
+        assert discard(app, "*", "four")?.by == "four"
+        // Whoever gives no id is somebody else, too.
+        let _script = save(app, "*", state(app).site.clone())?
+        assert state(app).by == ""
+        let again = start()?
+        defer again.release()
+        assert state(again).by == ""
+    }
+    assert phos.repeat.id_of(asked("X-Phos-Request:  a-b \r\n")) == "a-b" && phos.repeat.id_of(asked("X-Phos-Request: ${"a".repeat(101)}\r\n")) == ""
 }
 
 test "a deletion asks again when it would take something else than it asked for" {
@@ -474,14 +547,16 @@ test "a file whose answer got lost is stored once" {
         assert first.photo.id == "cars/a-2.jpg" && first.photo.key == "" && first.photo.print == phos.develop.names_of(JPEG).print
         assert seen_as(app, "cars/a-2.jpg")? == first.photo.print
         assert (arrived(app, "cars", then, "a.jpg", JPEG)? ?? library_photo()).photo.id == "cars/a-2.jpg"
-        // Another file with that name has not arrived, nor has this one under another name or elsewhere.
-        assert arrived(app, "cars", then, "a.jpg", PNG)? is .None && arrived(app, "cars", then, "b.jpg", JPEG)? is .None
-        assert arrived(app, "wedding", then, "a.jpg", JPEG)? is .None
+        // Another file with that name has not arrived, nor has this one elsewhere. Its own name may be another one here.
+        assert arrived(app, "cars", then, "a.jpg", PNG)? is .None && arrived(app, "wedding", then, "a.jpg", JPEG)? is .None
+        assert (arrived(app, "cars", then, "b.jpg", JPEG)? ?? library_photo()).photo.id == "cars/a-2.jpg"
         // Somebody has moved it since.
         let _moved = move_photo(app, "cars/a-2.jpg", .None, MoveTo { to: "wedding" })?
         assert (arrived(app, "cars", then, "a.jpg", JPEG)? ?? library_photo()).photo.id == "wedding/a-2.jpg"
+        // It does not come back when somebody has deleted it since. Whoever chooses it after that means it.
         let _gone = drop_all(app, .None, Picked { photos: ["wedding/a-2.jpg"] })?
-        assert arrived(app, "cars", then, "a.jpg", JPEG)? is .None
+        assert status_of(try arrived(app, "cars", then, "a.jpg", JPEG)) == 404
+        assert arrived(app, "cars", now_of(app), "a.jpg", JPEG)? is .None
         // The same for a replacement, whatever picture the window saw before.
         let was = seen_as(app, "cars/b.jpg")?
         swap_in(app, PNG)?
@@ -489,6 +564,8 @@ test "a file whose answer got lost is stored once" {
         assert status_of(try replace(app, "cars/a.jpg", then, JPEG, was)) == 412
     }
 }
+
+priv fn seen_order(all: str) -> OrderLook { OrderLook { slugs: .Some(all.split(" ")) } }
 
 priv fn library_photo() -> PhotoBody { PhotoBody { photo: phos.Photo {}, at: 0, moved: 0, seen: Seen { run: "", n: 0 } } }
 
@@ -502,6 +579,12 @@ test "an order means the categories that its window showed" {
         for name in ["Dogs", "Wedding"] { let _new = add_category(app, NewCategory { name: name.clone() })? }
         assert slugs_of(order(app, Order { slugs: ["wedding", "cars"] }, then)?.library) == "cars dogs wedding"
         assert slugs_of(order(app, Order { slugs: ["wedding", "cars"] })?.library) == "wedding cars dogs"
+        // Nobody sorts them over an order that they have not seen. One that came or went since makes no difference.
+        assert status_of(try order(app, Order { slugs: ["dogs", "cars", "wedding"], over: seen_order("cars dogs wedding") })) == 409
+        assert slugs(app) == "wedding cars dogs"
+        let _new = add_category(app, NewCategory { name: "Cats" })?
+        assert slugs_of(order(app, Order { slugs: ["dogs", "cars", "wedding"], over: seen_order("wedding gone cars dogs") })?.library) == "dogs cars wedding cats"
+        assert slugs_of(order(app, Order { slugs: ["dogs", "cars", "wedding"], over: seen_order("wedding cars dogs") })?.library) == "dogs cars wedding cats"
     }
 }
 
@@ -740,6 +823,21 @@ test "a category gets its place when it is back" {
         std.sys.Fs.write("/photos/cars/_meta.yaml", std.bytes.of_str(words))?
         let _lib = rescan(app)?
         assert slugs(app) == "cars wedding dogs" && !(std.sys.Fs.exists("/config/order.json")?)
+        // The owner sorts the others while one is away. It still gets the place that waits for it, and nothing else has that.
+        std.sys.Fs.rename("/photos/dogs", "/photos/.away")?
+        let _lib = rescan(app)?
+        phos.store.save_places("/config", phos.store.Places { moved: library(app).moved, places: [phos.store.Place { slug: "dogs", place: 2.0 }] })?
+        let _sorted = order(app, Order { slugs: ["wedding", "cars"] })?
+        assert slugs(app) == "wedding cars" && std.sys.Fs.exists("/config/order.json")?
+        let _new = add_category(app, NewCategory { name: "Zebras" })?
+        // When that goes wrong half way, it goes back, and the place still waits.
+        std.sys.Fs.write("/photos/zebras/_meta.yaml", b"name: [")?
+        assert status_of(try order(app, Order { slugs: ["cars", "wedding", "zebras"] })) == 422
+        std.sys.Fs.write("/photos/zebras/_meta.yaml", b"name: Zebras\norder: 4\n")?
+        std.sys.Fs.rename("/photos/.away", "/photos/dogs")?
+        let _lib = rescan(app)?
+        assert slugs(app) == "wedding dogs cars zebras" && !(std.sys.Fs.exists("/config/order.json")?)
+        let _gone = drop_all(app, .None, Picked { category: "zebras" })?
         // One that was deleted meanwhile is not waited for.
         phos.store.save_places("/config", phos.store.Places { moved: library(app).moved, places: places.to_vec() })?
         let _gone = drop_all(app, .None, Picked { category: "wedding" })?
@@ -834,13 +932,20 @@ test "the very same picture gets its name back, whatever it is called now" {
         let app = start()?
         defer app.release()
         let _named = edit_photo(app, "cars/$odd", .None, PhotoPatch { title: .Some("Both") })?
-        // Nobody has read it yet, so the name has to be right.
+        // Nobody has read it yet, so nobody can say that this is the same. Another picture must not get its words.
         std.sys.Fs.remove("/photos/cars/$odd")?
         let _lib = rescan(app)?
-        assert upload(app, "cars", .None, odd, png)?.photo.title == "Both"
+        let apart = upload(app, "cars", .None, odd, png)?.photo.clone()
+        assert apart.title == "" && apart.id != "cars/$odd"
+        let _gone = drop_all(app, .None, Picked { photos: [apart.id.clone()] })?
+        std.sys.Fs.write("/photos/cars/$odd", png.to_vec())?
+        let _lib = rescan(app)?
         Shared.with_mutex(app.state, { mut s => { for c in mut s.library.categories { for p in mut c.photos { if p.file == odd { p.print = phos.develop.names_of(png).print } } } } })
         std.sys.Fs.remove("/photos/cars/$odd")?
-        assert upload(app, "cars", .None, "Another name.png", png)?.photo.id == "cars/$odd"
+        let then = now_of(app)
+        assert upload(app, "cars", then, "Another name.png", png)?.photo.id == "cars/$odd" && seen_as(app, "cars/$odd")? == phos.develop.names_of(png).print
+        // Also when only the answer to that got lost.
+        assert (arrived(app, "cars", then, "Another name.png", png)? ?? library_photo()).photo.title == "Both"
         // It is there, so this is one more. And it is a photo of its own in another category.
         assert upload(app, "cars", .None, "Another name.png", png)?.photo.id == "cars/Another name.png"
         assert upload(app, "wedding", .None, odd, png)?.photo.id == "wedding/${phos.library.file_name(odd)}"

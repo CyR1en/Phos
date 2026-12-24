@@ -10,6 +10,8 @@ pub struct State {
     pub revision: u64 = 1
     /// The revision that the last edit made. Later ones only followed photos to their new places.
     pub edited: u64 = 1
+    /// The id of the request that made it, see `phos.repeat`, or empty when nobody can say.
+    pub by: str = ""
     pub published_at: i64 = 0
     pub settings: phos.Settings = phos.Settings {}
     /// Newest first.
@@ -89,10 +91,11 @@ pub fn policy(extra: str) -> str {
     "default-src 'self'; script-src 'self'$more; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:$more; font-src 'self'; connect-src 'self'$more; media-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
 }
 
-/// Call when the words of the draft or the live site have changed.
-pub fn State.was_edited(mut s: State) {
+/// Call when the words of the draft or the live site have changed. `by` as in `State`.
+pub fn State.was_edited(mut s: State, by: str) {
     s.revision += 1
     s.edited = s.revision
+    s.by = by.clone()
 }
 
 /// Call after anything in the library has changed.

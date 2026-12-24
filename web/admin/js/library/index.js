@@ -1,7 +1,7 @@
 // The photo library: every photo on the light table, category by category. Also opens the galleries.
 import { h, signal, effect, untrack, onStop } from '../lib/dom.js'
 import { store, photoUrl } from '../lib/store.js'
-import { saver } from '../lib/saver.js'
+import { saver, shown } from '../lib/saver.js'
 import { CATEGORY_NAME, CATEGORY_TEXT } from '../lib/limits.js'
 import { button, iconButton, icon, toggle, toast, menu, sortable, sheet, limited, overNote } from '../lib/ui.js'
 import { lightTable, plural, picks } from './table.js'
@@ -54,11 +54,12 @@ function library(root, params) {
     h('p', { class: 'quiet' }, () => { const l = store.library(); return total(l) ? `${plural(total(l), 'photo')} in ${plural(l.categories.length, 'category', 'categories')}` : '' }))
 
   function categoryTop() {
-    const c = untrack(category), typed = signal(c.name), told = signal(c.description)
-    let before = c.name          // what Escape goes back to
+    // Without what still waits here: `shown` adds that.
+    const there = () => store.library().categories.find(c => c.slug === slug), typed = shown(categoryPath(slug), 'name', there), told = shown(categoryPath(slug), 'description', there)
+    let before = typed.peek()    // what Escape goes back to
     const put = more => saver.change(categoryPath(slug), more)
     const long = limited(typed, CATEGORY_NAME, 'category-name'), wide = limited(told, CATEGORY_TEXT, 'category-about')
-    const name = h('input', { class: 'lib__name head', value: c.name, 'aria-label': 'Name of the category', autocomplete: 'off', ...long.props, on: {
+    const name = h('input', { class: 'lib__name head', 'aria-label': 'Name of the category', autocomplete: 'off', ...long.props, on: {
       focus: () => { before = untrack(category)?.name ?? before },
       keydown: e => { if (e.key === 'Enter') name.blur(); if (e.key === 'Escape') { typed.set(before); name.value = before; put({ name: before }); name.blur() } },
       // A category always has a name: an empty field is never saved, and shows the last name again when left.
@@ -68,15 +69,10 @@ function library(root, params) {
     const about = h('textarea', { class: 'lib__about', rows: '1', placeholder: 'Describe these photos', 'aria-label': 'Description of the category', ...wide.props, on: {
       keydown: e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); about.blur() } },
       input: () => { told.set(about.value); put({ description: about.value.trim() }); fit() },
-    } }, c.description)
+    } })
     const fit = () => { about.style.height = 'auto'; about.style.height = `${about.scrollHeight}px` }
-    requestAnimationFrame(fit)
-    effect(() => {
-      const now = category()
-      if (!now) return
-      if (document.activeElement !== name) { name.value = now.name; typed.set(now.name) }
-      if (document.activeElement !== about) { about.value = now.description; told.set(now.description); requestAnimationFrame(fit) }
-    })
+    effect(() => { if (name.value !== typed()) name.value = typed() })
+    effect(() => { if (about.value !== told()) about.value = told(); requestAnimationFrame(fit) })
     return h('div', { class: 'lib__words', 'data-native-undo': true }, h('h1', { class: 'ui-hidden' }, () => category()?.name), name, overNote(long.over, 'category-nameo'), about, overNote(wide.over, 'category-abouto'),
       h('div', { class: 'lib__facts' }, () => {
         const now = category()

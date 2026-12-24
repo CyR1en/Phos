@@ -145,12 +145,12 @@ test "a change that waited is not passed by unseen" {
     assert j.strays.is_empty()
 }
 
-test "a picture is known by what is in it, and by its name only when nobody had read it" {
+test "a picture is known by what is in it, not by its name and length" {
     let all: Vec<Gone> = [Gone { name: "a/x.jpg", print: "0b" }, Gone { name: "a/y.jpg", print: "~7-99" }, Gone { name: "a/z.jpg", print: "0b" }, Gone { name: "a/", print: "" }]
-    assert was_called(all, "0b", 7, ["new.jpg"]) == ["x.jpg", "z.jpg"]
-    assert was_called(all, "0b", 7, ["z.jpg"]) == ["z.jpg", "x.jpg"]
-    assert was_called(all, "0c", 7, ["y.jpg"]) == ["y.jpg"] && was_called(all, "0c", 8, ["y.jpg"]).is_empty()
-    assert was_called(all, "0c", 7, ["x.jpg"]).is_empty()
+    assert was_called(all, "0b", ["new.jpg"]) == ["x.jpg", "z.jpg"]
+    assert was_called(all, "0b", ["z.jpg"]) == ["z.jpg", "x.jpg"]
+    // Nobody had read that one.
+    assert was_called(all, "0c", ["y.jpg"]).is_empty() && was_called(all, "0c", ["x.jpg"]).is_empty()
 }
 
 test "a name means what it meant when somebody read it" {

@@ -75,11 +75,17 @@ pub fn tidy(app: phos.server.App) needs { std.sys.Clock } {
     Shared.with_mutex(app.answers, { mut a => a.tidy(now) })
 }
 
+/// The id of a request, or empty when it has none that can be used.
+pub fn id_of(req: http.Request) -> str {
+    let id = (req.header("x-phos-request") ?? "").trim()
+    if id.len() > 100 { "" } else { id }
+}
+
 /// The answer to `req`: what `work` says, or what it said when the same request came before. Only for the owner, so that
 /// no stranger can fill the memory.
 pub fn once(app: phos.server.App, req: http.Request, work: || -> http.Response) -> http.Response needs { std.sys.Clock } {
-    let id = (req.header("x-phos-request") ?? "").trim()
-    if id == "" || id.len() > 100 || req.method() is .Get | .Head || !phos.api.signed_in(app, req) { return work() }
+    let id = id_of(req)
+    if id == "" || req.method() is .Get | .Head || !phos.api.signed_in(app, req) { return work() }
     let key = "$id ${std.text.from_utf8_lossy(req.path())}"
     loop {
         let now = phos.server.unix()
