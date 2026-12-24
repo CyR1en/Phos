@@ -111,11 +111,16 @@ were, and a picture of each, 20 pixels wide. So the import can tell which of two
 showed, that a folder is away, and whether `harbour.jpg` was saved from `harbour.tiff` or is another photo. Without that
 file it goes by the names.
 
-A file that is as long as the one in that list is the same photo. Any other one has to look like the small picture,
-which `unlike` in `src/legacy.blood` measures, and that can only be said once Phos has developed it. Until then it is
-`open` in the list of what 1.x showed, its places stay empty, and Phos looks again every five seconds while it develops.
-Nothing shows that could turn out to be another photo. If the folder that is open is called just as 1.x called it, its
-photos have a `?` in front of their names meanwhile, because they would show by their own.
+A folder is the one that 1.x showed when it has photos of that list, and a JPEG beside a TIFF is a copy of it when it
+shows the same. A file that is as long as the one in the list is the same photo. Any other one has to look like the
+small picture, which `unlike` in `src/legacy.blood` measures, and that can only be said once Phos has developed it.
+Until then it is `open` in the list of what 1.x showed, its places stay empty, and Phos looks again every five seconds
+while it develops. If the folder that is open is called just as 1.x called it, its photos have a `?` in front of their
+names meanwhile, because they would show by their own.
+
+Once the folder is known, its photos go by their names, as in 1.x. So a file that somebody exchanged after 1.x had
+read the folder for the last time takes the places of the one before. 1.x would have done the same after its next
+start. The log names such files.
 
 Documents and photos are written to a new file that then takes the place of the old one (`put_file` in
 `src/store.blood`). What takes several files is written down first: moves in `moves.json`, and in `order.json` the

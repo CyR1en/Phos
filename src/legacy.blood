@@ -826,8 +826,10 @@ priv enum Match {
 // every document follows as it does when a photo moves. Where more than one thing could be meant, nothing is
 // taken.
 //
-// A file that has the name of one that 1.x showed can be another picture. So a file counts when it is as long as the one in
-// the list of 1.x. Any other one is compared with the small picture in that list, once it is developed.
+// A folder that has the name of one that 1.x showed can be another one, and so can a file that was made from an AVIF, TIFF
+// or BMP. So a file counts when it is as long as the one in the list of 1.x. Any other one is compared with the small
+// picture in that list, once it is developed. In the right folder everything else goes by its name, as in 1.x: that
+// would show a file that somebody exchanged at its next start. See `exchanged`.
 
 /// Puts down what 1.x called everything in `lib`, on the first import. `lib` has the photos that Phos cannot read as
 /// well. Whatever comes later can be something new, so only `match_names` and `find_waiting` add to it.
@@ -1156,9 +1158,11 @@ pub fn find_waiting(mut j: phos.moves.Journal, lib: phos.Library, now: i64, list
             if n.from == folder { real = n.to.clone() }
             else if n.to != was && asked.contains(n.from) && !has(before, n) { phos.moves.note(mut j, was, if n.to == phos.moves.NOBODY { "" } else { n.to.clone() }, now) }
         }
-        if real == name { continue }
-        phos.moves.note(mut j, name, if real == phos.moves.NOBODY { "" } else { real.clone() }, now)
-        if real == phos.moves.NOBODY { unclear.push(slug) } else if real != folder { lines.push("The category \"$slug\" of the 1.x site is the folder \"${real.trim_matches("/")}\".") }
+        if real != name {
+            phos.moves.note(mut j, name, if real == phos.moves.NOBODY { "" } else { real.clone() }, now)
+            if real == phos.moves.NOBODY { unclear.push(slug) } else if real != folder { lines.push("The category \"$slug\" of the 1.x site is the folder \"${real.trim_matches("/")}\".") }
+        }
+        if exchanged(lib, j, list, real) is .Some(line) { lines.push(line) }
     }
     // Then photos that were saved in another format.
     all = std.mem.take(mut j.waiting)
@@ -1244,14 +1248,26 @@ priv fn listed_now(j: phos.moves.Journal, list: Shown) -> Map<str, Listed> {
     out
 }
 
+/// Says which photos of `lib`, or of its folder `within`, have other files than 1.x had read last, in a line for the log.
+priv fn exchanged(lib: phos.Library, j: phos.moves.Journal, list: Shown, within: str = "") -> Option<str> {
+    let known = listed_now(j, list)
+    let others: Vec<str> = []
+    for c in lib.categories {
+        if within != "" && within != "${c.slug}/" { continue }
+        for p in c.photos { if !phos.library.is_unread(p.file) && known.get_view(p.id) is .Some(one) && one.bytes != p.source_bytes { others.push(p.id.clone()) } }
+    }
+    if others.is_empty() { return .None }
+    .Some("${counted(others.len(), "photo")} changed after 1.x had read the photos folder for the last time: ${some_of(others)}. Phos shows ${if others.len() == 1 { "it as it is" } else { "them as they are" }} now, as 1.x would have done after its next start.")
+}
+
 priv fn has(names: Vec<phos.moves.OldName>, one: phos.moves.OldName) -> bool {
     for n in names { if n.from == one.from && n.to == one.to && n.at == one.at { return true } }
     false
 }
 
-/// What is still open after an import, in lines for the log. `lib` has the photos that Phos cannot read as well. Nobody
-/// has to save those in `done` again: they have a copy, or none would be taken for them.
-pub fn open_ends(site: phos.Site, lib: phos.Library, done: Vec<str> = [], j: phos.moves.Journal = phos.moves.Journal {}) -> Vec<str> {
+/// What is still open after an import, or worth a look, in lines for the log. `lib` has the photos that Phos cannot read as
+/// well. Nobody has to save those in `done` again: they have a copy, or none would be taken for them.
+pub fn open_ends(site: phos.Site, lib: phos.Library, done: Vec<str> = [], j: phos.moves.Journal = phos.moves.Journal {}, list: Shown = Shown {}) -> Vec<str> {
     let here = phos.moves.ids_of(lib)
     let slugs: Set<str> = Set.new<str>()
     let folders: Map<str, Vec<str>> = Map.new()
@@ -1299,6 +1315,7 @@ pub fn open_ends(site: phos.Site, lib: phos.Library, done: Vec<str> = [], j: pho
     if !due.is_empty() {
         lines.push("${counted(due.len(), "photo")} in the photos folder ${if due.len() == 1 { "is an" } else { "are" }} AVIF, TIFF or BMP file${if due.len() == 1 { "" } else { "s" }}, which 1.x showed and Phos cannot read: ${some_of(due)}. Save each one as a JPEG with the same name in the same folder, such as \"${free_name(due[0], here, missing, j)}\". Then it shows again, also where the site named the old file. See docs/upgrading.md.")
     }
+    if exchanged(lib, j, list) is .Some(line) { lines.push(line) }
     lines
 }
 

@@ -237,7 +237,7 @@ priv fn take_in(mut s: phos.Site, mut j: phos.moves.Journal, lib: phos.Library, 
     let _any = phos.moves.catch_up(mut s, j)
     let done = unread_in(lib)
     for w in j.waiting { done.retain { id => id != w.name } }
-    for one in open_ends(s, lib, done, j) { lines.push(one.clone()) }
+    for one in open_ends(s, lib, done, j, list) { lines.push(one.clone()) }
     lines
 }
 
@@ -688,6 +688,30 @@ test "a folder is known again by its photos, also when they were copied or saved
         // Nobody else gets the names that it had, whether they are there or not.
         let kept = phos.moves.known_to_1x(j)
         assert "$there ${kept[0].files.len()}" == "$there 3" && (kept[0].to == "cars/" || !known)
+    }
+}
+
+test "a photo whose file somebody exchanged is shown under its name, and the log says so" {
+    let list = list_of(shelf(["cars:a=10@1 b=20@2 c.tiff=90@3", "sea:d=30@1"]))
+    for (there, told) in [
+        ("cars:a=10@50 b=20@50 new=7@60", ""),        // the same files, copied
+        ("cars:a=11@50 b=20@2 c.tiff=91@50", "1 photo changed after 1.x had read the photos folder for the last time: cars/a.jpg. Phos shows it as it is now"),
+        ("cars:a=11@200 b=21@200", "2 photos changed after 1.x had read the photos folder for the last time: cars/a.jpg, cars/b.jpg. Phos shows them as they are now"),
+        ("Cars:a=11@50 b=20@2", "1 photo changed after 1.x had read the photos folder for the last time: Cars/a.jpg."),
+    ] {
+        let lib = shelf([there.clone(), "sea:d=30@1"])
+        let j = phos.moves.Journal {}
+        let s = hung("cars/a.jpg", "")
+        let said = [line.clone() for line in take_in(mut s, mut j, lib, list) if line.contains(" changed after ")]
+        assert hanging(s) == "${lib.categories[0].slug}/a.jpg |"
+        assert "$there ${said.is_empty()}" == "$there ${told == ""}" && (told == "" || (said.len() == 1 && said[0].starts_with(told)))
+        // The folder is away at first.
+        let k = phos.moves.Journal {}
+        let t = hung("cars/a.jpg", "")
+        for line in take_in(mut t, mut k, shelf(["sea:d=30@1"]), list) { assert !line.contains(" changed after ") }
+        let found = [line.clone() for line in find_waiting(mut k, lib, 50, list) if line.contains(" changed after ")]
+        assert "$there ${std.text.join(found, " / ")}" == "$there ${std.text.join(said, " / ")}"
+        assert find_waiting(mut k, lib, 60, list).is_empty()
     }
 }
 

@@ -75,7 +75,7 @@ pub fn prepare(move config: phos.config.Config) -> App
         let done: Vec<str> = []
         for c in all.categories { for p in c.photos { if phos.library.is_unread(p.file) { done.push(p.id.clone()) } } }
         for w in journal.waiting { done.retain { id => id != w.name } }
-        for line in phos.legacy.open_ends(live, all, done, journal) { log(line) }
+        for line in phos.legacy.open_ends(live, all, done, journal, list) { log(line) }
     }
     if phos.store.file_if_missing(config.dir, journal, mut live) { news = true }
     if draft is .Some(d) {
