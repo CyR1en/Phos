@@ -113,6 +113,9 @@ main:where(:not(:has(>.hero,>[class*=cover]))){padding-top:clamp(7rem,14vh,9rem)
 }
 @keyframes lamp{from{--lamp:0}}
 
+/* Set for a moment by main.js, when a page comes back from the browser's cache. */
+html[data-back] *,html[data-back] ::before,html[data-back] ::after{animation-timeline:auto!important;view-timeline:none!important;scroll-timeline:none!important}
+
 /* Going from page to page is a short dissolve, like one slide after another. */
 @view-transition{navigation:auto}
 ::view-transition-group(*){animation-duration:.55s;animation-timing-function:var(--ease-in-out)}

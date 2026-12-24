@@ -22,4 +22,14 @@ export function start() {
   if (document.querySelector('[data-view], [data-gallery=wall]')) import('./viewer.js').then(m => m.default(document)).catch(report)
 }
 
+// A page that comes back from the browser's cache has lost its scroll timelines in Safari 27: nothing on it follows
+// the scroll any more. base.css takes them away for a moment, and the browser makes new ones. Others keep theirs.
+addEventListener('pageshow', e => {
+  if (!e.persisted || !('GestureEvent' in window)) return
+  const root = document.documentElement
+  root.toggleAttribute('data-back', true)
+  root.getBoundingClientRect()
+  root.toggleAttribute('data-back', false)
+})
+
 start()
