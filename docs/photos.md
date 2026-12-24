@@ -26,7 +26,9 @@ words into the `_meta.yaml` there if you want them, and look for new photos. You
 site again. Empty `.trash/` yourself when you need the space.
 
 Phos can be stopped at any moment, even by a power cut. When it starts again it finishes a move or takes it
-back. If a folder is away in the middle of a move, it does that when the folder is back.
+back. If one of the two folders is away by then, the photo stays in the other one. What is still in the first is not
+shown, and goes when the folder is back. When Phos moves or deletes a photo and may not take the old file away, it does
+not show that file any more either, and removes it as soon as it may.
 
 Unfinished uploads are in `.phos/` in the photos folder, and Phos clears them away when it starts. It leaves every
 other hidden file alone, because that may be yours. So after a power cut you may find one such as

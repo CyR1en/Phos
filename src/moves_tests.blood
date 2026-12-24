@@ -122,10 +122,9 @@ test "what 1.x called things outlives the entries that are dropped" {
 }
 
 test "a change that waited is not passed by unseen" {
-    // `a/x.jpg` was on its way to `b` when the power went, and then the folder `b` was away.
     let waits = Move { at: 5, from: "a/x.jpg", to: "b/x.jpg" }
     let j = listed([waits.clone()])
-    assert last(j) == 0 && held(j) == ["a/x.jpg", "b/x.jpg"]
+    assert last(j) == 0 && held(j) == ["a/x.jpg"]
     // Something else happened meanwhile, and a document followed that.
     j.moves.push(moved(8, "c/z.jpg", "d/z.jpg"))
     let site = phos.Site {}
@@ -134,14 +133,24 @@ test "a change that waited is not passed by unseen" {
     assert site.home.hero.photos == ["a/x.jpg", "d/z.jpg"] && site.moved == 8
     let old = phos.Site {}
     old.home.hero.photos = ["a/x.jpg", "c/z.jpg"]
-    // The folder is back.
-    settle(mut j, Move { at: 5, from: "a/x.jpg", to: "b/x.jpg", step: "moved", left: "0a" }, 7)
+    settle(mut j, Move { at: 5, from: "a/x.jpg", to: "b/x.jpg", step: "done" }, 7)
     assert j.moves.len() == 2 && j.moves[1].at == 9 && j.moves[1].from == "a/x.jpg" && last(j) == 9
     assert catch_up(mut site, j) && site.home.hero.photos == ["b/x.jpg", "d/z.jpg"]
     assert catch_up(mut old, j) && old.home.hero.photos == ["b/x.jpg", "d/z.jpg"]
-    // Its words are where they belong now. That is no news for any document.
-    settle(mut j, Move { at: 9, from: "a/x.jpg", to: "b/x.jpg", step: "done" }, 7)
-    assert j.moves[1].at == 9 && j.moves[1].step == "done" && held(j).is_empty()
+    assert held(j).is_empty()
+    // What it left behind keeps its name, until the category goes as a whole.
+    j.strays = [Stray { name: "a/x.jpg", print: "0b", to: "b/x.jpg" }, Stray { name: "a/y.jpg", left: "0a" }]
+    assert held(j) == ["a/x.jpg", "a/y.jpg"] && hidden(j).len() == 1 && hidden(j).contains("a/x.jpg")
+    add(mut j, moved(10, "a/", ""))
+    assert j.strays.is_empty()
+}
+
+test "a picture is known by what is in it, and by its name only when nobody had read it" {
+    let all: Vec<Gone> = [Gone { name: "a/x.jpg", print: "0b" }, Gone { name: "a/y.jpg", print: "~7-99" }, Gone { name: "a/z.jpg", print: "0b" }, Gone { name: "a/", print: "" }]
+    assert was_called(all, "0b", 7, ["new.jpg"]) == ["x.jpg", "z.jpg"]
+    assert was_called(all, "0b", 7, ["z.jpg"]) == ["z.jpg", "x.jpg"]
+    assert was_called(all, "0c", 7, ["y.jpg"]) == ["y.jpg"] && was_called(all, "0c", 8, ["y.jpg"]).is_empty()
+    assert was_called(all, "0c", 7, ["x.jpg"]).is_empty()
 }
 
 test "a name means what it meant when somebody read it" {
@@ -155,12 +164,4 @@ test "a name means what it meant when somebody read it" {
     for id in ["a/x.jpg", "a/y.jpg", "c/1.jpg", "d/1.jpg"] { let _ = ids.insert(id.clone()) }
     let now = renamed(ids, j, 0)
     assert now.len() == 2 && now.contains("b/x.jpg") && now.contains("d/1.jpg")
-}
-
-test "a picture is known by what is in it, and by its name only when nobody had read it" {
-    let all: Vec<Gone> = [Gone { name: "a/x.jpg", print: "0b" }, Gone { name: "a/y.jpg", print: "~7-99" }, Gone { name: "a/z.jpg", print: "0b" }, Gone { name: "a/", print: "" }]
-    assert was_called(all, "0b", 7, ["new.jpg"]) == ["x.jpg", "z.jpg"]
-    assert was_called(all, "0b", 7, ["z.jpg"]) == ["z.jpg", "x.jpg"]
-    assert was_called(all, "0c", 7, ["y.jpg"]) == ["y.jpg"] && was_called(all, "0c", 8, ["y.jpg"]).is_empty()
-    assert was_called(all, "0c", 7, ["x.jpg"]).is_empty()
 }

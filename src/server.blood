@@ -32,7 +32,7 @@ pub fn prepare(move config: phos.config.Config) -> App
     if follows { phos.moves.follow(mut known, journal, opened.library_moved) }
     forget(mut known, lost(config.cache, known))
     forgive(mut known)
-    let library = try { phos.library.scan(config.photos, known)? } catch {
+    let library = try { phos.library.scan(config.photos, known, phos.moves.hidden(journal))? } catch {
         phos.Trouble { message, .. } => {
             log(message)
             known.clone()
@@ -137,40 +137,44 @@ priv fn ensure_dir(path: str, name: str) needs { std.sys.Fs } fails { phos.Troub
     }
 }
 
-/// Finishes or takes back every change of place that a crash interrupted, or that waits for the photos to come
-/// back. True when `journal` is another one after that.
+/// Finishes or takes back every change of place that a crash interrupted, and clears away what earlier ones had to
+/// leave behind. True when `journal` is another one after that.
 pub fn settled(config: phos.config.Config, mut journal: phos.moves.Journal) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let news = false
+    let left: Vec<phos.moves.Stray> = []
+    for s in journal.strays {
+        let rest = s.clone()
+        if !phos.library.clear(config.photos, mut rest) { left.push(rest.clone()) }
+        if rest != s { news = true }
+    }
+    if left.len() != journal.strays.len() { news = true }
+    journal.strays = move left
     let all = journal.moves.clone()
     for m in all {
         if m.step == "done" { continue }
-        let one = m.clone()
+        let now = std.sys.Clock.wall().ns / 1_000_000
         match phos.library.recover(config.photos, m) {
-            .Done => {
+            .Done(rest) => {
+                let one = m.clone()
                 one.step = "done"
-                one.left = ""
+                phos.moves.settle(mut journal, one, now)
+                if rest is .Some(s) { journal.strays.push(s.clone()) }
             }
-            .Moved(mark) => {
-                one.step = "moved"
-                one.left = mark
-            }
-            .Undone => {
-                news = true
+            .Undone(rest) => {
                 journal.moves.retain { x => x.at != m.at }
-                // Something may have followed that already.
-                if m.step == "decided" && m.to != "" { phos.moves.note(mut journal, m.to, m.from, std.sys.Clock.wall().ns / 1_000_000) }
+                // Something may have followed that already, and nothing may be further than the journal.
+                if m.step != "planned" { phos.moves.note(mut journal, if m.to == "" { m.from } else { m.to }, m.from, now) }
+                if rest is .Some(s) { journal.strays.push(s.clone()) }
                 log("moving ${m.from} was interrupted, so it is back where it was")
-                continue
             }
             .Unclear => {
-                log("moving ${m.from} was interrupted, and Phos cannot look at all the places where it may be now. Perhaps the photos are away. Phos tries again when it starts and when you look for new photos.")
+                log("deleting ${m.from} was interrupted, and it is neither in the photos folder nor in the trash. Perhaps the photos are away. Phos looks again when it starts and when you look for new photos.")
                 continue
             }
         }
-        if one.step == m.step && one.left == m.left { continue }
-        phos.moves.settle(mut journal, one, std.sys.Clock.wall().ns / 1_000_000)
         news = true
     }
+    for s in journal.strays { if s.print != "" { log("${s.name} is left over from a change and is no photo any more. Phos does not show it, and removes it as soon as its folder is there and Phos may do that.") } }
     news
 }
 

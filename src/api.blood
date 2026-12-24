@@ -784,7 +784,7 @@ priv fn look_again(app: phos.server.App) needs { std.sys.Fs, std.sys.Clock, std.
     phos.server.forgive(mut known)
     // Here as well, so that from now on a photo with a key is one that has its files.
     Shared.with_mutex(app.state, { mut s => phos.server.forget(mut s.library, gone) })
-    let fresh = phos.library.scan(app.config.photos, known)?
+    let fresh = phos.library.scan(app.config.photos, known, phos.moves.hidden(journal))?
     take_notice(app, known, fresh)
     Shared.with_mutex(app.state, { mut s => {
         if s.waiting() == 0 { s.developed = 0 }
@@ -815,11 +815,11 @@ priv fn look_out(app: phos.server.App) needs { std.sys.Fs, std.sys.Clock, std.sy
 /// Reads some folders again, for example after a photo came or went. True when somebody had changed them by
 /// hand as well; the photos in `but` are no news. Call with the desk held.
 priv fn look_into(app: phos.server.App, slugs: Vec<str>, but: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Stdio } {
-    let known = Shared.with_mutex(app.state, { mut s => s.library.clone() })
+    let (known, hidden) = Shared.with_mutex(app.state, { mut s => (s.library.clone(), phos.moves.hidden(s.journal)) })
     let stale = false
     for slug in slugs {
         try {
-            let fresh = phos.library.scan_category(app.config.photos, slug, known)?
+            let fresh = phos.library.scan_category(app.config.photos, slug, known, hidden)?
             if phos.view.category(known, slug) is .Some(was) {
                 if !phos.library.same_look(fresh, was, but) { stale = true }
                 take_notice(app, phos.Library { categories: [was.to_owned()] }, phos.Library { categories: [fresh.clone()] })
@@ -1283,10 +1283,12 @@ priv fn relocate(app: phos.server.App, steps: Vec<Step>, temp: str = "", fresh: 
     try {
         for one in steps {
             let m = phos.moves.plan(plan, one.from, one.to, one.bin, std.sys.Clock.wall().ns / 1_000_000)
+            m.fresh = fresh.clone()
             if !m.from.ends_with("/") {
                 m.print = phos.library.print_now(photos, known_photo(app, m.from)?)
+                // Without it nobody could tell after a crash which picture is where.
+                if m.print == "" { fail trouble(500, "Phos could not ${phos.library.doing(m)}, because it cannot read that file right now. Try again.") }
                 m.left = phos.library.mark_of_words(photos, m.from)?
-                m.fresh = fresh.clone()
             }
             plan.moves.push(m.clone())
             mine.push(move m)
@@ -1301,57 +1303,51 @@ priv fn relocate(app: phos.server.App, steps: Vec<Step>, temp: str = "", fresh: 
     // Every photo gets its next name first. Then all of it is decided in one step, and the old names go.
     let trouble: Option<phos.Trouble> = .None
     let decided = before.clone()
-    let ready: Vec<phos.moves.Move> = []
+    let begun: Vec<phos.moves.Move> = []
     for m in mine {
         if trouble.is_some() {
             if m.bin != "" { phos.library.close_trash(photos, m.bin) }
             continue
         }
+        let one = m.clone()
         try {
             phos.library.begin(photos, m, temp)?
-            let one = m.clone()
             one.step = "decided"
             decided.moves.push(one.clone())
-            ready.push(move one)
         } catch { why => { trouble = .Some(why) } }
+        begun.push(move one)
     }
-    if !ready.is_empty() {
+    if decided.moves.len() > before.moves.len() {
         phos.store.save_moves(app.config.dir, decided) catch {
             why => {
-                for m in ready { phos.library.take_back(photos, m, temp) }
-                ready = []
+                for m in mut begun { m.step = "planned" }
                 trouble = .Some(why)
             }
         }
     }
     let after = before.clone()
-    let stuck = false
-    for m in ready {
-        // One that cannot leave keeps those after it where they are.
-        if stuck {
-            phos.library.take_back(photos, m, temp)
-            continue
-        }
-        try {
-            let one = m.clone()
-            one.left = phos.library.finish(photos, m, temp)?
-            one.step = if one.left == "" { "done" } else { "moved" }
-            phos.moves.add(mut after, one)
-        } catch {
-            why => {
-                stuck = true
-                if trouble is .None { trouble = .Some(why) }
+    let far: u64 = 0
+    for m in begun {
+        match phos.library.recover(photos, m, temp) {
+            .Done(rest) => {
+                far += 1
+                let one = m.clone()
+                one.step = "done"
+                phos.moves.add(mut after, one)
+                if rest is .Some(s) { after.strays.push(s.clone()) }
             }
+            .Undone(rest) => {
+                if rest is .Some(s) { after.strays.push(s.clone()) }
+                if trouble is .None { trouble = .Some(phos.Trouble { status: 500, message: "Phos could not ${phos.library.doing(m)}, because its new place is not there any more. Try again." }) }
+            }
+            // It cannot come back from the trash right now. That is tried again as long as the entry is there.
+            .Unclear => after.moves.push(m.clone()),
         }
-    }
-    if after.moves.len() == before.moves.len() {
-        // Nothing has changed. If this cannot be written down now, the next start sees it.
-        phos.store.save_moves(app.config.dir, before) catch { phos.Trouble { .. } => {} }
-        if move trouble is .Some(why) { fail why }
-        return ""
     }
     adopt(app, after)
-    if trouble is .Some(why) { why.message.clone() } else { "" }
+    let .Some(why) = move trouble else { return "" }
+    if far == 0 { fail why }
+    why.message.clone()
 }
 
 /// Takes `journal` in, and lets every document follow what is new in it. That has happened, so nothing here may

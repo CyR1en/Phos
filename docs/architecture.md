@@ -60,13 +60,18 @@ A photo that moves gets its new name first and loses the old one last:
 
 1. The entry in the list is `planned`. The photo gets its new name beside the old one, and a copy of its words.
 2. The entry is `decided`. From here on it has happened. The old name goes, and the words in the old folder.
-3. The entry is `done`, or `moved` as long as the words could not be taken out.
+3. The entry is `done`.
 
 After a crash the next start takes back what was only planned and finishes what was decided. Somebody may have
 changed the files since, so it looks which picture is where. When the photo is in one of the two places only, that
-is where it stays. No file goes away that is not somewhere else as well, and one that Phos does not know is left
-alone. As long as one of the folders cannot be looked at, the entry waits. A planned one goes to the end of the list
-once it is settled, because documents may have followed later ones already.
+is where it stays, also when the other one cannot be looked at. No file goes away that is not somewhere else as well,
+and one that Phos does not know is left alone. Only a category that is neither in the photos nor in the trash waits.
+Its entry goes to the end of the list once it is settled, because documents may have followed later ones already.
+
+So a photo is always in one place. What Phos could not take away in the other one, because its folder is away or may
+not be changed, is in `strays`. Nobody sees such a file, nothing else gets its name, and Phos removes it as soon as it
+can: it tries when it starts and when somebody looks for new photos. If it is the last one of that picture by then, it
+goes to the trash.
 
 When the list or a document that followed it cannot be written, for example because the disk is full, Phos shows the
 site all the same and tries again every few seconds. Until it has worked, nothing else is changed.

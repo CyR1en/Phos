@@ -380,7 +380,7 @@ priv fn relocate(root: str, from: str, to: str) -> str needs { std.sys.Fs, std.s
     let m = planned(root, from, next, bin)?
     begin(root, m, "")?
     m.step = "decided"
-    assert finish(root, m, "")? == ""
+    assert recover(root, m) is .Done(.None)
     if to == "" { bin } else { next }
 }
 
@@ -476,7 +476,8 @@ test "a cover that leaves gives its place back, and a renamed one keeps it" {
         let m = planned(root, "wedding/sample-03.jpeg", next, bin)?
         m.fresh = print_at(root, temp)
         begin(root, m, temp)?
-        assert finish(root, m, temp)? == ""
+        m.step = "decided"
+        assert recover(root, m, temp) is .Done(.None)
         assert scan(root, phos.Library {})?.categories[0].cover == "wedding/sample-03.png"
         assert std.sys.Fs.read_text(std.path.join(root, bin))? == "photo sample-03.jpeg"
         let _bin = relocate(root, "wedding/sample-03.png", "")?
@@ -529,22 +530,33 @@ test "what has happened is never taken back, whatever has the old name by now" {
         let root = t.path()
         sample(root)?
         let before = meta_text(root, "wedding")?
+        let mark = mark_of_words(root, "wedding/sample-01.jpg")?
         let next = relocate(root, "wedding/sample-01.jpg", "golden_hour")?
         // As if the old _meta.yaml could not be written then.
         put_file(std.path.join(root, "wedding"), "_meta.yaml", before)?
-        let m = phos.moves.Move { from: "wedding/sample-01.jpg", to: next.clone(), step: "moved", left: mark_of(words_of(std.path.join(root, "golden_hour"), "sample-01.jpg")?) }
+        let left = phos.moves.Stray { name: "wedding/sample-01.jpg", print: print_at(root, next), left: mark, to: next.clone() }
         put_file(std.path.join(root, "wedding"), "sample-01.jpg", "a stranger")?
-        assert recover(root, m) is .Done
+        assert cleared(root, left)
         assert std.sys.Fs.read_text(std.path.join(root, "wedding/sample-01.jpg"))? == "a stranger"
         assert std.sys.Fs.read_text(std.path.join(root, next))? == "photo sample-01.jpg"
         assert !meta_text(root, "wedding")?.contains("Outdoor") && meta_text(root, "golden_hour")?.contains("Outdoor")
         // Words that somebody wrote for the other one are not those.
         put_file(std.path.join(root, "wedding"), "_meta.yaml", "photos:\n  sample-01.jpg:\n    title: Stranger\n")?
-        assert recover(root, m) is .Done && meta_text(root, "wedding")?.contains("Stranger")
-        // Moved on since, it has happened all the same.
-        let _on = relocate(root, next, "wedding")?
-        assert recover(root, m) is .Done
+        assert cleared(root, left) && meta_text(root, "wedding")?.contains("Stranger")
+        // As long as nobody can read them it waits.
+        put_file(std.path.join(root, "wedding"), "_meta.yaml", "photos: [\n")?
+        assert !cleared(root, left) && meta_text(root, "wedding")? == "photos: [\n"
+        // Once the old file is gone, one that is put there again is meant, even the same picture.
+        put_file(std.path.join(root, "wedding"), "sample-01.jpg", "photo sample-01.jpg")?
+        left.print = ""
+        put_file(std.path.join(root, "wedding"), "_meta.yaml", before)?
+        assert cleared(root, left) && print_at(root, "wedding/sample-01.jpg") == print_at(root, next) && !meta_text(root, "wedding")?.contains("Outdoor")
     }
+}
+
+priv fn cleared(root: str, s: phos.moves.Stray) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let one = s.clone()
+    clear(root, mut one)
 }
 
 /// What a crash left behind, and what somebody did to the files before the next start.
@@ -564,7 +576,11 @@ priv fn recovered(to: str, step: str, then: Then) -> str needs { std.sys.Host } 
     let place = if to == "" { bin.clone() } else { to.clone() }
     if !(then is .Nothing) { begin(root, m, "")? }
     match then {
-        .Finished => { let _left = finish(root, m, "")? }
+        .Finished => {
+            let n = m.clone()
+            n.step = "decided"
+            let _how = recover(root, n)
+        }
         // As long as the photo, so only what is in it tells.
         .OtherAtOld => {
             std.sys.Fs.remove(std.path.join(root, old))?
@@ -580,7 +596,7 @@ priv fn recovered(to: str, step: str, then: Then) -> str needs { std.sys.Host } 
         .TrashEmptied => std.sys.Fs.rename(std.path.join(root, TRASH), std.path.join(root, ".emptied"))?,
         _ => {}
     }
-    let how = match recover(root, m) { .Done => "done", .Moved(_) => "moved", .Undone => "undone", .Unclear => "unclear" }
+    let how = match recover(root, m) { .Done(.None) => "done", .Undone(.None) => "undone", _ => "unclear" }
     "$how: ${found(root, old)}, ${found(root, place)}"
 }
 
@@ -619,38 +635,73 @@ test "after a crash it counts which picture is where, not what it is called" {
     }
 }
 
-test "nothing is decided while a folder is away" {
+test "while a folder is away the photo is where it can be seen, and stays there" {
     provide { std.sys.Host } {
         for step in ["planned", "decided"] {
             for folder in ["wedding", "golden_hour"] {
-                let t = std.r#test.TempDir.with_prefix("phos-library")?
-                defer std.r#test.TempDir.close_quiet(move t)
-                let root = t.path()
-                sample(root)?
-                let m = planned(root, "wedding/sample-01.jpg", "golden_hour/sample-01.jpg", "")?
-                begin(root, m, "")?
-                m.step = step.clone()
-                let (there, away) = (std.path.join(root, folder), std.path.join(root, ".away"))
-                std.sys.Fs.rename(there, away)?
-                assert recover(root, m) is .Unclear
-                std.sys.Fs.rename(away, there)?
-                if step == "planned" { assert recover(root, m) is .Undone } else { assert recover(root, m) is .Done }
-                assert std.sys.Fs.exists(std.path.join(root, m.from))? == (step == "planned")
-                assert std.sys.Fs.exists(std.path.join(root, m.to))? == (step == "decided")
+                for since in ["nothing", "replaced", "deleted"] {
+                    let t = std.r#test.TempDir.with_prefix("phos-library")?
+                    defer std.r#test.TempDir.close_quiet(move t)
+                    let root = t.path()
+                    sample(root)?
+                    let m = planned(root, "wedding/sample-01.jpg", "golden_hour/sample-01.jpg", "")?
+                    begin(root, m, "")?
+                    m.step = step.clone()
+                    let (there, away) = (std.path.join(root, folder), std.path.join(root, ".away"))
+                    std.sys.Fs.rename(there, away)?
+                    let old = folder == "golden_hour"
+                    let left: Option<phos.moves.Stray> = match recover(root, m) {
+                        .Undone(rest) if old => rest.clone()
+                        .Done(rest) if !old => rest.clone()
+                        _ => .None
+                    }
+                    let .Some(s) = left else { assert false; return }
+                    let (here, stray) = if old { (m.from.clone(), m.to.clone()) } else { (m.to.clone(), m.from.clone()) }
+                    assert s.name == stray && !cleared(root, s)
+                    // The owner goes on with the photo meanwhile.
+                    let (category, file) = split_path(here)
+                    if since == "replaced" { put_file(std.path.join(root, category), file, "another photo")? }
+                    if since == "deleted" { let _bin = relocate(root, here, "")? }
+                    std.sys.Fs.rename(away, there)?
+                    let hidden: Set<str> = Set.new<str>()
+                    let _ = hidden.insert(stray.clone())
+                    for c in scan(root, phos.Library {}, hidden)?.categories { for p in c.photos { assert p.id != stray } }
+                    assert cleared(root, s)
+                    assert !std.sys.Fs.exists(std.path.join(root, stray))? && !meta_text(root, split_path(stray).0)?.contains("Outdoor")
+                    let text = std.sys.Fs.read_text(std.path.join(root, here)) ?? "none"
+                    assert text == (if since == "nothing" { "photo sample-01.jpg" } else if since == "replaced" { "another photo" } else { "none" })
+                    // What is not at its place any more goes to the trash, once more even when it was deleted. One folder
+                    // there is from the sample.
+                    let bins = std.sys.Fs.list(std.path.join(root, TRASH))?.len() - 1
+                    assert bins == (if since == "replaced" { 1u64 } else if since == "deleted" { 2u64 } else { 0u64 })
+                }
             }
         }
-        // Nor for a whole category, unless it is in the trash.
+    }
+}
+
+test "a category that was to be deleted comes back, unless that was decided" {
+    provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("phos-library")?
         defer std.r#test.TempDir.close_quiet(move t)
         let root = t.path()
         sample(root)?
         let m = planned(root, "wedding/", "", place_in_trash(root, "wedding/", true)?)?
-        assert recover(root, m) is .Undone && std.sys.Fs.list(std.path.join(root, TRASH))?.len() == 1
+        assert recover(root, m) is .Undone(_) && std.sys.Fs.list(std.path.join(root, TRASH))?.len() == 1
         m.bin = place_in_trash(root, "wedding/", true)?
-        std.sys.Fs.rename(std.path.join(root, "wedding"), std.path.join(root, ".away"))?
+        let away = std.path.join(root, ".away")
+        std.sys.Fs.rename(std.path.join(root, "wedding"), away)?
         assert recover(root, m) is .Unclear
-        std.sys.Fs.rename(std.path.join(root, ".away"), std.path.join(root, m.bin))?
-        assert recover(root, m) is .Done
+        std.sys.Fs.rename(away, std.path.join(root, m.bin))?
+        assert recover(root, m) is .Undone(_) && meta_text(root, "wedding")?.contains("Outdoor")
+        m.bin = place_in_trash(root, "wedding/", true)?
+        begin(root, m, "")?
+        m.step = "decided"
+        assert recover(root, m) is .Done(_) && !(std.sys.Fs.exists(std.path.join(root, "wedding"))?)
+        // Another one has the name by now.
+        m.step = "planned"
+        std.sys.Fs.create_dir(std.path.join(root, "wedding"))?
+        assert recover(root, m) is .Done(_) && files(std.path.join(root, "wedding"))? == ""
     }
 }
 
@@ -671,10 +722,10 @@ test "a replacement that a crash interrupted loses neither photo" {
             sweep(root)
             let (old, new, bin) = (std.path.join(root, m.from), std.path.join(root, m.to), std.path.join(root, m.bin))
             if step == "planned" {
-                assert how is .Undone && std.sys.Fs.read_text(old)? == "photo sample-01.jpg" && !std.sys.Fs.exists(new)? && !std.sys.Fs.exists(bin)?
+                assert how is .Undone(.None) && std.sys.Fs.read_text(old)? == "photo sample-01.jpg" && !std.sys.Fs.exists(new)? && !std.sys.Fs.exists(bin)?
                 assert meta_text(root, "wedding")?.contains("  sample-01.jpg:\n    title: Outdoor Ceremony") && !meta_text(root, "wedding")?.contains("sample-01.png")
             } else {
-                assert how is .Done && !std.sys.Fs.exists(old)? && std.sys.Fs.read(new)?.len() == png.len() && std.sys.Fs.read_text(bin)? == "photo sample-01.jpg"
+                assert how is .Done(.None) && !std.sys.Fs.exists(old)? && std.sys.Fs.read(new)?.len() == png.len() && std.sys.Fs.read_text(bin)? == "photo sample-01.jpg"
                 assert meta_text(root, "wedding")?.contains("  sample-01.png:\n    title: Outdoor Ceremony") && !meta_text(root, "wedding")?.contains("sample-01.jpg")
             }
         }
@@ -734,7 +785,8 @@ test "photos that leave together share a folder in the trash" {
         assert split_path(std.path.join(root, bins[1])).0 == folder
         let m = planned(root, "wedding/sample-01.jpg", "", bins[0])?
         begin(root, m, "")?
-        assert finish(root, m, "")? == ""
+        m.step = "decided"
+        assert recover(root, m) is .Done(.None)
         // The other one stays after all. That takes nothing from the first.
         close_trash(root, bins[1])
         assert files(folder)? == "_meta.yaml sample-01.jpg" && std.sys.Fs.read_text(std.path.join(folder, "_meta.yaml"))?.contains("Outdoor")
@@ -769,7 +821,7 @@ test "a photo that cannot leave stays with its words" {
         let m = planned(root, "wedding/sample-01.jpg", place_in(root, "wedding/sample-01.jpg", "golden_hour", nothing())?, "")?
         put_file(std.path.join(root, "golden_hour"), "sample-01.jpg", "a stranger")?
         let r: Result<(), phos.Trouble> = try begin(root, m, "")
-        assert r is .Err(_)
+        assert r is .Err(_) && recover(root, m) is .Undone(.None)
         assert std.sys.Fs.read_text(std.path.join(root, "golden_hour/sample-01.jpg"))? == "a stranger"
         assert std.sys.Fs.read_text(std.path.join(root, "wedding/sample-01.jpg"))? == "photo sample-01.jpg"
         assert meta_text(root, "wedding")? == before

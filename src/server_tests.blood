@@ -340,7 +340,7 @@ test "an old address of a photo follows it, and never leads to another one" {
         let full = "/photos/full/street-photos/a%201.jpg"
         // It moves to another folder, and a new photo gets its name.
         Shared.with_mutex(app.state, { mut s => {
-            s.journal.moves.push(phos.moves.Move { at: 5, from: "Street Photos/a 1.jpg", to: "cars/a 1.jpg", step: "moved" })
+            s.journal.moves.push(phos.moves.Move { at: 5, from: "Street Photos/a 1.jpg", to: "cars/a 1.jpg", step: "done" })
             phos.moves.follow(mut s.library, s.journal, 4)
             let _there = s.put_category(phos.Category { slug: "Street Photos", photos: [phos.Photo { id: "Street Photos/a 1.jpg", category: "Street Photos", file: "a 1.jpg", key: "k2", widths: [480] }] })
         } })
