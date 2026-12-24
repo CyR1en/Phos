@@ -390,20 +390,127 @@ test "a photo comes back complete" {
         assert p.luma > 0.2 && p.luma < 0.8
         assert p.source_bytes > 0
         for w in p.widths {
-            let img = image.decode(std.sys.Fs.read("/cache/${p.key}/$w.jpg")?, image.Caps.default())?
-            assert img.w == w
+            let made = std.sys.Fs.read("/cache/${p.key}/$w.jpg")?
+            assert image.decode(made, image.Caps.default())?.w == w
+            assert made.len() == size_of(p, w) && is_whole(made)
         }
-        // Again, with one step gone: only that one is made, and nothing else changes.
+        // Again, with one step gone: only that one is made, and nothing else changes. The mark in the other
+        // one shows that it is the same file.
+        let marked = std.sys.Fs.read("/cache/${p.key}/1300.jpg")?
+        marked[marked.len() / 2] = 7
+        std.sys.Fs.write("/cache/${p.key}/1300.jpg", marked.clone())?
         std.sys.Fs.remove("/cache/${p.key}/800.jpg")?
-        std.sys.Fs.write("/cache/${p.key}/1300.jpg", [1, 2, 3])?
         let q = develop("/photos", "/cache", p)
-        assert q.key == p.key && q.tone == p.tone && q.blur == p.blur && q.problem == ""
-        assert std.sys.Fs.read("/cache/${p.key}/1300.jpg")?.len() == 3
-        assert std.sys.Fs.read("/cache/${p.key}/800.jpg")?.len() > 100
+        assert q.key == p.key && q.tone == p.tone && q.blur == p.blur && q.problem == "" && q.sizes == p.sizes
+        assert std.sys.Fs.read("/cache/${p.key}/1300.jpg")? == marked
+        assert std.sys.Fs.read("/cache/${p.key}/800.jpg")?.len() == p.sizes[1]
         // A cached step that is not a photo is made again.
         std.sys.Fs.write("/cache/${p.key}/480.jpg", [1, 2, 3])?
         let r = develop("/photos", "/cache", p)
         assert r.problem == "" && r.tone == p.tone
+        // So is one that was cut short, whether its length is known or not.
+        for known in [true, false] {
+            let old = p.clone()
+            if !known { old.sizes = [] }
+            std.sys.Fs.write("/cache/${p.key}/1300.jpg", marked[0..12].to_vec())?
+            let again = develop("/photos", "/cache", old)
+            assert again.sizes == p.sizes && std.sys.Fs.read("/cache/${p.key}/1300.jpg")?.len() == p.sizes[2]
+        }
+    }
+}
+
+test "photos of the version before are measured, and one that was cut short is made again" {
+    provide { std.sys.MemFs } {
+        let p = shoot("one.jpg", image.jpeg_encode_420(sunset(900, 600), 90)?)?
+        let old = p.clone()
+        old.sizes = []
+        assert phos.library.unsure(old) && !phos.library.unsure(p)
+        let now = compare("/photos", "/cache", old) { false } ?? phos.Photo {}
+        assert now.key == p.key && now.sizes == p.sizes && !phos.library.unsure(now)
+        let path = "/cache/${p.key}/900.jpg"
+        let whole = std.sys.Fs.read(path)?
+        assert measure(path, whole.len()) == whole.len() && measure(path, 0) == whole.len() && measure(path, 7) == 0
+        for bytes in [whole[0..whole.len() - 1].to_vec(), whole[0..12].to_vec(), whole[0..2].to_vec(), []] {
+            std.sys.Fs.write(path, bytes.clone())?
+            assert measure(path, 0) == 0 && measure(path, whole.len()) == 0
+            assert (compare("/photos", "/cache", old) { false } ?? p).key == ""
+        }
+        assert measure("/cache/none.jpg", 0) == 0
+    }
+}
+
+priv fn only(root: str, known: phos.Library) -> phos.Library needs { std.sys.Fs } fails { phos.Trouble } { phos.library.scan(root, known)? }
+
+test "a file that something touched is compared, and developed again only when it is another picture" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-develop")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let photos = std.path.join(t.path(), "photos")
+        let cache = std.path.join(t.path(), "cache")
+        let path = std.path.join(photos, "a/one.png")
+        std.sys.Fs.make_dir_all(std.path.join(photos, "a"))?
+        // Two pictures in files of the same length.
+        let one = image.png_encode(sunset(64, 40))?
+        let two = one.clone()
+        two[one.len() - 1] = two[one.len() - 1] ^ 1
+        std.sys.Fs.write(path, one.clone())?
+        let lib = only(photos, phos.Library {})?
+        lib.categories[0].photos[0] = develop(photos, cache, lib.categories[0].photos[0])
+        let first = lib.categories[0].photos[0].clone()
+        assert first.key != "" && first.source_changed > 0 && !only(photos, lib)?.categories[0].photos[0].touched
+
+        // Another name and back, as Phos does it: the photo stays, and the times are brought up to date.
+        std.sys.Fs.rename(path, "$path.away")?
+        std.sys.Fs.rename("$path.away", path)?
+        lib = only(photos, lib)?
+        let moved = lib.categories[0].photos[0].clone()
+        assert moved.key == first.key && moved.touched && moved.source_changed == first.source_changed
+        // As long as nobody has compared them it is still to be done, also after a restart.
+        assert only(photos, std.json.decode<phos.Library>(std.json.encode(lib))?)?.categories[0].photos[0].touched
+        assert compare(photos, cache, moved) { true } is .None
+        lib.categories[0].photos[0] = compare(photos, cache, moved) { false } ?? phos.Photo {}
+        let same = lib.categories[0].photos[0].clone()
+        assert same.key == first.key && !same.touched && same.source_changed > first.source_changed
+        assert !only(photos, lib)?.categories[0].photos[0].touched
+
+        // Another picture that says it is as old as the first.
+        let written = std.sys.Fs.stat(path)?.modified
+        std.sys.Fs.write(path, two.clone())?
+        std.sys.Fs.set_times(path, .Omit, .At { value: written })?
+        lib = only(photos, lib)?
+        let other = lib.categories[0].photos[0].clone()
+        assert other.source_mtime == same.source_mtime && other.source_bytes == same.source_bytes
+        assert other.key == first.key && other.touched
+        let seen = compare(photos, cache, other) { false } ?? phos.Photo {}
+        assert seen.key == "" && !seen.touched && seen.widths.is_empty() && seen.sizes.is_empty()
+
+        // Half a microsecond is a difference as well.
+        std.sys.Fs.set_times(path, .Omit, .At { value: std.time.Timestamp { ns: written.ns + 500 } })?
+        if std.sys.Fs.stat(path)?.modified.ns != written.ns { assert only(photos, lib)?.categories[0].photos[0].key == "" }
+
+        // One that cannot be read keeps its place, and comes up again at the next look.
+        std.sys.Fs.remove(path)?
+        let away = compare(photos, cache, other) { false } ?? phos.Photo {}
+        assert away.key == first.key && !away.touched && away.source_changed == other.source_changed
+    }
+}
+
+test "a library of the version before is taken as it is, once" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-develop")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all(std.path.join(t.path(), "a"))?
+        std.sys.Fs.write(std.path.join(t.path(), "a/one.jpg"), b"not opened".to_vec())?
+        let at = std.sys.Fs.stat(std.path.join(t.path(), "a/one.jpg"))?.modified.ns
+        let old = std.json.decode<phos.Library>("{\"recipe\":$RECIPE,\"categories\":[{\"slug\":\"a\",\"photos\":[{\"id\":\"a/one.jpg\",\"key\":\"0a1b\",\"widths\":[480],\"source_bytes\":10,\"source_mtime\":${at / 1000}}]}]}")?
+        let lib = only(t.path(), old)?
+        let p = lib.categories[0].photos[0].clone()
+        assert p.key == "0a1b" && !p.touched && p.source_mtime == at && p.source_changed > 0
+        // From here on it is like any other.
+        std.sys.Fs.set_times(std.path.join(t.path(), "a/one.jpg"), .Omit, .At { value: std.time.Timestamp { ns: at } })?
+        assert only(t.path(), lib)?.categories[0].photos[0].touched
+        old.categories[0].photos[0].source_mtime += 1
+        assert only(t.path(), old)?.categories[0].photos[0].key == ""
     }
 }
 

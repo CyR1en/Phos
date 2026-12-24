@@ -5,21 +5,21 @@ namespace phos.server
 
 pub layer Back(app: App): http.WorkerHandler needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if meta.route_id == R_PHOTO { return .Reply(photo(app, req)) }
+        if meta.route_id == R_PHOTO { return .Reply(photo(app, req, req.param(0) ?? "", req.param(1) ?? "")) }
         if meta.route_id == R_CONTACT || meta.route_id == R_CONTACT + 100 { return .Reply(phos.contact.receive(app, req)) }
         .Reply(phos.api.handle(app, req))
     }
 }
 
 /// `/p/<key>/<width>.jpg` from the cache folder.
-priv fn photo(app: App, req: http.Request) -> http.Response needs { std.sys.Fs } {
-    let key = req.param(0) ?? ""
-    let file = req.param(1) ?? ""
+priv fn photo(app: App, req: http.Request, key: str, file: str) -> http.Response needs { std.sys.Fs } {
     let width = std.text.strip_suffix(file, ".jpg") ?? ""
     if !is_key(key) || !is_width(width) { return plain(404, "There is no such photo.") }
     let path = std.path.join(app.config.cache, "$key/$file")
-    if !is_there(path) {
-        // Pages only name files that were there. If this is one of them, somebody emptied the cache.
+    let size = length_of(app, key, width)
+    if phos.develop.measure(path, size) == 0 {
+        // Pages only name files that were there. If this is one of them, somebody emptied the cache, or the file
+        // was cut short.
         phos.api.develop_lost(app, key, width)
         return plain(404, "There is no such photo.")
     }
@@ -34,10 +34,24 @@ priv fn photo(app: App, req: http.Request) -> http.Response needs { std.sys.Fs }
         .with_header("Cache-Control", FOREVER)
 }
 
-/// Whether `path` is a file with something in it. A full disk can leave empty ones.
-pub fn is_there(path: str) -> bool needs { std.sys.Fs } {
+/// How long a developed file was when it was made, or 0 when nobody knows: it was made by an earlier version, or
+/// its photo has another picture by now.
+priv fn length_of(app: App, key: str, width: str) -> u64 {
+    let w = std.num.parse_u64(width) ?? 0
+    Shared.with_mutex(app.state, { mut s => {
+        let size: u64 = 0
+        for c in s.library.categories {
+            for p in c.photos { if size == 0 && p.key == key { size = phos.develop.size_of(p, w.to_u32()) } }
+        }
+        size
+    } })
+}
+
+/// Whether `path` is a file of `size` bytes. A full disk and a power cut can leave shorter ones, and empty ones. 0
+/// when nobody knows the size: then anything in it will do.
+pub fn is_there(path: str, size: u64) -> bool needs { std.sys.Fs } {
     let st = std.sys.Fs.stat(path) catch { _ => return false }
-    st.kind is std.sys.FileKind.File && st.len > 0
+    st.kind is std.sys.FileKind.File && st.len > 0 && (size == 0 || st.len == size)
 }
 
 pub fn is_key(key: str) -> bool {

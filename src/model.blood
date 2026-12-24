@@ -299,6 +299,9 @@ pub struct Photo {
     pub key: str = ""
     /// The widths that exist, ascending. The last one is the largest.
     pub widths: Vec<u32> = []
+    /// How long the file of each width is, to notice one that was cut short. Empty when nobody has measured
+    /// them yet.
+    pub sizes: Vec<u64> = []
     /// `#rrggbb`: the colour of the light in the photo.
     pub tone: str = "#808080"
     /// Up to five `#rrggbb`, from dark to light.
@@ -319,9 +322,14 @@ pub struct Photo {
     pub auto_x: f64 = 50.0
     pub auto_y: f64 = 50.0
     pub exposure: Exposure = Exposure {}
-    /// Size and modification time of the source, in microseconds since 1970, to notice changes.
+    /// Size and modification time of the source, to notice changes, and when anything at all about it last
+    /// changed, its name and its permissions too. In nanoseconds since 1970, 0 when the system does not say, and
+    /// -1 from a version of Phos that only kept the modification time, in microseconds.
     pub source_bytes: u64 = 0
     pub source_mtime: i64 = 0
+    pub source_changed: i64 = -1
+    /// Something about the source changed since `key` was made, so it is still to be compared.
+    pub touched: bool = false
     /// Why the photo could not be developed, or empty.
     pub problem: str = ""
 }

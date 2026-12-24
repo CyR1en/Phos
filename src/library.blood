@@ -165,7 +165,8 @@ priv fn scan_photo(dir: str, folder: str, file: str, known: phos.Library, seen: 
         }
     }
     p.source_bytes = st.len
-    p.source_mtime = st.modified.ns / 1_000
+    p.source_mtime = st.modified.ns
+    p.source_changed = std.num.max(st.changed.ns, 0i64)
     if st.len == 0 {
         p.problem = "This file is empty. Upload it again."
         return p
@@ -176,15 +177,25 @@ priv fn scan_photo(dir: str, folder: str, file: str, known: phos.Library, seen: 
     p
 }
 
-/// Whether both were made from the same file.
-pub fn same_file(a: phos.Photo, b: phos.Photo) -> bool { a.source_bytes == b.source_bytes && a.source_mtime == b.source_mtime }
+/// Whether both were made from the same file, as far as its length and the time it was written tell. `b` is the
+/// older look at it, and may be one that only knows microseconds.
+pub fn same_file(a: phos.Photo, b: phos.Photo) -> bool {
+    let written = a.source_mtime == b.source_mtime || (b.source_changed < 0 && a.source_mtime / 1_000 == b.source_mtime)
+    a.source_bytes == b.source_bytes && written
+}
 
-/// Gives `p` everything that developing found out about its file, and leaves its words alone.
+/// Whether what is known about a photo on the pages still has to be compared with the files.
+pub fn unsure(p: phos.Photo) -> bool { p.key != "" && (p.touched || p.sizes.len() != p.widths.len()) }
+
+/// Gives `p` everything that developing found out about its file, and leaves its words alone. A file that was
+/// touched since keeps the time as of which `key` is known to be right, until somebody has compared them:
+/// moving it, a backup or `chmod` touch it as well, and are no reason to take it off the pages.
 pub fn take_over(mut p: phos.Photo, from: phos.Photo) {
     p.width = from.width
     p.height = from.height
     p.key = from.key.clone()
     p.widths = from.widths.clone()
+    p.sizes = from.sizes.clone()
     p.tone = from.tone.clone()
     p.palette = from.palette.clone()
     p.luma = from.luma
@@ -194,8 +205,13 @@ pub fn take_over(mut p: phos.Photo, from: phos.Photo) {
     p.auto_x = from.auto_x
     p.auto_y = from.auto_y
     p.exposure = from.exposure.clone()
-    p.source_bytes = from.source_bytes
-    p.source_mtime = from.source_mtime
+    p.touched = p.key != "" && from.source_changed >= 0 && p.source_changed >= 0 && p.source_changed != from.source_changed
+    // The version before did not know that time. Its photos are taken as they are, once.
+    if from.source_changed >= 0 || p.source_changed < 0 {
+        p.source_bytes = from.source_bytes
+        p.source_mtime = from.source_mtime
+        p.source_changed = from.source_changed
+    }
     p.problem = from.problem.clone()
     if !p.focus_own {
         p.focus_x = p.auto_x
@@ -303,7 +319,7 @@ priv fn put_category(mut meta: Node, slug: str, words: CategoryWords) {
 
 priv fn put_photo(mut meta: Node, file: str, words: PhotoWords) {
     let all = take(mut meta, "photos") ?? empty_map()
-    if !(all.kind is .Map) { all = empty_map() }
+    if !(all.kind is .Map) { all = map_of(all) }
     let known = child(all, file) is .Some(_)
     let entry = take(mut all, file) ?? empty_map()
     if words.title is .Some(text) { put_text(mut entry, "title", text) }
@@ -319,7 +335,7 @@ priv fn put_photo(mut meta: Node, file: str, words: PhotoWords) {
         if text_at(meta, "cover") == file || text_at(meta, "cover") == "" { cut(mut meta, "cover_focus") }
     }
     // An entry that says nothing is not worth a line, but one that was there stays as it was.
-    if entry.kind is .Map && entry.pairs.is_empty() { cut(mut all, file) }
+    if entry.kind is .Map && entry.pairs.is_empty() && entry.tag == "" { cut(mut all, file) }
     else if known || entry.kind is .Map { put(mut all, file, move entry) }
     if all.pairs.is_empty() { cut(mut meta, "photos") } else { put(mut meta, "photos", move all) }
 }
@@ -974,6 +990,8 @@ priv fn close_trash(photos: str, bin: str) needs { std.sys.Fs } {
 priv struct Node {
     kind: NodeKind = NodeKind.Plain
     text: str = ""
+    /// `!!int` or `!creator`, as it stands in front of the value, or empty.
+    tag: str = ""
     pairs: Vec<Pair> = []
     items: Vec<Node> = []
 }
@@ -1040,12 +1058,14 @@ priv fn node_of(doc: yaml.Doc, id: yaml.NodeId, mut budget: u64, depth: u64) -> 
         }
         .Scalar => {
             let text = doc.as_str(id) ?? ""
-            // `!!str 0034` is text, and stays it when it is written in quotes.
-            let bare = doc.scalar_style(id) is .Plain && doc.tag(id) is .None
-            .Some(Node { kind: if bare { .Plain } else { .Quoted }, text })
+            let tag = tag_of(doc, id)
+            // `!!str 0034` is text, and stays it when it is written in quotes. So is `! 0034`.
+            let is_text = tag == "!!str" || tag == "!"
+            let bare = doc.scalar_style(id) is .Plain && !is_text
+            .Some(Node { kind: if bare { .Plain } else { .Quoted }, text, tag: if is_text { "" } else { tag } })
         }
         .Seq => {
-            let out = Node { kind: .List }
+            let out = Node { kind: .List, tag: shape_tag(doc, id) }
             let at = doc.first_child(id)
             while at is .Some(one) {
                 let .Some(n) = node_of(doc, one, mut budget, depth + 1) else { return .None }
@@ -1055,7 +1075,7 @@ priv fn node_of(doc: yaml.Doc, id: yaml.NodeId, mut budget: u64, depth: u64) -> 
             .Some(out)
         }
         .Map => {
-            let out = Node { kind: .Map }
+            let out = Node { kind: .Map, tag: shape_tag(doc, id) }
             let at = doc.first_child(id)
             while at is .Some(k) {
                 let .Some(v) = doc.next_child(id, k) else { return .None }
@@ -1069,6 +1089,47 @@ priv fn node_of(doc: yaml.Doc, id: yaml.NodeId, mut budget: u64, depth: u64) -> 
             .Some(out)
         }
     }
+}
+
+/// The tag of a value as it can be written in front of it, whatever handle the file used for it, or empty.
+priv fn tag_of(doc: yaml.Doc, id: yaml.NodeId) -> str {
+    let .Some(tag) = doc.tag(id) else { return "" }
+    if tag.len() == 0 { return "" }
+    let core: [u8] = b"tag:yaml.org,2002:"
+    let out = ""
+    if tag.len() > core.len() && tag[0..core.len()] == core {
+        out.push("!!")
+        push_tag(mut out, tag[core.len()..tag.len()], SHORT_TAG)
+    } else if tag[0] == '!' {
+        out.push("!")
+        push_tag(mut out, tag[1..tag.len()], SHORT_TAG)
+    } else {
+        out.push("!<")
+        push_tag(mut out, tag, "$SHORT_TAG!,[]")
+        out.push(">")
+    }
+    out
+}
+
+/// What a tag may hold besides letters and digits when it has a handle such as `!` in front.
+priv const SHORT_TAG: str = "-_.~:/?#@$&'()*+;="
+
+/// The parser has replaced every `%41` by what it stands for, so anything but `signs` is written that way again.
+priv fn push_tag(mut out: str, tag: [u8], signs: str) {
+    let plain: [u8] = signs
+    for c in tag {
+        let bare = std.text.is_ascii_alnum(c)
+        for s in plain { if s == c { bare = true } }
+        if bare { std.text.push_byte(mut out, c); continue }
+        out.push("%")
+        std.text.push_hex_u64(mut out, c.to_u64(), 2)
+    }
+}
+
+/// The same for a map or a list, where `!` says nothing.
+priv fn shape_tag(doc: yaml.Doc, id: yaml.NodeId) -> str {
+    let tag = tag_of(doc, id)
+    if tag == "!" { "" } else { tag }
 }
 
 /// Reads `_meta.yaml` in `dir`, lets `change` edit it and writes it back if anything differs. A
@@ -1126,9 +1187,15 @@ priv fn child(n: Node, key: str) -> Option<view Node> from n {
     .Some(p.value)
 }
 
+/// The map that takes the place of `n`. When there was only a tag so far, it is the tag of the map.
+priv fn map_of(n: Node) -> Node {
+    let only_tag = !(n.kind is .List) && n.text == "" && !n.tag.starts_with("!!")
+    Node { kind: .Map, tag: if only_tag { n.tag.clone() } else { "" } }
+}
+
 /// Sets `key`, in its old place when it has one. New keys go before `photos`, which is long.
 priv fn put(mut n: Node, key: str, move value: Node) {
-    if !(n.kind is .Map) { n = empty_map() }
+    if !(n.kind is .Map) { n = map_of(n) }
     if index_of(n, key) is .Some(i) {
         n.pairs[i].value = move value
         return
@@ -1148,6 +1215,7 @@ priv fn cut(mut n: Node, key: str) { n.pairs.retain { p => p.key.text != key } }
 
 priv fn text_at(n: Node, key: str) -> str {
     let .Some(v) = child(n, key) else { return "" }
+    if v.tag == "!!null" { return "" }
     match v.kind {
         .Plain => if v.text == "~" || v.text.lower() == "null" { "" } else { v.text.clone() },
         .Text | .Quoted => v.text.clone(),
@@ -1173,6 +1241,7 @@ priv fn bool_at(n: Node, key: str, fallback: bool) -> bool {
 
 priv fn emit(n: Node) -> str {
     let out = ""
+    if n.tag != "" { out.push(if n.pairs.is_empty() { "--- ${n.tag} {}\n" } else { "--- ${n.tag}\n" }) }
     emit_pairs(mut out, n, 0)
     out
 }
@@ -1190,11 +1259,13 @@ priv fn emit_pairs(mut out: str, n: Node, indent: u64) {
 priv fn emit_value(mut out: str, v: Node, indent: u64) {
     match v.kind {
         .Map => {
+            push_tag_of(mut out, v)
             if v.pairs.is_empty() { out.push(" {}\n"); return }
             out.push("\n")
             emit_pairs(mut out, v, indent)
         }
         .List => {
+            push_tag_of(mut out, v)
             if v.items.is_empty() { out.push(" []\n"); return }
             out.push("\n")
             for one in v.items {
@@ -1204,7 +1275,11 @@ priv fn emit_value(mut out: str, v: Node, indent: u64) {
             }
         }
         _ => {
-            if v.kind is .Plain && v.text == "" { out.push("\n"); return }
+            if v.kind is .Plain && v.text == "" {
+                push_tag_of(mut out, v)
+                out.push("\n")
+                return
+            }
             out.push(" ")
             emit_scalar(mut out, v, false)
             out.push("\n")
@@ -1212,7 +1287,18 @@ priv fn emit_value(mut out: str, v: Node, indent: u64) {
     }
 }
 
+priv fn push_tag_of(mut out: str, v: Node) {
+    if v.tag != "" {
+        out.push(" ")
+        out.push(v.tag)
+    }
+}
+
 priv fn emit_scalar(mut out: str, v: Node, key: bool) {
+    if v.tag != "" {
+        out.push(v.tag)
+        out.push(" ")
+    }
     let bare = v.kind is .Plain && !v.text.contains("\n") && !(key && v.text == "")
     if bare || (v.kind is .Text && is_bare(v.text)) { out.push(v.text) } else { push_quoted(mut out, v.text) }
 }

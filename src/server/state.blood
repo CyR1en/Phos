@@ -95,12 +95,12 @@ pub fn State.desk_site(s: State) -> phos.Site {
     if s.draft is .Some(d) { d.clone() } else { s.live.clone() }
 }
 
-/// Photos that still have to be developed.
+/// Photos that still have to be developed, or compared with their files.
 pub fn State.waiting(s: State) -> u64 {
     let n: u64 = 0
     for c in s.library.categories {
         for p in c.photos {
-            if p.key == "" && p.problem == "" { n += 1 }
+            if p.key == "" && p.problem == "" || phos.library.unsure(p) { n += 1 }
         }
     }
     n

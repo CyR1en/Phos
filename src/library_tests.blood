@@ -63,8 +63,9 @@ test "scan reads folders, words and files" {
         assert w.photos[0].title == "Outdoor Ceremony"
         assert w.photos[0].focus_x == 20.0 && w.photos[0].focus_y == 80.0
         assert w.photos[0].source_bytes == 19
-        // In microseconds, because a photo can be replaced twice in one second.
-        assert w.photos[0].source_mtime > 1_700_000_000_000_000
+        // In nanoseconds, because a photo can be replaced twice in one microsecond.
+        assert w.photos[0].source_mtime > 1_700_000_000_000_000_000
+        assert w.photos[0].source_changed > 1_700_000_000_000_000_000
         assert w.photos[0].key == ""
         assert w.photos[1].file == "sample-02.JPG"
         assert w.photos[3].priority == 2
@@ -527,5 +528,73 @@ test "words survive a rescan while _meta.yaml cannot be read" {
         edit_photo(root, "wedding/sample-02.JPG", PhotoWords { title: .Some("") })?
         assert std.json.encode(scan(root, during)?) == std.json.encode(known)
         assert before.contains("Outdoor Ceremony") && meta_text(root, "wedding")?.contains("Outdoor Ceremony")
+    }
+}
+
+test "a tag says how a value is meant, and stays" {
+    let same = """
+        --- !gallery
+        usage: !!int "0034"
+        plain: !!int 0034
+        active: !!bool "true"
+        credit: !creator Ada
+        quoted: !creator "Ada: Berlin"
+        nothing: !creator
+        none: !!null ""
+        !creator Ada: !!float 1
+        "": !x ""
+        far: !<tag:example.com,2026:a!b> 1
+        odd: !caf%c3%a9%21 1
+        photos: !album
+          a.jpg: !print
+            size: !cm
+              - !!int "30"
+              - !!int "40"
+              - !cm []
+              - !cm
+              -
+                !k k: v
+          b.jpg: !print {}
+        """
+    let .Tree(meta) = parse_meta(same) else { fail NotFound {} }
+    assert emit(meta) == "$same\n"
+    // However the file spelled it.
+    let spelled = "%TAG !e! tag:example.com,2026:\n%TAG !! tag:example.com,2026:own/\n---\na: !e!creator Ada\nb: !!int 1\nc: !<tag:yaml.org,2002:int> 1\nd: !<!creator> {x: ! 1, y: !<tag:yaml.org,2002:str> 2, ! z: ! [1]}\ne: &e !x 1\nf: *e\n"
+    let .Tree(other) = parse_meta(spelled) else { fail NotFound {} }
+    let want = "a: !<tag:example.com,2026:creator> Ada\nb: !<tag:example.com,2026:own/int> 1\nc: !!int 1\nd: !creator\n  x: \"1\"\n  y: \"2\"\n  \"z\":\n    - 1\ne: !x 1\nf: !x 1\n"
+    assert emit(other) == want
+    assert parse_meta(emit(other)) is .Tree(again) && emit(again) == want
+}
+
+test "a tag with nothing behind it waits for the first words" {
+    let .Tree(meta) = parse_meta("--- !gallery\nphotos: !album\n") else { fail NotFound {} }
+    put_photo(mut meta, "a.jpg", PhotoWords { title: .Some("A") })
+    assert emit(meta) == "--- !gallery\nphotos: !album\n  a.jpg:\n    title: A\n"
+    let .Tree(entry) = parse_meta("photos:\n  a.jpg: !print\n  b.jpg: !print {}\n") else { fail NotFound {} }
+    put_photo(mut entry, "a.jpg", PhotoWords { title: .Some("A") })
+    put_photo(mut entry, "b.jpg", PhotoWords { title: .Some("") })
+    assert emit(entry) == "photos:\n  a.jpg: !print\n    title: A\n  b.jpg: !print {}\n"
+    // Without any words the file is still one that Phos can read.
+    cut(mut meta, "photos")
+    assert emit(meta) == "--- !gallery {}\n"
+    assert parse_meta(emit(meta)) is .Tree(again) && emit(again) == emit(meta)
+}
+
+test "an edit leaves the tags of everything else alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_file(std.path.join(root, "a"), "one.jpg", "1")?
+        put_file(std.path.join(root, "a"), "_meta.yaml", "usage: !!int \"0034\"\nactive: !!bool \"true\"\ncredit: !creator Ada\norder: !!int \"7\"\nname: !!null \"\"\nphotos:\n  one.jpg: !print\n    title: !creator By hand\n    hero_priority: !!int \"5\"\n")?
+        let c = scan(root, phos.Library {})?.categories[0].clone()
+        assert c.order == 7 && c.name == "A" && c.photos[0].title == "By hand" && c.photos[0].priority == 5
+        // A value that is set anew is what the owner typed, and no longer what the tag said about the old one.
+        edit_photo(root, "a/one.jpg", PhotoWords { description: .Some("New"), priority: .Some(6) })?
+        assert meta_text(root, "a")? == "usage: !!int \"0034\"\nactive: !!bool \"true\"\ncredit: !creator Ada\norder: !!int \"7\"\nname: !!null \"\"\nphotos:\n  one.jpg: !print\n    title: !creator By hand\n    hero_priority: 6\n    description: New\n"
+        // They go where the photo goes.
+        put_file(std.path.join(root, "b"), "two.jpg", "2")?
+        assert relocate(root, "a/one.jpg", "b")? == "b/one.jpg"
+        assert meta_text(root, "b")? == "photos:\n  one.jpg: !print\n    title: !creator By hand\n    hero_priority: 6\n    description: New\n"
     }
 }

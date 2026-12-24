@@ -142,15 +142,15 @@ priv fn first_revision(random: [u8]) -> u64 {
     n + 1
 }
 
-/// Photos of `lib` whose developed files are gone, for example because the cache was emptied: the key that
-/// each one had, by its id.
+/// Photos of `lib` whose developed files are gone or cut short, for example because the cache was emptied or the
+/// disk was full: the key that each one had, by its id. Asks for the length of each file and opens none.
 pub fn lost(cache: str, lib: phos.Library) -> Map<str, str> needs { std.sys.Fs } {
     let out: Map<str, str> = Map.new()
     for c in lib.categories {
         for p in c.photos {
             if p.key == "" { continue }
             let whole = !p.widths.is_empty()
-            for w in p.widths { if !is_there(std.path.join(cache, "${p.key}/$w.jpg")) { whole = false } }
+            for w in p.widths { if !is_there(std.path.join(cache, "${p.key}/$w.jpg"), phos.develop.size_of(p, w)) { whole = false } }
             if !whole { out.insert(p.id.clone(), p.key.clone()) }
         }
     }
@@ -167,6 +167,46 @@ pub fn forget(mut lib: phos.Library, gone: Map<str, str>) {
 /// Gives photos that could not be developed another chance: the reason may be out of the way.
 pub fn forgive(mut lib: phos.Library) {
     for c in mut lib.categories { for p in mut c.photos { p.problem = "" } }
+}
+
+/// Compares one photo with its files, if there is one that needs it; see `phos.develop.compare`. It stays on
+/// the pages meanwhile. One at a time, because it may mean to read every original after a backup touched them
+/// all. False when there is nothing to do right now.
+pub fn look_closer(app: App) -> bool needs { std.sys.Fs } {
+    let next: Option<phos.Photo> = Shared.with_mutex(app.state, { mut s => {
+        let found: Option<phos.Photo> = .None
+        let looking = s.stopping
+        for c in s.library.categories {
+            for p in c.photos {
+                if !phos.library.unsure(p) { continue }
+                if s.busy.contains(p.id) { looking = true }
+                if found is .None { found = .Some(p.clone()) }
+            }
+        }
+        if looking { found = .None }
+        if found is .Some(p) { s.busy.push(p.id.clone()) }
+        found
+    } })
+    let .Some(photo) = next else { return false }
+    let seen = phos.develop.compare(app.config.photos, app.config.cache, photo) { stopping(app) }
+    Shared.with_mutex(app.state, { mut s => {
+        s.busy.retain({ id => id != photo.id })
+        // It may have been moved, replaced or edited meanwhile. Only what the files say counts here.
+        if seen is .Some(p) && s.photo(photo.id) is .Some(now) && now.key == photo.key && phos.library.same_file(now, photo) {
+            let next = now.clone()
+            next.key = p.key.clone()
+            next.widths = p.widths.clone()
+            next.sizes = p.sizes.clone()
+            next.source_bytes = p.source_bytes
+            next.source_mtime = p.source_mtime
+            next.source_changed = p.source_changed
+            next.touched = p.touched
+            let _there = s.put_photo(next)
+            s.library_dirty = true
+            if p.key == "" { s.changed() } else { s.developed += 1 }
+        }
+    } })
+    seen.is_some()
 }
 
 priv fn run_until_told(move server: http.BoundServer, pool: http.WorkerPool, app: App, signals: std.sys.SignalWatcher) -> str
@@ -246,7 +286,7 @@ pub fn serve(move config: phos.config.Config) -> u8
     }
     defer pool.release()
     let waiting = Shared.with_mutex(app.state, { mut s => s.waiting() })
-    log("http://$host:$port ready in ${(std.sys.Clock.now() - began) / 1000000} ms, $waiting photos to develop")
+    log("http://$host:$port ready in ${(std.sys.Clock.now() - began) / 1000000} ms, $waiting photos to develop or compare")
     if app.config.admin_off != "" { log("the admin area is off. ${app.config.admin_off}") }
     let ended = run_until_told(move server, pool, app, signals)
     if ended != "" { fail phos.Trouble { status: 500, message: ended } }

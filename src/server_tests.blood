@@ -441,3 +441,79 @@ test "a stranger may not send much" {
         assert server.call(http.TestReq.post("/api/login").header("X-Phos", "1").body_text("a".repeat(4097))).status == 413
     }
 }
+
+/// A site with one developed photo, and its two files on disk.
+fn a_developed_site() -> App needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/cache/0a1b")?
+    std.sys.Fs.make_dir_all("/photos/cars")?
+    std.sys.Fs.write("/cache/0a1b/480.jpg", b"\xff\xd8 small \xff\xd9".to_vec())?
+    std.sys.Fs.write("/cache/0a1b/800.jpg", b"\xff\xd8 larger \xff\xd9".to_vec())?
+    let photo = phos.Photo { id: "cars/a.jpg", category: "cars", file: "a.jpg", key: "0a1b", widths: [480, 800], sizes: [11, 12] }
+    let lib = phos.Library { recipe: phos.develop.RECIPE, categories: [phos.Category { slug: "cars", name: "Cars", photos: [photo] }] }
+    let config = phos.config.Config { cache: "/cache", photos: "/photos", password: "light" }
+    App.new(move config, State { live: phos.Site {}, library: lib, door: phos.auth.Door.new("light", b"0123") })
+}
+
+fn the_photo(app: App) -> phos.Photo {
+    let found: Option<phos.Photo> = Shared.with_mutex(app.state, { mut s => s.photo("cars/a.jpg") })
+    found ?? phos.Photo {}
+}
+
+test "a developed file that was cut short is never sent, and is made again" {
+    // Whether its length is known, or the photo was developed by the version before.
+    for known in [true, false] {
+        for left in [0u64, 1, 5, 11] {
+            provide { std.sys.MemFs } {
+                let app = a_developed_site()?
+                defer app.release()
+                if !known { Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].sizes = [] } }) }
+                assert photo(app, get(""), "0a1b", "800.jpg").status == 200
+                assert photo(app, get("If-None-Match: \"0a1b-800\"\r\n"), "0a1b", "800.jpg").status == 304
+                assert lost("/cache", Shared.with_mutex(app.state, { mut s => s.library.clone() })).is_empty()
+                let whole = std.sys.Fs.read("/cache/0a1b/800.jpg")?
+                std.sys.Fs.write("/cache/0a1b/800.jpg", whole[0..left].to_vec())?
+                if known { assert lost("/cache", Shared.with_mutex(app.state, { mut s => s.library.clone() })).len() == 1 }
+                // The other size is as good as before.
+                assert photo(app, get(""), "0a1b", "480.jpg").status == 200 && the_photo(app).key == "0a1b"
+                assert photo(app, get("If-None-Match: \"0a1b-800\"\r\n"), "0a1b", "800.jpg").status == 404
+                assert the_photo(app).key == ""
+                assert photo(app, get(""), "0a1b", "800.jpg").status == 404
+                // Whole again, and of the same photo.
+                std.sys.Fs.write("/cache/0a1b/800.jpg", whole)?
+                assert photo(app, get(""), "0a1b", "800.jpg").status == 200
+            }
+        }
+    }
+}
+
+test "a photo stays on the pages while it is compared" {
+    provide { std.sys.MemFs } {
+        let app = a_developed_site()?
+        defer app.release()
+        assert !look_closer(app)
+        std.sys.Fs.write("/photos/cars/a.jpg", b"another picture".to_vec())?
+        let mark = Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].touched = true; s.epoch } })
+        assert Shared.with_mutex(app.state, { mut s => s.waiting() }) == 1
+        // Nobody else looks while one does, and nobody starts when the server is about to stop.
+        Shared.with_mutex(app.state, { mut s => s.busy.push("cars/a.jpg") })
+        assert !look_closer(app) && the_photo(app).key == "0a1b"
+        Shared.with_mutex(app.state, { mut s => { s.busy.clear(); s.stopping = true } })
+        assert !look_closer(app) && the_photo(app).touched
+        Shared.with_mutex(app.state, { mut s => { s.stopping = false } })
+        assert look_closer(app)
+        let now = the_photo(app)
+        assert now.key == "" && !now.touched
+        assert Shared.with_mutex(app.state, { mut s => s.waiting() == 1 && s.busy.is_empty() && s.library_dirty && s.epoch > mark })
+    }
+}
+
+test "photos of the version before are measured without leaving the pages" {
+    provide { std.sys.MemFs } {
+        let app = a_developed_site()?
+        defer app.release()
+        let mark = Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].sizes = []; s.epoch } })
+        assert look_closer(app) && !look_closer(app)
+        assert the_photo(app).key == "0a1b" && the_photo(app).sizes == [11, 12]
+        assert Shared.with_mutex(app.state, { mut s => s.waiting() == 0 && s.epoch == mark })
+    }
+}

@@ -83,7 +83,7 @@ priv fn refused(photo: phos.Photo, why: str) -> phos.Photo {
 pub fn develop_all(app: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
     while !stopping(app) {
         let .Some(photo) = next_photo(app) else {
-            std.sys.Clock.sleep(std.time.millis(400))
+            if !look_closer(app) { std.sys.Clock.sleep(std.time.millis(400)) }
             continue
         }
         let .Some(done) = develop_apart(app, photo) else { return }
