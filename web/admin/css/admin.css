@@ -30,7 +30,7 @@ main:where(.whole){padding:0}
 .inspector{position:fixed;z-index:30;inset:var(--admin-edge) var(--admin-edge) var(--admin-bottom) auto;width:var(--admin-panel);display:flex;flex-direction:column;overflow:hidden;--r-pane:1.625rem;transition:translate .55s var(--ease-out)}
 .inspector__head{position:relative;z-index:2;flex:none;display:flex;align-items:center;gap:.125rem;padding:1rem .75rem .75rem 1.5rem}
 .inspector__back{margin-left:-.875rem;text-decoration:none}
-.inspector__title{flex:1;min-width:0;font-size:1.4375rem;font-weight:380;letter-spacing:-.022em;line-height:1.2;font-variation-settings:"FLAR" 70;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;outline:0}
+.inspector__title{flex:1;min-width:0;font-size:1.4375rem;font-weight:380;letter-spacing:-.022em;line-height:1.32;font-variation-settings:"FLAR" 70;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;outline:0}
 .inspector__grip{display:none}
 .widths{display:flex}
 .widths .ui-icon-button{width:2rem;height:2rem}
@@ -169,7 +169,7 @@ main:where(.whole){padding:0}
 .facts>div+div,.ui-keys>div+div{border-top:1px solid var(--line)}
 .facts dt,.ui-keys dt{color:var(--ink-2)}
 .facts dd{font-size:1rem}
-.facts__bad{display:grid;gap:.5rem;margin-top:.5rem}.facts__bad li{display:grid}
+.facts__bad{display:grid;gap:.75rem;margin-top:.5rem}.facts__bad li{display:grid;gap:.125rem}.facts__names{display:flex;flex-wrap:wrap;gap:.125rem 1rem;overflow-wrap:anywhere}
 .ui-keys kbd{font-size:.9375rem;color:var(--ink)}
 
 /* the dock */
