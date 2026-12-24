@@ -58,7 +58,15 @@ pub fn work_section(mut h: http.HtmlBuf, home: phos.Home, lib: phos.Library) {
 
 priv fn home_frame(mut h: http.HtmlBuf, p: phos.Photo, tall: f64, middle: f64) {
     let r = home_ratio(p)
-    h.raw("<li class=\"work__frame\" style=\"--h:${num(tall)};--r:${num(r)};--at:${pct(middle)}\"><figure><a class=\"work__photo\"${view_attrs(p, "")}>")
+    // How high the caption stands under the photo, in windows between 300 and 1600 points high. home.css puts it beside the
+    // photo where that is more than there is.
+    let record = ""
+    for part in [p.exposure.focal.clone(), p.exposure.aperture.clone(), p.exposure.shutter.clone(), p.exposure.iso.clone()] {
+        if part != "" { record.push("${part.replace(" ", "\u{a0}")}\u{a0}\u{a0} ") }
+    }
+    let wide = tall * r
+    let cap = "calc(${height_in(p.title, "1rem", "1.22rem", wide * 0.18, wide)} + ${height_in(record, "1rem", "1.14rem", wide * 0.18, wide)})"
+    h.raw("<li class=\"work__frame\" style=\"--h:${num(tall)};--r:${num(r)};--at:${pct(middle)};--cap:$cap;--run:${num(run_length(p.title))}\"><figure><a class=\"work__photo\"${view_attrs(p, "")}>")
     img(mut h, p, Img { sizes: "(min-width: 60rem) ${num(tall * r * 1.12)}vh, 80vw", class: "work__img" })
     h.raw("</a>")
     let e = p.exposure

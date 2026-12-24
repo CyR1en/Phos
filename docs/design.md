@@ -27,9 +27,14 @@ fits, whichever is less. The server knows how wide each letter is and works out 
 two, on three (`src/view/fit.blood`), so no script measures anything and nothing jumps. A long headline is
 set smaller, and the photo gets darker behind it as far up as it reaches.
 
-Where the words do not fit, nothing is squeezed. The first screen gets taller than the window and scrolls to its
-end, over a photo that stays where it is, and only then does the photo step back. That happens with a lot of text
-on a phone that lies on its side, and with a word that has no end.
+Where the words do not fit, nothing is squeezed. The headline has the window to itself, and the text and the buttons
+begin where the window ends, so that nothing to press ever lies under the menu when the page opens. The first screen
+scrolls to its end, over a photo that stays where it is, and only then does the photo step back. That happens with a
+lot of text or long buttons on a phone that lies on its side, and with a word that has no end. How high the first
+screen is comes from an unseen copy of its words, in which the place of the menu is kept free (`hero__stand` in
+hero.css).
+
+The title of the photo stands under it once it hangs on the wall. A long one stands below the wall and scrolls by.
 
 ## Galleries
 
@@ -121,7 +126,10 @@ Then it takes the lines it needs, and its section grows.
 
 Words that do not fit a pinned section leave it. The words of the selected work stand beside the first photo. When
 they are too long for that place they stand above the photos instead and scroll by, and the photos start to travel
-once they have passed. A name without an end in Collections makes its panel taller, and that one scrolls by too.
+once they have passed. A long caption stands beside its photo instead of under it. A name without an end in
+Collections, or more than about eight lines on a panel, makes it taller, and that one scrolls by too, over a photo that
+stays. A scene with a lot to say shows its first lines while it stands still and the rest as it moves on. No words are
+ever shortened.
 
 The buttons under the quotes stand close to the quote that is shown, however long the others are. The space changes
 while one quote gives way to the next, and what a visitor reads further down does not move. Without JavaScript there
@@ -137,6 +145,6 @@ are no buttons, and the longest quote sets the height.
 | Look is set to calm | Gentle fades stay. Travel and pinned sections go |
 | The device asks for less transparency, or glass is set to solid | Glass becomes an opaque surface |
 | The browser has no scroll-driven animations | A small script moves the first screen and the scenes. Other sections stand still |
-| Words do not fit the window | The first screen gets taller, and the words of the selected work stand above its photos |
+| Words do not fit the window | The first screen gets taller, the words of the selected work stand above its photos, and a long caption stands beside its photo |
 | JavaScript is off | All photos, words and links are there |
 | A photo is not loaded yet | Its blurred version and colour hold the place |

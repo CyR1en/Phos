@@ -51,35 +51,44 @@ pub fn hero_company(site: phos.Site, lib: phos.Library, first: str) -> Vec<str> 
     out
 }
 
-/// On which phones the words can need more room than the window has: ` data-tall="low"` on one that lies on its side,
-/// `"all"` on any. hero.css lets the first screen scroll to its end there before the photo steps back. This adds up roughly
-/// what stands on a phone of 320 by 568 points, in points, and rather a little too much than too little.
+/// In which windows the words can need more room than there is: ` data-tall="low"` in one that is not high, `"all"` in any.
+/// hero.css lets the first screen scroll to its end there before the photo steps back. This adds up roughly what stands on a
+/// phone of 320 by 568 points, in points, and rather a little too much than too little.
 priv fn tall(site: phos.Site, ask: Ask, heading: str) -> str {
     let words = site.home.hero
     let size = std.num.max(24.0, 32.0 * calm(heading, 14.0, 0.5))
-    let buttons: Vec<f64> = []
-    for label in [words.primary.clone(), words.secondary.clone()] { if label != "" { buttons.push(run_length(label) * 17.8 + 56.0) } }
+    let sign = sign_room(site, ask).wide * 20.0
+    let labels: Vec<str> = [words.primary.clone(), words.secondary.clone()]
     let lying = {
+        let name = std.num.max((sign / 518.0).ceil() - 1.0, 0.0) * 22.0
         let text = lines_in_room(words.text, 23.0).to_f64() * 24.0
-        let act = stand(buttons, 518.0)
+        let act = stand(labels, 518.0)
         // A short pair of buttons stands beside the text.
-        let beside = act < 60.0 && stand(buttons, 250.0) < 60.0
-        lines_in_room(heading, 518.0 / size).to_f64() * size * 1.05 + if beside { std.num.max(text, act) } else { text + act + 12.0 }
+        let beside = act < 60.0 && stand(labels, 250.0) < 60.0
+        name + lines_in_room(heading, 518.0 / size).to_f64() * size * 1.05 + if beside { std.num.max(text, act) } else { text + act + 12.0 }
     }
     let upright = {
-        let name = (sign_room(site, ask).wide * 20.0 / 280.0).ceil() * 22.0
+        let name = (sign / 280.0).ceil() * 22.0
         // A long text scrolls in its own place there.
         let text = std.num.min(lines_in_room(words.text, 16.5).to_f64() * 22.0, 170.0)
-        name + lines_in_room(heading, 16.4).to_f64() * 19.0 + text + stand(buttons, 280.0)
+        name + lines_in_room(heading, 16.4).to_f64() * 19.0 + text + stand(labels, 280.0)
     }
     if upright > 350.0 { " data-tall=\"all\"" } else if lying > 140.0 { " data-tall=\"low\"" } else { "" }
 }
 
-/// How high buttons of these widths stand in a line of `room`.
-priv fn stand(buttons: Vec<f64>, room: f64) -> f64 {
+/// How high buttons with these words stand in a line of `room`. A long label takes more lines.
+priv fn stand(labels: Vec<str>, room: f64) -> f64 {
     let run = 0.0
-    for wide in buttons { run += wide + 12.0 }
-    if buttons.is_empty() { 0.0 } else if run - 12.0 <= room { 52.0 } else { buttons.len().to_f64() * 64.0 - 12.0 }
+    let high = 0.0
+    let most = 0.0
+    for label in labels {
+        if label == "" { continue }
+        let one = std.num.max(52.0, lines_in_room(label, (room - 56.0) / 17.8).to_f64() * 20.4 + 22.4)
+        run += run_length(label) * 17.8 + 68.0
+        high += one + 12.0
+        most = std.num.max(most, one)
+    }
+    if high == 0.0 { 0.0 } else if run - 12.0 <= room { most } else { high - 12.0 }
 }
 
 /// The first screen of the home page.
@@ -93,8 +102,11 @@ pub fn hero(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask) {
     h.raw("\"")
     let heading = if words.heading == "" { site.identity.name } else { words.heading }
     h.raw(tall(site, ask, heading))
+    let card = if moves && find(lib, first) is .Some(p) { on_card(p) } else { "" }
+    // How high the card beside the print stands there. `--mw` is how wide the print hangs.
+    let high = if card == "" { "" } else { ";--card:${height_in(card, "1.05rem", "1.27rem", 10.0, 60.0).replace("var(--room)", "var(--mw)")}" }
     if find(lib, first) is .Some(p) {
-        h.raw(" style=\"--r:${num(ratio(p))};--fx:${num(p.focus_x / 100.0)};--fy:${num(p.focus_y / 100.0)};--tone:${p.tone}\"")
+        h.raw(" style=\"--r:${num(ratio(p))};--fx:${num(p.focus_x / 100.0)};--fy:${num(p.focus_y / 100.0)};--tone:${p.tone}$high\"")
     }
     h.raw(">\n<div class=\"hero__stage\" data-view-set=\"hero\">\n<canvas class=\"hero__spill\" width=\"1\" height=\"1\" aria-hidden=\"true\"></canvas>\n")
     if find(lib, first) is .Some(p) {
@@ -109,14 +121,13 @@ pub fn hero(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask) {
         img(mut h, p, Img { sizes: covering(p, 60.0), eager: true })
         h.raw("</a></div>\n")
     }
-    // The logo and the name once more, out of sight: they keep their own room free, however tall they are. The heading does the
-    // same in its least size.
-    h.raw("<div class=\"hero__words wrap\" data-heading=\"${esc(heading)}\" style=\"${shape(heading)}\">\n<span${sign_attrs(site, ask, "hero__mast")} aria-hidden=\"true\">")
+    h.raw("<div class=\"hero__window\"><div class=\"hero__words wrap\" style=\"${shape(heading)}\">\n<span${sign_attrs(site, ask, "hero__mast")} aria-hidden=\"true\">")
     sign(mut h, site, ask)
     h.raw("</span>\n<h1 class=\"hero__title\"><span class=\"display\"${fitted(heading)}>")
     h.text(heading)
     h.raw("</span></h1>\n")
-    if words.text != "" || words.primary != "" || words.secondary != "" {
+    let more = words.text != "" || words.primary != "" || words.secondary != ""
+    if more {
         h.raw("<div class=\"hero__foot\">")
         if words.text != "" {
             h.raw("<p class=\"hero__text lede\" style=\"--calm:${num(calm(words.text, 65.0, 0.72))}\">")
@@ -127,6 +138,18 @@ pub fn hero(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask) {
         button(mut h, "/galleries/", words.primary, "")
         button(mut h, "/contact/", words.secondary, "")
         h.raw("</div></div>\n")
+    }
+    // All of it once more, out of sight, with the heading in its least size: this says how high the first screen is, and
+    // hero.css keeps the place under the menu free in it.
+    h.raw("</div></div>\n<div class=\"hero__stand wrap\" aria-hidden=\"true\" style=\"${shape(heading)}\"><i class=\"hero__fold\"></i><span${sign_attrs(site, ask, "hero__mast")}>")
+    sign(mut h, site, ask)
+    h.raw("</span><b class=\"hero__least\" data-say=\"${esc(heading)}\"></b>")
+    if more {
+        h.raw("<div class=\"hero__foot\">")
+        if words.text != "" { h.raw("<p class=\"hero__text lede\" style=\"--calm:${num(calm(words.text, 65.0, 0.72))}\" data-say=\"${esc(words.text)}\"></p>") }
+        h.raw("<div class=\"hero__actions\">")
+        for label in [words.primary.clone(), words.secondary.clone()] { if label != "" { h.raw("<span class=\"btn\"><span data-say=\"${esc(label)}\"></span></span>") } }
+        h.raw("</div></div>")
     }
     h.raw("</div>\n</div>\n")
     if moves {
@@ -144,15 +167,24 @@ pub fn hero(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask) {
             slot += 1
         }
     }
-    if moves && find(lib, first) is .Some(p) { label(mut h, p) }
+    if card != "" && find(lib, first) is .Some(p) { label(mut h, p, "hero__label") }
     h.raw("</div>\n</section>\n")
+    // More than three lines may not fit on every wall. hero.css shows them below it there, like any other words.
+    if lines_in_room(card, 10.0) > 3 && find(lib, first) is .Some(p) {
+        h.raw("<div class=\"hero__below\" style=\"--r:${num(ratio(p))}$high\">")
+        label(mut h, p, "hero__caption")
+        h.raw("</div>\n")
+    }
 }
 
+/// What the card beside a print says, as one text. The title is a little bolder than most, and the camera's words stand
+/// further apart.
+priv fn on_card(p: phos.Photo) -> str { "${p.title} ${exposure(p).replace("\u{2003}", " \u{a0}\u{a0}")}".trim().clone() }
+
 /// The card beside a print on a wall: what it is, and what the camera recorded.
-priv fn label(mut h: http.HtmlBuf, p: phos.Photo) {
+priv fn label(mut h: http.HtmlBuf, p: phos.Photo, class: str) {
     let made = exposure(p)
-    if p.title == "" && made == "" { return }
-    h.raw("<p class=\"hero__label\">")
+    h.raw("<p class=\"$class\">")
     if p.title != "" { h.elem("b", [], p.title) }
     if made != "" {
         h.raw(" <span class=\"mark quiet\">")

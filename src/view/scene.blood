@@ -23,7 +23,7 @@ pub fn scene(mut h: http.HtmlBuf, scene: phos.Scene, lib: phos.Library, _look: p
     h.raw("<style>\n")
     scene_keyframes(mut h, phone, scope)
     scene_keyframes(mut h, wide, scope)
-    if words { scene_line_keyframes(mut h, run, scope) }
+    if words { scene_line_keyframes(mut h, run, scope, scene_told(scene)) }
     if scene.atmosphere == "vignette" { scene_vignette_keyframes(mut h, run, scope) }
     h.raw("</style>\n<section class=\"scene\" id=\"")
     h.text(scene.id)
@@ -32,6 +32,7 @@ pub fn scene(mut h: http.HtmlBuf, scene: phos.Scene, lib: phos.Library, _look: p
     h.raw("\"")
     if phone.prints.is_empty() { h.raw(" data-no-phone") }
     if wide.prints.is_empty() { h.raw(" data-no-wide") }
+    if scene_told(scene) { h.raw(" data-told") }
     if words {
         h.raw(" aria-labelledby=\"")
         h.text(scene.id)
@@ -46,6 +47,9 @@ pub fn scene(mut h: http.HtmlBuf, scene: phos.Scene, lib: phos.Library, _look: p
 }
 
 priv fn scene_words(scene: phos.Scene) -> bool { scene.text.trim() != "" || scene.caption.trim() != "" }
+
+/// Whether the words can be much higher than a low window. Then they scroll by with the stage and do not fade as it leaves.
+priv fn scene_told(scene: phos.Scene) -> bool { lines_in_room(scene.text, 16.0) > 5 || lines_in_room(scene.caption, 30.0) > 2 }
 
 /// One arrangement, ready to draw.
 priv struct SceneStand {
@@ -178,10 +182,10 @@ priv fn scene_fade(mut h: http.HtmlBuf, name: str, run: f64, move keys: Vec<phos
     h.raw("}\n")
 }
 
-priv fn scene_line_keyframes(mut h: http.HtmlBuf, run: f64, scope: str) {
+priv fn scene_line_keyframes(mut h: http.HtmlBuf, run: f64, scope: str, told: bool) {
     let keys: Vec<phos.motion.Key> = []
     for y in phos.motion.positions(run) {
-        let l = phos.motion.line(run, y)
+        let l = phos.motion.line(run, if told { std.f64.min(y, run) } else { y })
         keys.push(phos.motion.Key { y, a: l.scale, c: l.opacity })
     }
     scene_travel(mut h, "$scope-line", run, move keys)

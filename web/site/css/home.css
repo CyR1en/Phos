@@ -82,6 +82,15 @@
     /* Between the line and the foot of the window, with what the text leaves of it. */
     html[data-motion="full"] .work__heading { --room-w: var(--room); --room-h: max(2.07rem, min(75svh - 2.6rem - var(--say, 0rem), var(--high) - var(--body))); }
     html[data-motion="full"] .work__img { animation-timeline: --work; animation-range: contain calc(var(--at) - 34%) contain calc(var(--at) + 34%); }
+    /* A caption that is too long for the room between its photo and the foot of the window stands beside the photo, like a
+       label on a wall, where it has the whole height. --cap is how high it stands below (work.blood), --beside is 1 when that
+       is too much, and --label is how wide it has to be to end above the menu. */
+    html[data-motion="full"] .work__frame { --dot: 1px; --room: calc(var(--tall) * var(--r)); --over: calc(var(--cap, 0rem) + var(--top) + var(--tall) + 1.75rem - 100svh); --beside: clamp(0, tan(atan2(var(--over), var(--dot))), 1); --label: max(17rem, var(--run, 1) * 1.25rem * tan(atan2(1.22rem, max(4rem, 100svh - var(--top) - 12rem)))); width: calc(var(--room) + var(--beside) * (1.5rem + var(--label))); }
+    @container style(--beside: 1) {
+      html[data-motion="full"] .work__frame figure { display: flex; gap: 1.5rem; }
+      html[data-motion="full"] .work__photo { flex: none; width: var(--room); }
+      html[data-motion="full"] .work__caption { flex: 1; align-content: start; }
+    }
 
     /* Do the words fit there? --head and --body are how high they stand (work.blood), --high is how high the place is, and
        --above is 1 when it is not enough. Then the words stand above the line, as they do on a phone, and scroll by like any
@@ -105,6 +114,7 @@
   }
 }
 @property --above { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --beside { syntax: "<number>"; inherits: true; initial-value: 0; }
 @keyframes work-travel { to { transform: translate3d(calc(100vw - 100%), 0, 0); } }
 @keyframes work-drift { from { transform: translate3d(6%, 0, 0); } to { transform: translate3d(-6%, 0, 0); } }
 
@@ -127,14 +137,18 @@
 .stack__soft { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; object-fit: cover; object-position: var(--focus, 50% 50%); opacity: 0; }
 .stack__words { position: relative; z-index: 2; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 1.5rem 3rem; width: 100%; box-sizing: border-box; padding: 0 var(--gutter, 1.25rem) max(6.5rem, 12svh); }
 /* As large as fits next to what the panel says about it, however long it is: see `fitted_name` in fit.blood. */
-.stack__name { --lh: .88; --room-w: calc(100vw - 2 * var(--gutter, 1.25rem) - 21rem); --room-h: 50svh; font-size: max(1.0625rem, min(17rem, 27svh, var(--free))); line-height: var(--lh); letter-spacing: -.045em; }
-.stack__about { display: grid; gap: .5rem; width: 18rem; padding-block-end: 1svh; }
-.stack__text { --room-w: 18rem; margin: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
+.stack__name { --lh: .88; --room-w: calc(100vw - 2 * var(--gutter, 1.25rem) - 3rem - var(--about)); --room-h: 50svh; font-size: max(1.0625rem, min(17rem, 27svh, var(--free))); line-height: var(--lh); letter-spacing: -.045em; }
+.stack__item { --about: 18rem; }
+.stack__about { display: grid; gap: .5rem; width: var(--about); padding-block-end: 1svh; }
+.stack__text { --room-w: var(--about); margin: 0; }
 .stack__count { font-size: var(--step-small, .875rem); }
-/* A name without an end: the panel is as tall as it takes, with the site's own air above it. */
-.stack__item--long .stack__panel { height: auto; min-height: max(100svh, 30rem); }
-.stack__item--long .stack__words { padding-block-start: var(--section, 8rem); }
-.stack__item--long .stack__name { --lh: 1.1; }
+/* A name without an end, or a lot to say: the panel is as tall as it takes, with the site's own air above the words, and they
+   pass over a photo that stays in the window. */
+.stack__item--long .stack__panel { display: grid; height: auto; min-height: max(100svh, 30rem); }
+.stack__item--long .stack__cover { position: sticky; inset: 0 auto auto; grid-area: 1 / 1; align-self: start; width: 100%; height: 100svh; }
+.stack__item--long .stack__words { grid-area: 1 / 1; align-self: end; padding-block-start: var(--section, 8rem); }
+.stack__item--told { --about: clamp(18rem, 36vw, 34rem); }
+.stack__name--long { --lh: 1.1; }
 .stack__more { margin: 0; padding-block: var(--section, 8rem) 0; }
 .stack__all { text-decoration-thickness: 1px; text-underline-offset: .16em; }
 .stack__panel:focus-visible { outline: 2px solid currentColor; outline-offset: -10px; }
@@ -142,16 +156,18 @@
 
 @media (max-width: 59.99rem) {
   .stack__words { grid-template-columns: minmax(0, 1fr); }
-  .stack__name { --room-w: calc(100vw - 2 * var(--gutter, 1.25rem)); --room-h: min(50svh, max(100svh, 30rem) - 19rem); font-size: max(1.0625rem, min(9rem, var(--free))); }
+  .stack__name { --room-w: calc(100vw - 2 * var(--gutter, 1.25rem)); --room-h: min(50svh, max(100svh, 30rem) - 19rem - var(--more, 0) * 1.75rem); font-size: max(1.0625rem, min(9rem, var(--free))); }
   .stack__about { width: auto; max-width: 30ch; }
-  .stack__text { --room-w: min(30ch, 100vw - 2 * var(--gutter, 1.25rem)); -webkit-line-clamp: 4; }
+  .stack__item--told .stack__about { max-width: 34em; }
+  .stack__text { --room-w: min(30ch, 100vw - 2 * var(--gutter, 1.25rem)); }
 }
 /* A phone on its side: the name and what it is about share the width, because there is no height. */
 @media (max-height: 30rem) and (min-width: 40rem) {
   .stack__words { grid-template-columns: minmax(0, 1fr) auto; padding-block-end: 5.5rem; }
-  .stack__name { --room-w: calc(100vw - 2 * var(--gutter, 1.25rem) - 17rem); --room-h: 50svh; font-size: max(1.0625rem, min(25svh, var(--free))); }
-  .stack__about { width: 14rem; }
-  .stack__text { --room-w: 14rem; -webkit-line-clamp: 7; }
+  .stack__item:not(.stack__item--told) { --about: 14rem; }
+  .stack__name { --room-w: calc(100vw - 2 * var(--gutter, 1.25rem) - 3rem - var(--about)); --room-h: 50svh; font-size: max(1.0625rem, min(25svh, var(--free))); }
+  .stack__about { width: var(--about); }
+  .stack__text { --room-w: var(--about); }
 }
 
 @media screen and (prefers-reduced-motion: no-preference) {

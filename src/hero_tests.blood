@@ -108,6 +108,43 @@ test "a first screen that needs more than the window scrolls to its end before t
     assert room("Light finds you", "", "See every photograph of last summer", "Ask about a date in the mountains") == "low"
     // And no phone is high enough for a word without an end.
     assert room("W".repeat(500), text, "View work", "Contact") == "all"
+    // Nor for a button with as many words as it may have. A label takes the lines it needs.
+    assert room("Light finds you", "", "Book a wedding ".repeat(33), "") == "all" && room("Light finds you", "", "W".repeat(500), "") == "all"
+    assert room("Memories of home", "Photographs of intimate weddings and elopements, in the mountains of Colorado and wherever the road may lead.",
+        "Book a wedding photography consultation", "Explore the complete portfolio") == "low"
+}
+
+test "the first screen has a stand-in that keeps the menu's place free, and nobody reads it twice" {
+    let site = phos.Site {}
+    site.home.hero.heading = "Memories of home"
+    site.home.hero.text = "Quiet \"weddings\""
+    site.home.hero.primary = "Book & plan"
+    let html = page(site, library(), "")
+    let stand = html.split("<div class=\"hero__stand wrap\" aria-hidden=\"true\"").get_cloned(1) ?? ""
+    stand = stand[0..(stand.find("</div></div></div>") ?? 0)].clone()
+    // The same words in the same order, with nothing to press and no text of its own.
+    assert stand.contains("<i class=\"hero__fold\"></i><span class=\"hero__mast") && stand.contains("data-say=\"Memories of home\"></b><div class=\"hero__foot\"><p class=\"hero__text lede\"")
+    assert stand.contains("data-say=\"Quiet &quot;weddings&quot;\"></p>") && stand.contains("<span class=\"btn\"><span data-say=\"Book &amp; plan\"></span></span>")
+    assert !stand.contains("<a ") && html.count(">Book &amp; plan<") == 1 && html.count(">Memories of home<") == 1
+    // It is as wide and as high as what is seen.
+    assert html.count("hero__text lede\" style=\"--calm:1\"") == 2 && html.count("<span class=\"btn\">") == 2
+}
+
+/// The home page with this title under its first photo.
+priv fn card(title: str) -> str {
+    let lib = library()
+    lib.categories[1].photos[0].title = title.clone()
+    page(phos.Site {}, lib, "")
+}
+
+test "a long title beside the print can also stand below the wall" {
+    let long = "The afternoon we spent with family and friends, the rainstorms and the fleeting light. ".repeat(5).trim()
+    let html = card(long)
+    let high = phos.view.height_in(long, "1.05rem", "1.27rem", 10.0, 60.0).replace("var(--room)", "var(--mw)")
+    // hero.css shows one of the two, whichever has the room.
+    assert html.count(";--card:$high\"") == 2 && html.contains("<p class=\"hero__label\"><b>$long</b>") && html.contains("<p class=\"hero__caption\"><b>$long</b>")
+    assert card("Dawn").contains("hero__label") && !card("Dawn").contains("hero__caption")
+    assert !card("").contains("hero__label") && !card("").contains("--card:")
 }
 
 test "the heading keeps its own room free, in its words and out of sight" {
@@ -115,11 +152,12 @@ test "the heading keeps its own room free, in its words and out of sight" {
     site.home.hero.heading = "\"Light\" <finds> & you"
     let html = page(site, library(), "")
     let shape = phos.view.shape(site.home.hero.heading)
-    assert html.contains("<div class=\"hero__words wrap\" data-heading=\"&quot;Light&quot; &lt;finds&gt; &amp; you\" style=\"$shape\">")
+    assert html.contains("<div class=\"hero__words wrap\" style=\"$shape\">") && html.contains("aria-hidden=\"true\" style=\"$shape\">")
+    assert html.contains("<b class=\"hero__least\" data-say=\"&quot;Light&quot; &lt;finds&gt; &amp; you\"></b>")
     // Without a heading of its own the page shows the name.
     site.home.hero.heading = ""
     site.identity.name = "Ada & Co"
-    assert page(site, library(), "").contains(" data-heading=\"Ada &amp; Co\"")
+    assert page(site, library(), "").contains(" data-say=\"Ada &amp; Co\"")
     // The photo has a place of its own, so it can stay in the window while the words scroll.
     assert html.contains("<div class=\"hero__sky\"><a class=\"hero__print\"")
     assert !page(site, phos.Library {}, "").contains("hero__sky")

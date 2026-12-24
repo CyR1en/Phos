@@ -95,9 +95,10 @@ export default function init(root) {
 
   const drive = () => {
     root.toggleAttribute('data-drive', moving())
-    const box = root.getBoundingClientRect()
-    // The same 0..1 as `animation-range: cover`.
-    root.style.setProperty('--y', Math.min(1, Math.max(0, (innerHeight - box.top) / (box.height + innerHeight))).toFixed(5))
+    const box = root.getBoundingClientRect(), stage = root.querySelector('.scene__stage')
+    // The same 0..1 as `animation-range: cover`, which leaves out what a lot of words add to the stage.
+    const over = root.dataset.told === undefined ? 0 : stage.offsetHeight - innerHeight
+    root.style.setProperty('--y', Math.min(1, Math.max(0, (innerHeight - box.top) / (box.height - over + innerHeight))).toFixed(5))
   }
   const lean = () => {
     x += (toX - x) * .09

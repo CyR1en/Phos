@@ -6,6 +6,10 @@ priv const UNASKED: u64 = 6
 /// A name longer than this, in the size of the type, can need more than the window on a phone.
 const ENDLESS: f64 = 120.0
 
+/// The most lines about a panel that fit it in every window, in the narrowest column there is, in the size of the type.
+priv const TOLD: u64 = 8
+priv const COLUMN: f64 = 10.2
+
 /// Categories and galleries as full-screen photographs that slide over one another.
 pub fn collections_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library) {
     let items: Vec<phos.CollectionItem> = []
@@ -63,12 +67,17 @@ priv fn home_panel(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ther
 
 priv fn home_cover(mut h: http.HtmlBuf, p: phos.Photo, href: str, slug: str, name: str, text: str, n: u64) {
     // Such a panel grows, so it cannot stand still while the next one slides over it.
-    let long = if run_length(name) > ENDLESS { " stack__item--long" } else { "" }
-    h.raw("<li class=\"stack__item$long\"><a class=\"stack__panel on-photo\" href=\"${esc(href)}\"${bright(p)} style=\"--tone:${p.tone};--shade:${home_shade(p)};--bright:${num(luma_words(p))};--bright-tall:${num(luma_foot(p))};--lift:${num(lift(p))}\">")
+    let endless = run_length(name) > ENDLESS
+    let told = lines_in_room(text, COLUMN) > TOLD
+    let long = if told { " stack__item--long stack__item--told" } else if endless { " stack__item--long" } else { "" }
+    // On a phone the text stands under the name. Four lines have their place there, and more take it from the name.
+    let lines = lines_in_room(text, 14.0)
+    let more = if lines > 4 && !told { ";--more:${lines - 4}" } else { "" }
+    h.raw("<li class=\"stack__item$long\"><a class=\"stack__panel on-photo\" href=\"${esc(href)}\"${bright(p)} style=\"--tone:${p.tone};--shade:${home_shade(p)};--bright:${num(luma_words(p))};--bright-tall:${num(luma_foot(p))};--lift:${num(lift(p))}$more\">")
     // The gallery page gives its first photo the same name, so the browser carries one into the other.
     h.raw("<span class=\"stack__cover\" style=\"view-transition-name:${cover_name(slug)}\">")
     img(mut h, p, Img { sizes: covering(p, 45.0), class: "stack__photo", alt: .Some("") })
-    h.raw("</span><canvas class=\"stack__soft\" width=\"1\" height=\"1\" aria-hidden=\"true\"></canvas><span class=\"stack__words\"><span class=\"stack__name display\"${fitted_name(name)}>")
+    h.raw("</span><canvas class=\"stack__soft\" width=\"1\" height=\"1\" aria-hidden=\"true\"></canvas><span class=\"stack__words\"><span class=\"stack__name${if endless { " stack__name--long" } else { "" }} display\"${fitted_name(name)}>")
     h.text(name)
     h.raw("</span><span class=\"stack__about\">")
     if text != "" { h.elem("span", [("class", "stack__text lede whole"), ("style", longest_word(text))], text) }

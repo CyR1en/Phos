@@ -148,3 +148,43 @@ test "words without an end are marked, and ordinary long ones are not" {
     assert html.count("stack__item--long") == 1
     assert !page(phos.Home { sections: only("collections") }).contains("stack__item--long")
 }
+
+/// Selected work with one photo that has this title, and the frame that it hangs in.
+priv fn frame(title: str) -> str {
+    let lib = library()
+    lib.categories[0].photos[1].title = title.clone()
+    let home = phos.Home { work: phos.Work { photos: ["wedding/b.jpg"] }, sections: only("work") }
+    let html = phos.view.home(phos.Site { home }, lib, phos.view.Ask { path: "/" })
+    let rest = html.split("<li class=\"work__frame\" ").get_cloned(1) ?? ""
+    rest[0..(rest.find(">") ?? 0)].clone()
+}
+
+test "a caption tells the style sheet how high it stands under its photo" {
+    // The photo hangs 66 hundredths of the window down, and is two thirds as wide.
+    let long = "The afternoon we spent with family and friends, the rainstorms and the fleeting light. ".repeat(5).trim()
+    assert long.len() == 434
+    assert frame(long).contains(";--cap:calc(${phos.view.height_in(long, "1rem", "1.22rem", 44.0 * 0.18, 44.0)} + 0rem);--run:${phos.view.num(phos.view.run_length(long))}\"")
+    // The reported caption: 13 lines or more where the photo is 283 points wide, and there is room for five.
+    assert phos.view.lines_in_room(long, 283.0 / 16.0) >= 12
+    // One short line is one line in any window, and a photo without words needs no room.
+    assert frame("Dawn").contains(";--cap:calc(min(1.22rem*1) + 0rem)") && frame("").contains(";--cap:calc(0rem + 0rem)")
+}
+
+/// The panel of one category with this text about it.
+priv fn panel(text: str) -> str {
+    let collections = phos.Collections { items: [phos.CollectionItem { slug: "cars", text: text.clone() }] }
+    page(phos.Home { collections, sections: only("collections") })
+}
+
+test "what a panel says about itself is never cut: more than fits makes it grow" {
+    let text = "The afternoon we spent with family and friends. "
+    assert !panel(text).contains("stack__item--long") && !panel(text).contains("--more:")
+    // Six lines on a phone take the room of two from the name.
+    assert !panel(text.repeat(3)).contains("stack__item--long") && panel(text.repeat(3)).contains(";--more:")
+    let much = panel(text.repeat(200))
+    assert much.contains("stack__item stack__item--long stack__item--told") && !much.contains("stack__name--long") && !much.contains("--more:")
+    // The name of such a panel keeps its lines close together, but a name without an end does not.
+    let endless = library()
+    endless.categories[1].name = "W".repeat(200)
+    assert phos.view.home(phos.Site { home: phos.Home { sections: only("collections") } }, endless, phos.view.Ask { path: "/" }).count("stack__name stack__name--long") == 1
+}
