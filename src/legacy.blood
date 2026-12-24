@@ -1347,11 +1347,22 @@ pub fn photo_at(lib: phos.Library, j: phos.moves.Journal, path: str) -> Option<p
     .None
 }
 
+/// Whether 1.x had a photo at the address `path`, wherever that is now, and also when nobody can say.
+pub fn was_shown(j: phos.moves.Journal, path: str) -> bool { !shown_as(j, path).is_empty() }
+
 /// The id today of the photo that 1.x had at the address `path`. Empty when it is deleted, and `NOBODY` when
 /// none or more than one of the photos that 1.x had could be meant: it wrote those to the same file.
 priv fn shown_at(j: phos.moves.Journal, path: str) -> str {
-    let .Some(from) = source_of(path) else { return phos.moves.NOBODY }
+    let found = shown_as(j, path)
+    if found.len() != 1 { return phos.moves.NOBODY }
+    for id in found.items_view() { return id.clone() }
+    phos.moves.NOBODY
+}
+
+/// The ids today of all the photos of 1.x that it could have had at the address `path`.
+priv fn shown_as(j: phos.moves.Journal, path: str) -> Set<str> {
     let found: Set<str> = Set.new<str>()
+    let .Some(from) = source_of(path) else { return found }
     let folder = "${from.slug}/"
     // A visitor waits for this, so only what fits is followed to where it is now.
     for n in j.old_names {
@@ -1362,9 +1373,7 @@ priv fn shown_at(j: phos.moves.Journal, path: str) -> str {
         let sure = phos.moves.reaches(j, n.at)
         for id in fits { let _ = found.insert(if sure { phos.moves.today(j, id.clone(), n.at) } else { phos.moves.NOBODY.clone() }) }
     }
-    if found.len() != 1 { return phos.moves.NOBODY }
-    for id in found.items_view() { return id.clone() }
-    phos.moves.NOBODY
+    found
 }
 
 /// What 1.x made a file of.

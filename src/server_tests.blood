@@ -364,12 +364,25 @@ test "an old address of a photo follows it, and never leads to another one" {
             let _there = s.put_category(phos.Category { slug: "Street Photos", photos: [phos.Photo { id: "Street Photos/a 1.jpg", category: "Street Photos", file: "a 1.jpg", key: "k2", widths: [480] }] })
         } })
         for at in [full.clone(), "/photos/thumbs/street-photos/a%201.webp"] { assert "$at ${header(server.get(at), "location")}" == "$at /p/k1/2560.jpg" }
+        // While the disk that it is on is away, it leads nowhere. The viewer has to know that 1.x had one, or it would open
+        // the photo of today that is called so.
+        let small = "/photos/thumbs/street-photos/a%201.webp"
+        let away = Shared.with_mutex(app.state, { mut s => { let was = s.library.clone(); s.library.categories.retain({ c => c.slug != "cars" }); was } })
+        for at in [full.clone(), small.clone()] { let r = server.get(at); assert "$at ${r.status} ${header(r, "x-phos-old")}" == "$at 404 1" }
+        Shared.with_mutex(app.state, { mut s => { s.library = away.clone() } })
+        assert header(server.get(full), "location") == "/p/k1/2560.jpg"
         // Then it is deleted.
         Shared.with_mutex(app.state, { mut s => { s.journal.moves.push(phos.moves.Move { at: 6, from: "cars/a 1.jpg", step: "done" }) } })
-        assert server.get(full).status == 404
+        for at in [full.clone(), small.clone(), "/photos//thumbs/street-photos/a%201.webp"] { let r = server.get(at); assert "$at ${r.status} ${header(r, "x-phos-old")}" == "$at 404 1" }
+        // 1.x never had one of this name.
+        for at in ["/photos/thumbs/street-photos/a%202.webp", "/photos/thumbs/cars/a%201.webp", "/photos/", "/nowhere/"] {
+            let r = server.get(at)
+            assert "$at ${r.status} ${header(r, "x-phos-old")}" == "$at 404 "
+        }
         // A site that never was a 1.x site has no such addresses.
         Shared.with_mutex(app.state, { mut s => { s.journal = phos.moves.Journal {} } })
-        assert server.get(full).status == 404
+        let r = server.get(full)
+        assert "${r.status} ${header(r, "x-phos-old")}" == "404 "
     }
 }
 

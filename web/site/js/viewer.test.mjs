@@ -66,13 +66,16 @@ const click = id => tell('click', { target: { closest: () => link(id) }, prevent
 const key = name => dialog.tell('keydown', { key: name })
 const GONE = '#photo=a/gone.jpg'
 
-/** Where the server says that addresses of 1.x lead, and what was asked. */
-const led = { '/photos/thumbs/old-a/1.webp': '/p/a2jpg/480.jpg', '/photos/thumbs/old%20b/x%2Fy.webp': '/p/none/480.jpg', '/photos/thumbs/a/1.jpg.webp': '/p/a3jpg/480.jpg' }, asked = []
-let slow = 0
+/** Where the server says that addresses of 1.x lead, those that lead nowhere any more, and what was asked. */
+const led = { '/photos/thumbs/old-a/1.webp': '/p/a2jpg/480.jpg', '/photos/thumbs/old%20b/x%2Fy.webp': '/p/none/480.jpg', '/photos/thumbs/a/1.jpg.webp': '/p/a3jpg/480.jpg' }
+const lost = ['/photos/thumbs/a/3.jpg.webp'], asked = []
+let slow = 0, down = 0
 globalThis.fetch = async (url, { method }) => {
   asked.push(`${method} ${url}`)
   await wait(slow)
-  return { ok: url in led, url: 'http://phos.test' + (led[url] ?? url) }
+  if (down === 'line') throw new TypeError('Failed to fetch')
+  const status = down || (url in led ? 200 : 404)
+  return { ok: status === 200, status, url: 'http://phos.test' + (led[url] ?? url), headers: new Headers(lost.includes(url) ? { 'X-Phos-Old': '1' } : {}) }
 }
 
 entries = [{ state: null, hash: GONE }]
@@ -171,6 +174,23 @@ test('a file that was called 1.jpg.png in 1.x is not the 1.jpg of today, and an 
     await wait(TURN * 3)
     assert.equal(document.activeElement, link(id), hash)
   }
+})
+
+test('an address of 1.x opens no other photo when its own is gone, or the server does not answer', async () => {
+  asked.length = 0
+  // What 1.x called so was a 3.jpg.png, and that is deleted. The 3.jpg of today is another photo.
+  type('#photo=a%2F3.jpg')
+  await wait(TURN * 2)
+  assert.equal(dialog.open, false)
+  for (down of ['line', 502, 503]) {
+    for (const hash of ['#photo=a%2F2.jpg', '#photo=old-a%2F1']) {
+      type(hash)
+      await wait(TURN * 2)
+      assert.equal(dialog.open, false, `${down} ${hash}`)
+    }
+  }
+  down = 0
+  assert.equal(asked.length, 7)
 })
 
 test('an address of 1.x opens nothing when nobody knows the photo, or it is on another page', async () => {

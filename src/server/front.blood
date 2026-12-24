@@ -122,12 +122,12 @@ priv fn visit(app: App, req: http.Request) -> http.Response needs { std.sys.Cloc
     let plain = plainly(path)
     let there = if plain.ends_with("/") { plain.clone() } else { "$plain/" }
     // A new gallery in the draft has its address already.
-    let (away, real) = Shared.with_mutex(app.state, { mut s => {
+    let (away, real, was) = Shared.with_mutex(app.state, { mut s => {
         let site = if preview && s.draft is .Some(d) { d } else { s.live }
         // 1.x had folders without a name, whose photos had doubled slashes in their address.
         let away: Option<str> = if path.starts_with("/photos/") { old_address(path, cat, site, s.library, s.journal) } else { .None }
         if away is .None { away = old_address(plain, cat, site, s.library, s.journal) }
-        (away, is_page(there, site, s.library))
+        (away, is_page(there, site, s.library), phos.legacy.was_shown(s.journal, path) || phos.legacy.was_shown(s.journal, plain))
     } })
     let rest = std.text.from_utf8_lossy(req.query())
     if away is .Some(now) {
@@ -144,7 +144,9 @@ priv fn visit(app: App, req: http.Request) -> http.Response needs { std.sys.Cloc
     if wish.preview {
         return http.Response.bytes(status, move file.plain).with_content_type(file.mime).with_header("Cache-Control", PRIVATE)
     }
-    file.reply(req, status, REVALIDATE)
+    let answer = file.reply(req, status, REVALIDATE)
+    // The viewer asks for old addresses. A photo of today that is called alike is not the one that this was about.
+    if was { answer.with_header("X-Phos-Old", "1") } else { answer }
 }
 
 /// `path` with single slashes, and without the name of the file that a page is in.

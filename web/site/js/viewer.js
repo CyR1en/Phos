@@ -72,7 +72,8 @@ const linkNow = id => (/^#photo=[^/]*%2F/i.test(location.hash) ? null : linkFor(
 /**
  * Hands `then` the link of a photo that 1.x called `id`, if it is on this page: that had the folder in small letters and
  * dashes, and the file without its ending. The photo can have moved since, and another one can have its name, so the
- * server is asked which one it is. When it knows of none, somebody may have written one of today's addresses that way.
+ * server is asked which one it is. Only when it says that 1.x had none of this name, somebody may have written one of
+ * today's addresses that way. A photo that is deleted, or a question without an answer, opens nothing.
  */
 async function old(id, then) {
   const parts = id.split('/')
@@ -82,7 +83,8 @@ async function old(id, then) {
   const key = answer?.ok && new URL(answer.url).pathname.match(/^\/p\/([^/]+)\//)?.[1]
   // Somebody may have opened a photo meanwhile, or gone somewhere else.
   if ((now && !now.closing) || wanted() !== id) return
-  const link = key ? [...document.querySelectorAll('[data-view]')].find(a => laidOut(a) && a.querySelector('img[srcset]')?.getAttribute('srcset').includes(`/p/${key}/`)) : linkFor(id)
+  const link = key ? [...document.querySelectorAll('[data-view]')].find(a => laidOut(a) && a.querySelector('img[srcset]')?.getAttribute('srcset').includes(`/p/${key}/`))
+    : answer?.status === 404 && !answer.headers.has('X-Phos-Old') ? linkFor(id) : null
   if (link) then(link)
 }
 
