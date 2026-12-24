@@ -93,6 +93,7 @@ pub fn develop_all(app: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, s
         if done.key == "" && done.problem == "" { done.problem = "This photo could not be developed." }
         let left = Shared.with_mutex(app.state, { mut s => {
             s.busy.retain({ id => id != photo.id })
+            if done.key != "" { let _ = s.shelf.insert(done.key.clone()) }
             // The file may have been replaced, moved or deleted meanwhile, and the owner may have
             // edited its words. Only take over what developing found out.
             if s.photo(photo.id) is .Some(now) && phos.library.same_file(now, photo) {
@@ -116,10 +117,37 @@ pub fn hands(app: App) -> u64 needs { std.tasks.Tasks } {
     std.num.clamp(std.num.max(std.tasks.Tasks.width(), 2u64) - 1, 1u64, 3u64)
 }
 
+/// How many of them go in one turn, because everybody else waits for the desk meanwhile.
+priv const ONE_TURN: u64 = 20
+
+/// Throws away what was developed of photos that are not here any more. Nobody could see it since they went. What somebody
+/// took away without Phos stays, because it may come back with its disk. `seen` is the state of the library after which
+/// nothing was left to do.
+pub fn clear_shelf(app: App, mut seen: u64) needs { std.sys.Fs } {
+    if Shared.with_mutex(app.state, { mut s => s.news }) == seen { return }
+    // Nobody can add the same picture again meanwhile, because that takes the desk.
+    Shared.with_mutex(app.desk, { mut _d => {
+        let look: Option<(Vec<str>, u64)> = Shared.with_mutex(app.state, { mut s => {
+            // Whoever develops a photo takes what is there of it already.
+            if s.busy.is_empty() && s.waiting() == 0 { .Some((s.spare(), s.news)) } else { .None }
+        } })
+        let .Some((old, news)) = move look else { return }
+        let cleared: Vec<str> = []
+        for i in 0..std.num.min(old.len(), ONE_TURN) { if phos.develop.throw_away(app.config.cache, old[i]) { cleared.push(old[i].clone()) } }
+        // What cannot go now is tried again when something else changes, and after the next start.
+        if cleared.len() == old.len() || cleared.len() < ONE_TURN { seen = news }
+        if cleared.is_empty() { return }
+        Shared.with_mutex(app.state, { mut s => {
+            for key in cleared { let _ = s.shelf.remove(key) }
+            s.library_dirty = true
+        } })
+    } })
+}
+
 /// Small jobs on a timer until the server stops.
 pub fn keep_house(app: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process } {
     let turn: u64 = 0
-    let seen: u64 = 0
+    let (seen, cleared): (u64, u64) = (0, 0)
     while !stopping(app) {
         std.sys.Clock.sleep(std.time.millis(250))
         turn += 1
@@ -130,6 +158,7 @@ pub fn keep_house(app: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, st
         // Said once already, when it did not work.
         if turn % 20 == 0 { Shared.with_mutex(app.desk, { mut _d => write_down(app) catch { phos.Trouble { .. } => {} } }) }
         if turn % 20 == 10 { phos.api.look_out_again(app, mut seen) }
+        if turn % 4 == 2 { clear_shelf(app, mut cleared) }
         if turn % 12 == 0 { load_snippets(app) }
         if turn % 240 == 1 { turn_year(app) }
         if turn % 240 == 0 { phos.repeat.tidy(app) }

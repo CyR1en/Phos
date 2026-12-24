@@ -4,6 +4,8 @@ namespace phos.server
 
 /// Kept forever: the address changes when the content does.
 pub const FOREVER: str = "public, max-age=31536000, immutable"
+/// The same for a photo, but a proxy on the way asks again every day, because the owner may have deleted it since.
+pub const PHOTO: str = "public, max-age=31536000, s-maxage=86400, immutable"
 /// Kept, but checked with the server before every use.
 pub const REVALIDATE: str = "no-cache"
 pub const PRIVATE: str = "no-store"

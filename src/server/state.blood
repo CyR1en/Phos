@@ -27,6 +27,8 @@ pub struct State {
     pub developed: u64 = 0
     /// Photos some worker is developing right now, by id.
     pub busy: Vec<str> = []
+    /// The keys of everything that Phos has developed and not thrown away again. See `clear_shelf`.
+    pub shelf: Set<str> = Set.new<str>()
     /// Messages waiting to be copied to the owner's mailbox, by id.
     pub outbox: Vec<str> = []
     /// Where photos went.
@@ -125,6 +127,14 @@ pub fn State.waiting(s: State) -> u64 {
         }
     }
     n
+}
+
+/// The keys on the shelf that no photo has, neither one that is here nor one that may come back.
+pub fn State.spare(s: State) -> Vec<str> {
+    let used: Set<str> = Set.new<str>()
+    for c in s.library.categories { for p in c.photos { let _ = used.insert(p.key.clone()) } }
+    for g in s.journal.gone { let _ = used.insert(g.key.clone()) }
+    [key.clone() for key in s.shelf.items_view() if !used.contains(key)]
 }
 
 pub fn State.photo(s: State, id: str) -> Option<phos.Photo> {

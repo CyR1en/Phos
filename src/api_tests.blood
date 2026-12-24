@@ -269,6 +269,86 @@ test "looking again finds developed files that are gone" {
     }
 }
 
+/// Lets the photo `id` have been developed as `key` a moment ago.
+priv fn develop_as(app: phos.server.App, id: str, key: str) needs { std.sys.Fs } fails { std.sys.IoError, phos.Trouble } {
+    let p = known_photo(app, id)?
+    p.key = key.clone()
+    p.widths = [480, 640]
+    p.sizes = [4, 4]
+    p.sums = [0, 0]
+    put_known(app, p)
+    Shared.with_mutex(app.state, { mut s => { let _ = s.shelf.insert(key.clone()) } })
+    std.sys.Fs.make_dir_all("/cache/$key")?
+    for w in p.widths { std.sys.Fs.write("/cache/$key/$w.jpg", [0xff, 0xd8, 0xff, 0xd9])? }
+}
+
+/// The folders in the cache once Phos had the time to clear it.
+priv fn cleared(app: phos.server.App) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let seen: u64 = 0
+    phos.server.clear_shelf(app, mut seen)
+    let out: Vec<str> = [e.name[0..1].clone() for e in std.sys.Fs.list("/cache")?]
+    out.sort()
+    std.text.join(out, "")
+}
+
+/// A key that begins with `letter`.
+priv fn key_of(letter: str) -> str { "$letter${"0".repeat(15)}" }
+
+test "what was developed of a photo goes when the photo does" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        for (id, letter) in [("cars/a.jpg", "a"), ("cars/b.jpg", "b"), ("wedding/a.jpg", "b")] { develop_as(app, id, key_of(letter))? }
+        for other in ["notes", key_of("e")] { std.sys.Fs.make_dir_all("/cache/$other")? }
+        assert cleared(app)? == "aben"
+        // Moving it is no reason, and neither is another photo with the same file that goes.
+        let _moved = move_photo(app, "cars/a.jpg", .None, MoveTo { to: "wedding" })?
+        let _gone = drop_all(app, .None, Picked { photos: ["cars/b.jpg"] })?
+        assert cleared(app)? == "aben"
+        // While something is developed it stays, because that may be the same picture. A file that is not from Phos stays too.
+        std.sys.Fs.write("/cache/${key_of("a")}/.800.jpg.blood-tmp-12-3", [1])?
+        std.sys.Fs.write("/cache/${key_of("b")}/notes.txt", [1])?
+        let _new = upload(app, "wedding", .None, "c.jpg", JPEG)?
+        let _gone = drop_all(app, .None, Picked { photos: ["wedding/a.jpg", "wedding/a-2.jpg"] })?
+        assert cleared(app)? == "aben"
+        // A stop comes before it can go.
+        save_dirty_library(app)
+        let again = start()?
+        defer again.release()
+        develop_as(again, "wedding/c.jpg", key_of("c"))?
+        assert cleared(again)? == "bcen" && [e.name.clone() for e in std.sys.Fs.list("/cache/${key_of("b")}")?] == ["notes.txt"]
+        // Another file takes its place.
+        swap_in(again, PNG, "wedding/c.jpg")?
+        develop_as(again, "wedding/c.png", key_of("d"))?
+        assert cleared(again)? == "bden"
+        let _gone = drop_all(again, .None, Picked { category: "wedding" })?
+        assert cleared(again)? == "ben"
+    }
+}
+
+test "what was developed of a photo stays while its disk is away" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        for (id, letter) in [("cars/a.jpg", "a"), ("cars/b.jpg", "a"), ("wedding/a.jpg", "b")] { develop_as(app, id, key_of(letter))? }
+        std.sys.Fs.rename("/photos/wedding", "/photos/.away")?
+        let _lib = rescan(app)?
+        assert cleared(app)? == "ab"
+        save_dirty_library(app)
+        let again = start()?
+        defer again.release()
+        assert cleared(again)? == "ab"
+        // The owner says that it does not come back.
+        std.sys.Fs.make_dir_all("/photos/wedding")?
+        let _lib = rescan(again)?
+        assert cleared(again)? == "ab"
+        let _gone = drop_all(again, .None, Picked { category: "wedding" })?
+        assert cleared(again)? == "a"
+    }
+}
+
 priv fn slugs(app: phos.server.App) -> str { Shared.with_mutex(app.state, { mut s => slugs_of(s.library) }) }
 
 test "categories keep the order they are given" {

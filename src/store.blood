@@ -30,12 +30,15 @@ pub struct Opened {
     /// The last known library, and as of when its photos are called that. See `phos.moves`.
     pub library: phos.Library
     pub library_moved: i64
+    /// What was developed of photos that were not in it any more, by its keys. See `phos.server.clear_shelf`.
+    pub spare: Vec<str>
 }
 
 /// `library.json`.
 @derive(std.Json)
 priv struct Shelf {
     moved: i64 = 0
+    spare: Vec<str> = []
     library: phos.Library = phos.Library {}
 }
 
@@ -64,7 +67,7 @@ pub fn open(dir: str, origin: str = "") -> Opened needs { std.sys.Fs, std.sys.Cl
     journal.since = std.num.max(journal.since, reached(journal, live, draft))
     let messages: Vec<phos.Message> = load<Vec<phos.Message>>(dir, "messages.json")? ?? []
     let shelf: Shelf = load<Shelf>(dir, "library.json")? ?? Shelf {}
-    Opened { live, draft, imported, unsaved, journal, settings, messages, library: shelf.library.clone(), library_moved: shelf.moved }
+    Opened { live, draft, imported, unsaved, journal, settings, messages, library: shelf.library.clone(), library_moved: shelf.moved, spare: shelf.spare.clone() }
 }
 
 /// How far the documents have followed, when that is further than `journal` goes: the file was lost, or an
@@ -366,10 +369,10 @@ pub fn save_messages(dir: str, messages: Vec<phos.Message>) needs { std.sys.Fs }
     write(dir, "messages.json", std.json.encode(messages), true)?
 }
 
-/// `moved` is as of when the photos in it are called that.
-pub fn save_library(dir: str, library: phos.Library, moved: i64) needs { std.sys.Fs } fails { phos.Trouble } {
+/// `moved` is as of when the photos in it are called that. `spare` as in `Opened`.
+pub fn save_library(dir: str, library: phos.Library, moved: i64, spare: Vec<str>) needs { std.sys.Fs } fails { phos.Trouble } {
     // Rebuilt from the photos when it is lost, so it can skip the flush that the others pay for.
-    std.sys.Fs.write_atomic(std.path.join(dir, "library.json"), std.json.encode(Shelf { moved, library: library.clone() })) catch {
+    std.sys.Fs.write_atomic(std.path.join(dir, "library.json"), std.json.encode(Shelf { moved, spare: spare.clone(), library: library.clone() })) catch {
         e => fail trouble(e, "save the photo library"),
     }
 }

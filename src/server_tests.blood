@@ -111,6 +111,25 @@ test "only plain names reach the cache folder" {
     for bad in ["", "-1", "12a", "123456", "1.5", "٣"] { assert !is_width(bad) }
 }
 
+test "a developed photo is out there for as long as the photo is" {
+    let key = "0a1b2c3d4e5f6071"
+    provide { std.sys.Clock.Live, std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/cache/$key")?
+        for w in ["480", "800"] { std.sys.Fs.write("/cache/$key/$w.jpg", [0xff, 0xd8, 0xff, 0xd9])? }
+        let one = phos.Photo { id: "cars/a.jpg", category: "cars", file: "a.jpg", key: key.clone(), widths: [480, 1200] }
+        let lib = phos.Library { categories: [phos.Category { slug: "cars", photos: [one] }] }
+        let app = App.new(phos.config.Config { cache: "/cache" }, State { live: phos.Site {}, library: lib, door: phos.auth.Door.new("", b"0123") })
+        defer app.release()
+        let known = get("If-None-Match: \"$key-480\"\r\n")
+        let there = photo(app, get(""), key, "480.jpg")
+        assert there.status == 200 && there.body.len() == 4 && photo(app, known, key, "480.jpg").status == 304
+        // A file that no photo says it has, and other ways to write one that it has.
+        for file in ["800.jpg", "0480.jpg", "480", "480.JPG", "480.jpg.jpg"] { assert "$file ${photo(app, get(""), key, file).status}" == "$file 404" }
+        Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos = [] } })
+        assert photo(app, get(""), key, "480.jpg").status == 404 && photo(app, known, key, "480.jpg").status == 404
+    }
+}
+
 test "the policy never allows scripts inside a page" {
     let p = policy("https://stats.example.com")
     assert p.contains("script-src 'self' https://stats.example.com;")
@@ -583,8 +602,10 @@ test "a developed file that is as long but damaged is never sent" {
         for bytes in [b"\xff\xd8 LARGER \xff\xd9".to_vec(), Vec.filled(12, 0u8)] {
             Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].key = "0a1b" } })
             std.sys.Fs.write("/cache/0a1b/800.jpg", bytes)?
+            assert photo(app, get(""), "0a1b", "480.jpg").status == 200
             assert photo(app, get("If-None-Match: \"0a1b-800\"\r\n"), "0a1b", "800.jpg").status == 404
-            assert the_photo(app).key == "" && photo(app, get(""), "0a1b", "480.jpg").status == 200
+            // Until it is developed again, no photo has any of them.
+            assert the_photo(app).key == "" && photo(app, get(""), "0a1b", "480.jpg").status == 404
         }
     }
 }
@@ -610,6 +631,7 @@ test "a developed file that was cut short is never sent, and is made again" {
                 assert photo(app, get(""), "0a1b", "800.jpg").status == 404
                 // Whole again, and of the same photo.
                 std.sys.Fs.write("/cache/0a1b/800.jpg", whole)?
+                Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].key = "0a1b" } })
                 assert photo(app, get(""), "0a1b", "800.jpg").status == 200
             }
         }

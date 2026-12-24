@@ -27,6 +27,10 @@ pub fn prepare(move config: phos.config.Config) -> App
     phos.library.sweep(config.photos)
     finish_order(config, journal)
     let known = opened.library.clone()
+    let shelf: Set<str> = Set.new<str>()
+    for key in opened.spare { let _ = shelf.insert(key.clone()) }
+    for c in known.categories { for p in c.photos { let _ = shelf.insert(p.key.clone()) } }
+    for g in journal.gone { let _ = shelf.insert(g.key.clone()) }
     // The library is written down later than the rest, so it may still have to follow.
     let follows = opened.library_moved >= journal.since
     if follows { phos.moves.follow(mut known, journal, opened.library_moved) }
@@ -106,6 +110,7 @@ pub fn prepare(move config: phos.config.Config) -> App
         unwritten: news,
         library: move library,
         library_dirty: true,
+        shelf: move shelf,
         news: 1,
         run: std.enc.hex_str(run),
         door: phos.auth.Door.new(config.password, secret),

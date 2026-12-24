@@ -112,11 +112,12 @@ pub struct Waiting {
     pub open: bool = false
 }
 
-/// A photo or a folder (`name/`) that somebody took away, and which picture it was.
+/// A photo or a folder (`name/`) that somebody took away, which picture it was, and what that was developed as.
 @derive(std.Json)
 pub struct Gone {
     pub name: str = ""
     pub print: str = ""
+    pub key: str = ""
 }
 
 /// How much of a document cannot be shown.
@@ -290,7 +291,7 @@ pub fn notice(mut j: Journal, was: phos.Library, now: phos.Library) -> bool {
         }
         for p in c.photos {
             if here.contains(p.id) || !known.insert(p.id.clone()) { continue }
-            out.push(Gone { name: p.id.clone(), print: p.print.clone() })
+            out.push(Gone { name: p.id.clone(), print: p.print.clone(), key: p.key.clone() })
             same = false
         }
     }

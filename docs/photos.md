@@ -30,6 +30,11 @@ there and the empty category stays, because Phos cannot take a disk away. To get
 category by hand, copy its words into the `_meta.yaml` there if you want them, and look for new photos. You then
 choose its places on your site again. Empty `.trash/` yourself when you need the space.
 
+The smaller copies that Phos has made of a photo go with it. From the moment you delete or replace it, nobody gets
+them any more, not even with their address, and Phos removes the files soon after. What others have already kept is out
+of its reach: a visitor's browser, a search engine, or a service such as Cloudflare in front of your site. Phos tells
+such a service to ask again after a day. If a photo has to be gone sooner, empty its cache there.
+
 Phos can be stopped at any moment, even by a power cut. When it starts again it finishes a move or takes it
 back. If one of the two folders is away by then, the photo stays in the other one. What is still in the first is not
 shown, and goes when the folder is back. When Phos moves or deletes a photo and may not take the old file away, it does
@@ -86,7 +91,8 @@ sit, a point of focus, a tiny blurred version, and what the camera recorded: len
 speed and ISO.
 
 Developed photos are JPEG, because Blood has no AVIF or lossy WebP encoder yet. They are kept in the
-cache folder, a volume named `developed` in the compose file. You can delete it at any time.
+cache folder, a volume named `developed` in the compose file. You can delete it at any time. When you take a photo out
+of its folder by hand, its smaller copies stay there in case its disk is only away, though nobody can open them.
 
 As a guide: 16 photos of 1 to 12 MB took 11 seconds on one core of a recent Mac, needed up to 240 MB
 of memory while developing, and became 51 MB of developed photos.

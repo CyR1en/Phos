@@ -785,11 +785,11 @@ priv fn category_body(app: phos.server.App, slug: str, stale: bool) -> CategoryB
 pub fn save_dirty_library(app: phos.server.App) needs { std.sys.Fs, std.sys.Stdio } {
     if !Shared.with_mutex(app.state, { mut s => s.library_dirty }) { return }
     Shared.with_mutex(app.desk, { mut _d => {
-        let (lib, moved) = Shared.with_mutex(app.state, { mut s => {
+        let (lib, moved, spare) = Shared.with_mutex(app.state, { mut s => {
             s.library_dirty = false
-            (s.library.clone(), phos.moves.last(s.journal))
+            (s.library.clone(), phos.moves.last(s.journal), s.spare())
         } })
-        try { phos.store.save_library(app.config.dir, lib, moved)? } catch {
+        try { phos.store.save_library(app.config.dir, lib, moved, spare)? } catch {
             phos.Trouble { message, .. } => phos.server.log("the photo library was not saved: $message"),
         }
     } })
@@ -1357,10 +1357,13 @@ priv fn replace(app: phos.server.App, name: str, at: Option<i64>, bytes: [u8], p
         if there is .None {
             let _same = meant_photo(app, name, at, print)?
             temp = phos.library.put_aside(photos, bytes)?
+            // Until the new file is in its place, nobody else can say that what it is developed as is needed.
+            Shared.with_mutex(app.state, { mut s => s.busy.push(temp.clone()) })
         }
         (there, temp, at ?? Shared.with_mutex(app.state, { mut s => phos.moves.last(s.journal) }))
     } })
     if move there is .Some(done) { return done }
+    defer { Shared.with_mutex(app.state, { mut s => s.busy.retain({ id => id != temp }) }) }
     try {
         // Developed first, so that a file that is no good never takes the place of one that is. One at a
         // time, because it takes a lot of memory. The desk stays free meanwhile.
@@ -1368,6 +1371,7 @@ priv fn replace(app: phos.server.App, name: str, at: Option<i64>, bytes: [u8], p
         let made: Option<phos.Photo> = Shared.with_mutex(app.darkroom, { mut _d => phos.server.develop_apart(app, trial) })
         let .Some(done) = move made else { fail trouble(503, "Phos is stopping. Try again in a minute.") }
         if done.problem != "" || done.key == "" { fail trouble(422, "The photo was not replaced. ${done.problem}") }
+        Shared.with_mutex(app.state, { mut s => { let _ = s.shelf.insert(done.key.clone()) } })
         Shared.with_mutex(app.desk, { mut _d => {
             if has_already(app, name, .Some(since), news)? is .Some(there) {
                 phos.library.drop_aside(photos, temp)

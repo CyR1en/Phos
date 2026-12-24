@@ -41,6 +41,11 @@ every asset's address, so browsers may keep the files for good. Photos work the 
 costs a 304 when nothing changed. The library has the length and a checksum of every developed file. One that is
 damaged is never sent, and is made again.
 
+A key is only answered while a photo in the library has it, so what was deleted or replaced is off the web at once. Its
+files go within a second or so, as soon as nothing is being developed, because that may be the same picture. `library.json`
+says which ones still have to go. Phos only removes what it has developed itself. What it made of a photo that somebody
+took away without it stays, and its key is in `moves.json`: when a disk comes back, nothing has to be developed again.
+
 ## Files and photos that move
 
 A photo's id is its place on disk, `category/file`, and every document names photos by it. So a photo that

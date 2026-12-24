@@ -62,6 +62,10 @@ jpeg_width() {
       } }'
 }
 photo_urls() { grep -oE '/p/[A-Za-z0-9]+/[0-9]+\.jpg' "$tmp/body" | sort -u; }
+# key_of ID: what that photo was developed as, from a library in the body.
+key_of() { grep -oE '"id":"[^"]*"|"key":"[^"]*"' "$tmp/body" | grep -F -A 1 "\"id\":\"$1\"" | tail -n 1 | cut -d'"' -f4; }
+# removed PATH: whether it goes within five seconds.
+removed() { tries=0; while [ -e "$1" ]; do tries=$((tries + 1)); [ $tries -lt 25 ] || return 1; sleep 0.2; done; }
 
 # --- Starting and stopping ---------------------------------------------------
 
@@ -211,6 +215,7 @@ done < "$tmp/list"
 if [ -z "$wrong" ] && [ $count -ge 6 ]; then ok "all $count sizes are there and as wide as they say"; else no "every size" "$count checked, wrong:$wrong"; fi
 if grep -q '"widths":\[.*1200\]' "$tmp/list"; then ok "the camera's rotation is applied"; else no "the camera's rotation is applied" "no 1200 px wide photo"; fi
 head_has "photos are kept for good" '^cache-control:.*immutable'
+head_has "but a proxy asks again" '^cache-control:.*s-maxage=86400'
 gets "an unchanged photo is a 304" 304 -H "If-None-Match: $(header etag)" "$url/p/$key/$width.jpg"
 gets "a size that does not exist" 404 "$url/p/$key/7.jpg"
 ask "$url/photos/all/"
@@ -221,6 +226,9 @@ if cmp -s "$here/smoke/upload.jpg" "$data/photos/coast/new.jpg"; then ok "the or
 if developed 1; then ok "the upload is developed"; else no "the upload is developed" "$done_ of $total after a minute"; fi
 ask "$url/photos/all/"
 body_has "and on the site" "coast/new.jpg"
+api GET library
+sent=$(key_of coast/new.jpg)
+gets "its developed files are out there" 200 "$url/p/$sent/480.jpg"
 gets "sent again because the answer got lost" 200 -b "$tmp/jar" -X PUT -H 'X-Phos: 1' -H 'X-Phos-Again: 1' -T "$here/smoke/upload.jpg" "$url/api/photos/coast/new.jpg"
 if [ "$(find "$data/photos/coast" -name 'new*' | wc -l)" -eq 1 ]; then ok "it is stored once"; else no "it is stored once"; fi
 
@@ -269,6 +277,8 @@ body_has "its gallery follows" "studio/new.jpg"
 gets "another file in its place" 200 -b "$tmp/jar" -X PUT -H 'X-Phos: 1' -T "$here/smoke/wide.jpg" "$url/api/photos/studio/new.jpg?replace=1"
 if cmp -s "$here/smoke/wide.jpg" "$data/photos/studio/new.jpg"; then ok "that file is stored"; else no "that file is stored"; fi
 if developed 0; then ok "and developed"; else no "and developed" "$done_ of $total after a minute"; fi
+gets "the one before is off the web" 404 "$url/p/$sent/480.jpg"
+if removed "$data/cache/$sent"; then ok "and gone from the cache"; else no "and gone from the cache"; fi
 api PATCH photos/studio/new.jpg -H 'X-Phos-Print: 0123456789abcdef01234567' -H 'Content-Type: application/json' -d '{"title":"Another one"}'
 is "words for the picture that was there are not for this one" "$status" 412
 mkdir "$data/photos/old times "
@@ -281,6 +291,7 @@ if grep -q 'title: By the sea' "$data/photos/old times /_meta.yaml"; then ok "ke
 api DELETE 'photos/old%20times%20%7C/turned.jpg'
 is "delete a photo" "$status" 200
 if [ -n "$(find "$data/photos/.trash" -name turned.jpg)" ] && [ ! -e "$data/photos/old times /turned.jpg" ]; then ok "it is in the trash"; else no "it is in the trash"; fi
+gets "another photo with the same file stays" 200 "$url/p/$key/$width.jpg"
 
 echo "Contact form"
 gets "a letter" 303 -X POST -d 'name=Ada&email=ada%40example.com&message=Hello+from+the+smoke+test' "$url/contact"
