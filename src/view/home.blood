@@ -12,24 +12,26 @@ pub fn home(site: phos.Site, lib: phos.Library, ask: Ask) -> str {
     open_page(mut h, site, lib, ask, doc)
     hero(mut h, site, lib, ask)
     h.raw("<div class=\"home\" data-home>\n")
-    for s in site.home.sections {
-        if !s.enabled { continue }
-        match s.kind {
-            "intro" => intro_section(mut h, site.home.intro),
-            "scene" => {
-                for one in site.home.scenes { if one.id == s.id { scene(mut h, one, lib, site.look) } }
-            },
-            "work" => work_section(mut h, site.home, lib),
-            "collections" => collections_section(mut h, site, lib),
-            "services" => services_section(mut h, site, lib),
-            "words" => words_section(mut h, site, lib),
-            "invite" => invite_section(mut h, site.home, lib),
-            _ => {},
-        }
-    }
+    for s in site.home.sections { if s.enabled { home_section(mut h, site, lib, s) } }
     h.raw("</div>\n")
     close_page(mut h, site, lib, ask, doc)
     (move h).finish().into_str()
+}
+
+/// One section of the home page.
+pub fn home_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, s: phos.Section) {
+    match s.kind {
+        "intro" => intro_section(mut h, site.home.intro),
+        "scene" => {
+            for one in site.home.scenes { if one.id == s.id { scene(mut h, one, lib, site.look) } }
+        },
+        "work" => work_section(mut h, site.home, lib),
+        "collections" => collections_section(mut h, site, lib),
+        "services" => services_section(mut h, site, lib),
+        "words" => words_section(mut h, site, lib),
+        "invite" => invite_section(mut h, site.home, lib),
+        _ => {},
+    }
 }
 
 /// The photo that stands for a category: its cover, or its first photo that could be developed.

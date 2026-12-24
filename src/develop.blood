@@ -348,7 +348,7 @@ priv fn decode_source(bytes: [u8], plan: Plan) -> image.Image fails { Refused } 
     let caps = image.Caps { max_pixels: MAX_PIXELS, max_chunks: 200_000 }
     if plan.half { return decode_half(bytes, MAX_JPEG_PIXELS) catch { _ => fail Refused { why: DAMAGED } } }
     let img = try {
-        if plan.jpeg { image.jpeg_decode_with(bytes, caps, image.JpegOptions {})? } else { image.decode(bytes, caps)? }
+        if plan.jpeg { image.jpeg_decode_with(bytes, caps, image.JpegOptions {})? } else { image.decode(bytes[0..png_end(bytes)], caps)? }
     } catch {
         image.Error.Unsupported => fail Refused { why: "This photo uses a rare variant of its format. Export it as a standard JPEG and replace it." },
         image.Error.PixelLimit { .. } => fail Refused { why: "This photo is too large to develop. Export a smaller JPEG and replace it." },

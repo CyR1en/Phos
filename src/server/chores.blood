@@ -98,8 +98,7 @@ pub fn develop_all(app: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, s
                 phos.library.take_over(mut merged, done)
                 let _there = s.put_photo(merged)
                 s.developed += 1
-                s.library_dirty = true
-                s.changed()
+                s.library_changed()
             }
             s.waiting()
         } })

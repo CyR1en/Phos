@@ -600,6 +600,27 @@ test "PNG and WebP photos develop, see-through parts on white" {
     }
 }
 
+test "what a program appended to a photo does not matter, and a PNG that breaks off is damaged" {
+    provide { std.sys.MemFs } {
+        let png = image.png_encode(sunset(200, 120))?
+        let jpg = image.jpeg_encode_420(sunset(200, 120), 80)?
+        assert png_end(png) == png.len() && png_end(jpg) == jpg.len() && png_end([]) == 0
+        let more: Vec<Vec<u8>> = [[0], b"\r\nnotes of a program".to_vec(), Vec.filled(13, 255), png.clone()]
+        for tail in more {
+            for (name, whole) in [("a.png", png.clone()), ("a.jpg", jpg.clone())] {
+                let long = whole.clone()
+                for b in tail { long.push(b) }
+                assert name == "a.jpg" || png_end(long) == whole.len()
+                assert shoot(name, long)?.problem == ""
+            }
+        }
+        for n in [png.len() - 1, png.len() - 12, png.len() / 2, 20, 9] {
+            let part = png[0..n].to_vec()
+            assert png_end(part) == n && shoot("a.png", part)?.key == ""
+        }
+    }
+}
+
 test "files that are not photos say so in plain words" {
     provide { std.sys.MemFs } {
         let jpg = image.jpeg_encode_420(sunset(64, 48), 80)?

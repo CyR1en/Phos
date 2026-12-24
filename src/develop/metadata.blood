@@ -38,6 +38,18 @@ priv fn has_bytes(d: [u8], at: u64, want: [u8]) -> bool {
     true
 }
 
+/// How many bytes of a PNG are the picture. Some programs append notes of their own, which browsers pass
+/// over. For any other file, and for a PNG that breaks off, it is all of them.
+pub fn png_end(d: [u8]) -> u64 {
+    let at: u64 = if has_bytes(d, 0, [0x89, 0x50, 0x4e, 0x47]) { 8 } else { d.len() }
+    while at + 12 <= d.len() {
+        let next = at + 12 + be32(d, at)
+        if has_bytes(d, at + 4, b"IEND") && next <= d.len() { return next }
+        at = next
+    }
+    d.len()
+}
+
 /// A copy of `d[from..to]`, or as much of it as exists.
 priv fn cut(d: [u8], from: u64, to: u64) -> Vec<u8> {
     let end = if to > d.len() { d.len() } else { to }

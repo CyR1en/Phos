@@ -18,7 +18,7 @@ pub fn brand_kind(bytes: [u8]) -> str {
 pub fn brand_problem(bytes: [u8]) -> Option<str> {
     if brand_kind(bytes) == "png" {
         let caps = image.Caps { max_pixels: MOST_PIXELS, max_chunks: 10000 }
-        let picture = image.decode(bytes, caps) catch {
+        let picture = image.decode(bytes[0..phos.develop.png_end(bytes)], caps) catch {
             image.Error.PixelLimit { .. } => return .Some("That picture has more than 16 million pixels. Save a smaller one."),
             _ => return .Some("That PNG is damaged or incomplete. Export it again."),
         }
@@ -140,7 +140,7 @@ pub fn logo_ratio(bytes: [u8]) -> f64 {
 pub fn logo_look(bytes: [u8]) -> str {
     if brand_kind(bytes) == "png" {
         let caps = image.Caps { max_pixels: MOST_PIXELS, max_chunks: 10000 }
-        let picture = image.decode(bytes, caps) catch { _ => return "plain" }
+        let picture = image.decode(bytes[0..phos.develop.png_end(bytes)], caps) catch { _ => return "plain" }
         let t = traits_of(picture.pixels, picture.w.to_u64())
         return if t.whole || t.varied || t.detailed { "plain" } else { "ink" }
     }

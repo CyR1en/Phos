@@ -30,7 +30,7 @@ PAGES = ['/', '/about/', '/contact/', '/contact/?sent=1', '/galleries/', '/galle
 CHANGES = [('POST', '/api/logout'), ('PUT', '/api/draft'), ('DELETE', '/api/draft'), ('POST', '/api/publish'), ('POST', '/api/versions/20261223-180512-123/restore'), ('POST', '/api/library/rescan'),
            ('POST', '/api/categories'), ('PUT', '/api/categories/order'), ('PATCH', '/api/categories/cars'), ('DELETE', '/api/categories/cars'), ('PUT', '/api/photos/cars/x.png'),
            ('PATCH', '/api/photos/cars/p1.png'), ('DELETE', '/api/photos/cars/p1.png'), ('POST', '/api/photos/cars/p1.png/move'), ('POST', '/api/scene/preview'), ('PUT', '/api/settings'),
-           ('POST', '/api/settings/test-mail'), ('PATCH', '/api/messages/x'), ('DELETE', '/api/messages/x'), ('PUT', '/api/brand/logo'), ('DELETE', '/api/brand/logo')]
+           ('POST', '/api/settings/test-mail'), ('POST', '/api/uses'), ('POST', '/api/delete'), ('PATCH', '/api/messages/x'), ('DELETE', '/api/messages/x'), ('PUT', '/api/brand/logo'), ('DELETE', '/api/brand/logo')]
 READS = ['/api/state', '/api/versions', '/api/library', '/api/settings', '/api/messages']
 
 
@@ -115,7 +115,8 @@ class Fuzzer:
         self.kinds = [self.address, self.address, self.heads, self.raw, self.letter, self.multipart, self.login, self.draft, self.draft, self.scene, self.words, self.photo, self.owner, self.page]
 
     def inside(self, method, path, body=b'', heads=None):
-        return simple(method, path, body, {'Cookie': 'phos_session=' + self.cookie, **(heads or {})})
+        when = {'X-Phos-Moved': self.r.choice(['0', '0', '0', '-1', ' 12 ', '', 'x', '9' * 18, '9' * 40])} if self.r.random() < .2 else {}
+        return simple(method, path, body, {'Cookie': 'phos_session=' + self.cookie, **when, **(heads or {})})
 
     def next(self): return self.r.choice(self.kinds)()
 
@@ -218,10 +219,18 @@ class Fuzzer:
         if r.random() < .4: return self.inside('DELETE', f'/api/photos/{r.choice(["other", "other", r.choice(ODD_PIECE)])}/{name}')
         return self.inside('PUT', f'/api/photos/other/{name}' + r.choice(['', '', '?replace=1']), body)
 
+    def picked(self, real):
+        """Some photos or a category. Only the `real` ones are those that other requests need."""
+        r = self.r
+        some = [r.choice(['other/f%d.png' % r.randrange(12), r.choice(ODD_TEXT[:20]), 'cars/' + r.choice(ODD_TEXT[:20])] + ['cars/p%d.png' % r.randrange(1, 5)] * real) for _ in range(r.choice([0, 1, 1, 3, 40]))]
+        return self.text({'photos': some, 'category': r.choice(['', '', '', 'nothing', r.choice(ODD_TEXT)] + ['cars'] * real), 'mark': r.choice(['', '', '0011223344556677', r.choice(ODD_TEXT[:20])])})
+
     def owner(self):
         r = self.r
         piece = lambda: r.choice(ODD_PIECE)
-        return r.choice([lambda: self.inside('POST', '/api/publish', heads={'If-Match': '*'}), lambda: self.inside('DELETE', '/api/draft', heads={'If-Match': '*'}), lambda: self.inside('GET', r.choice(READS)), lambda: self.inside('POST', '/api/library/rescan'),
+        return r.choice([lambda: self.inside('POST', '/api/uses', self.picked(2)), lambda: self.inside('POST', '/api/delete', self.picked(0)),
+                         lambda: self.inside('GET', f'/api/messages?before={piece()}&at={r.choice(ODD_NUMBER)}'),
+                         lambda: self.inside('POST', '/api/publish', heads={'If-Match': '*'}), lambda: self.inside('DELETE', '/api/draft', heads={'If-Match': '*'}), lambda: self.inside('GET', r.choice(READS)), lambda: self.inside('POST', '/api/library/rescan'),
                          lambda: self.inside('POST', f'/api/versions/{piece()}/restore', heads={'If-Match': '*'}), lambda: self.inside('PUT', '/api/categories/order', self.text({'slugs': [r.choice(['cars', 'other', '..', '']) for _ in range(r.randrange(9))]})),
                          lambda: self.inside('PUT', f'/api/brand/{r.choice(["logo", "favicon", piece()])}', r.choice([b'<svg onload="alert(1)">', b'\x89PNG' + self.noise(30), self.noise(30), b'\xef\xbb\xbf<svg', b'<'])),
                          lambda: self.inside('PATCH', f'/api/messages/{piece()}', '{"read":true}'), lambda: self.inside('POST', f'/api/photos/{r.choice(["cars/" + piece(), "other/f%d.png" % r.randrange(12), "cars/f%d.png" % r.randrange(12)])}/move', self.text({'to': r.choice(ODD_TEXT + ['cars', 'other', 'other'])})),

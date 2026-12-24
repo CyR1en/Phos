@@ -1,0 +1,52 @@
+namespace phos.uses
+
+/// `cars` has nine photos and `wedding` one that the owner ranks above all others. The last of the nine is not developed
+/// yet.
+priv fn shelves() -> phos.Library {
+    let cars: Vec<phos.Photo> = []
+    for i in 0..9 { cars.push(phos.Photo { id: "cars/$i.jpg", category: "cars", file: "$i.jpg", key: if i == 8 { "" } else { "same" }, widths: [480], width: 300, height: 200 }) }
+    let own = phos.Photo { id: "wedding/w.jpg", category: "wedding", file: "w.jpg", key: "same", widths: [480], width: 300, height: 200, priority: 300 }
+    phos.Library { categories: [phos.Category { slug: "cars", name: "Cars", photos: cars }, phos.Category { slug: "wedding", name: "Weddings", photos: [own] }] }
+}
+
+priv fn sections(kinds: str) -> Vec<phos.Section> { [phos.Section { id: k.clone(), kind: k.clone() } for k in kinds.split(" ")] }
+
+/// The places of one photo, or of a category when it ends with `/`. A question mark stands behind those that Phos chose.
+priv fn found(site: phos.Site, id: str) -> str {
+    let photos: Set<str> = Set.new<str>()
+    let slug = ""
+    if id.ends_with("/") {
+        slug = id.trim_matches("/")
+        for c in shelves().categories { if c.slug == slug { for p in c.photos { let _ = photos.insert(p.id.clone()) } } }
+    } else { let _ = photos.insert(id.clone()) }
+    std.text.join(["${p.place}${if p.auto { "?" } else { "" }}" for p in places(site, shelves(), photos, slug)], " ")
+}
+
+test "photos that nobody chose are found where they are shown" {
+    let site = phos.Site { home: phos.Home { sections: sections("collections") } }
+    // The one with the highest rank fills the first screen, and it stands for its category wherever that is shown.
+    assert found(site, "wedding/w.jpg") == "hero? collections? about? galleries? cover:wedding?"
+    // Beside it hang others. All of them have files of the same name here, and still each is found by itself.
+    assert found(site, "cars/3.jpg") == "hero? galleries?"
+    assert found(site, "cars/7.jpg") == "galleries?"
+    assert found(site, "cars/8.jpg") == ""
+}
+
+test "what the owner chose is told from what Phos chose" {
+    let site = phos.Site { home: phos.Home { sections: sections("scene work words invite collections") } }
+    site.home.sections[0].id = "s1"
+    site.home.scenes = [phos.Scene { id: "s1", desktop: [phos.Layer { photo: "cars/7.jpg", w: 30.0, h: 30.0 }, phos.Layer { photo: "cars/6.jpg", w: 30.0, h: 30.0, hidden: true }] }]
+    site.home.hero.photos = ["cars/1.jpg"]
+    site.home.work.photos = ["cars/7.jpg", "cars/8.jpg"]
+    site.home.invite.photo = "cars/7.jpg"
+    site.about.photo = "cars/7.jpg"
+    site.contact.seo.photo = "cars/7.jpg"
+    site.galleries = [phos.Gallery { slug: "best", name: "Best", photos: ["cars/7.jpg", "cars/5.jpg"] }, phos.Gallery { slug: "secret", name: "Secret", unlisted: true, cover: "cars/7.jpg" }]
+    site.home.collections.items = [phos.CollectionItem { kind: "gallery", slug: "best" }, phos.CollectionItem { slug: "wedding" }]
+    assert found(site, "cars/7.jpg") == "scene:s1 work invite collections about galleries gallery:best gallery:secret share"
+    assert found(site, "cars/1.jpg") == "hero missing? galleries?"
+    // It will be seen in Selected work as soon as it is developed.
+    assert found(site, "cars/8.jpg") == "work"
+    // A category that Collections names is missed there, with or without photos.
+    assert found(site, "wedding/") == "hero? collections galleries?"
+}

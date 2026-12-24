@@ -181,7 +181,8 @@ test "opening the store imports once and remembers" {
         assert std.sys.Fs.stat(std.path.join(t.path(), "settings.json"))?.mode % 512 == 384
         // Its photos have to be looked at before it can count as published.
         assert first.imported && first.live.moved == phos.moves.OLD_NAMES && phos.store.versions(t.path()).is_empty()
-        let _version = phos.store.publish(t.path(), mut first.live)?
+        let imported = first.live.clone()
+        let _version = phos.store.publish(t.path(), imported, mut first.live)?
         assert phos.store.versions(t.path()).len() == 1
         std.sys.Fs.remove(std.path.join(t.path(), "site.db"))?
         let again = phos.store.open(t.path())?
@@ -205,6 +206,93 @@ priv fn shelf(rows: [str]) -> phos.Library {
     lib
 }
 
+/// What the start does with a site from 1.x. Returns the lines for the log.
+priv fn take_in(mut s: phos.Site, mut j: phos.moves.Journal, lib: phos.Library) -> Vec<str> {
+    learn_names(mut j, lib)
+    match_names(mut s, mut j, lib)
+    let lines = find_waiting(mut j, lib, 1)
+    let _any = phos.moves.catch_up(mut s, j)
+    for one in open_ends(s, lib, []) { lines.push(one.clone()) }
+    lines
+}
+
+/// A site as 1.x had it, with these photos on the first screen and these categories in Collections.
+priv fn hung(photos: str, categories: str) -> phos.Site {
+    let s = phos.Site { moved: phos.moves.OLD_NAMES }
+    for id in photos.split(" ") { s.home.hero.photos.push(id.clone()) }
+    for c in categories.split(" ") { if c != "" { s.home.collections.items.push(phos.CollectionItem { slug: c.clone() }) } }
+    s
+}
+
+priv fn hanging(s: phos.Site) -> str {
+    let items = ""
+    for one in s.home.collections.items { items.push(" ${one.slug}") }
+    "${std.text.join(s.home.hero.photos, " ")} |$items"
+}
+
+priv fn happened(mut j: phos.moves.Journal, at: i64, from: str, to: str) { j.moves.push(phos.moves.Move { at, from: from.clone(), to: to.clone(), step: "done" }) }
+
+test "a site that is imported again finds its photos where they are now" {
+    let old = hung("street-photos/a.jpg street-photos/b.jpg wedding/c.jpg", "street-photos wedding")
+    let j = phos.moves.Journal {}
+    let first = old.clone()
+    assert take_in(mut first, mut j, shelf(["Street Photos:a b", "wedding:c"])).is_empty()
+    assert hanging(first) == "Street Photos/a.jpg Street Photos/b.jpg wedding/c.jpg | Street Photos wedding"
+    // One moved away and its folder was deleted. Now other photos have the same names, and the category is a new one.
+    happened(mut j, 10, "Street Photos/a.jpg", "new/a.jpg")
+    happened(mut j, 11, "Street Photos/", "")
+    happened(mut j, 12, "wedding/c.jpg", "new/c.jpg")
+    let now = shelf(["new:a c", "street-photos:a b", "wedding:c"])
+    let again = old.clone()
+    assert take_in(mut again, mut j, now).is_empty()
+    assert hanging(again) == "new/a.jpg new/c.jpg | wedding"
+    // So does a version that nobody had looked at since the first import.
+    assert phos.moves.catch_up(mut first, j) && hanging(first) == hanging(again)
+}
+
+test "what turns up after the import finds its places in every document" {
+    let old = hung("street-photos/a.jpg street-photos/b.jpg cars/c.jpg", "street-photos")
+    // Nothing at all is there yet, or something else is.
+    let before: Vec<Vec<str>> = [[], ["other:x", "cars:"]]
+    for shelves in before {
+        let j = phos.moves.Journal {}
+        let version = old.clone()
+        let lines = take_in(mut version, mut j, shelf(shelves))
+        assert hanging(version) == "street-photos/a.jpg street-photos/b.jpg cars/c.jpg | street-photos"
+        assert lines.len() == 1 && lines[0].starts_with("3 photos of the 1.x site are not in the photos folder")
+        assert version.moved == 0 && !j.waiting.is_empty()
+        assert find_waiting(mut j, shelf(shelves), 40).is_empty()
+        let late = shelf(["other:x", "cars:c", "Street Photos:a b"])
+        let said = find_waiting(mut j, late, 50)
+        assert said.len() == 1 && said[0].contains("the folder \"Street Photos\"") && j.waiting.is_empty()
+        happened(mut j, 60, "Street Photos/a.jpg", "other/a.jpg")
+        happened(mut j, 61, "Street Photos/", "")
+        // The version still names it as 1.x did, and so does the database that is imported once more.
+        assert phos.moves.catch_up(mut version, j) && hanging(version) == "other/a.jpg cars/c.jpg |"
+        let again = old.clone()
+        let _lines = take_in(mut again, mut j, shelf(["other:x a", "cars:c"]))
+        assert hanging(again) == "other/a.jpg cars/c.jpg |"
+    }
+}
+
+test "a photo saved in another format takes the places of the old one" {
+    let j = phos.moves.Journal {}
+    let s = hung("wedding/a.tiff wedding/b.webp wedding/c.avif wedding/d.png wedding/a.jpg", "")
+    // `b` was the address of a smaller copy, and `c` was converted before the import.
+    let lib = shelf(["wedding:b c"])
+    let lines = take_in(mut s, mut j, lib)
+    assert hanging(s) == "wedding/a.tiff wedding/b.jpg wedding/c.jpg wedding/d.png wedding/a.jpg |"
+    assert lines[0] == "Where the 1.x site showed wedding/b.webp, there is wedding/b.jpg now." && lines[1].contains("wedding/c.jpg")
+    // Only the one that has to be converted is waited for. `d` comes back as what it was.
+    assert j.waiting.len() == 1 && j.waiting[0].name == "wedding/a.tiff"
+    let told = open_ends(s, lib, ["wedding/a.tiff"])
+    assert told.len() == 2 && told[0].contains("wedding/d.png, wedding/a.jpg") && !told[0].contains("tiff")
+    assert told[1].contains("cannot read: wedding/a.tiff.") && told[1].contains("such as \"wedding/a.jpg\"")
+    // Both are the same photo now, so it hangs once.
+    assert find_waiting(mut j, shelf(["wedding:a b c d"]), 50).len() == 1 && phos.moves.catch_up(mut s, j)
+    assert hanging(s) == "wedding/a.jpg wedding/b.jpg wedding/c.jpg wedding/d.png |"
+}
+
 test "references follow folders whose names 1.x had changed" {
     let lib = shelf(["Street Photos:a", "wedding:b", "Été 2024:c", "Cars:d", "cars:x"])
     let s = phos.Site { moved: phos.moves.OLD_NAMES }
@@ -214,7 +302,7 @@ test "references follow folders whose names 1.x had changed" {
     s.home.words.items = [phos.Quote { photo: "street-photos/a.jpg" }]
     s.galleries.push(phos.Gallery { cover: "street-photos/a.jpg", photos: ["street-photos/a.jpg"] })
     s.home.scenes.push(phos.Scene { mobile: [phos.Layer { photo: "street-photos/a.jpg", x: 3.0 }] })
-    let lines = match_folders(mut s, lib)
+    let lines = take_in(mut s, mut phos.moves.Journal {}, lib)
     // `cars` exists, but the photo is in `Cars`, which 1.x called the same.
     assert std.text.join(s.home.hero.photos, " ") == "Street Photos/a.jpg wedding/b.jpg Été 2024/c.jpg Cars/d.jpg gone/e.jpg odd Été 2024/later.jpg"
     assert s.home.collections.items[0].slug == "Street Photos" && s.home.collections.items[1].slug == "street-photos"
@@ -230,7 +318,7 @@ test "where two folders fit, only the one that has the photo is taken" {
     let s = phos.Site { moved: phos.moves.OLD_NAMES }
     s.home.hero.photos = ["street-photos/a.jpg", "street-photos/b.jpg", "street-photos/both.jpg", "street-photos/none.jpg"]
     s.home.collections.items.push(phos.CollectionItem { slug: "street-photos" })
-    let lines = match_folders(mut s, lib)
+    let lines = take_in(mut s, mut phos.moves.Journal {}, lib)
     assert std.text.join(s.home.hero.photos, " ") == "Street Photos/a.jpg street_photos/b.jpg street-photos/both.jpg street-photos/none.jpg"
     assert s.home.collections.items[0].slug == "street-photos"
     assert lines.len() == 2 && lines[0].contains("more than one folder could be meant: Street Photos, street_photos.")

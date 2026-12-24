@@ -243,6 +243,29 @@ fn an_old_site() -> App {
     App.new(phos.config.Config { origin: "https://example.com" }, State { live, library: lib, door: phos.auth.Door.new("light", b"0123") })
 }
 
+test "a new gallery in the draft has its address already" {
+    let app = an_old_site()
+    defer app.release()
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        let cookie = "ab".repeat(32)
+        let now = unix()
+        Shared.with_mutex(app.state, { mut s => {
+            s.door.admit(cookie, now)
+            let draft = s.live.clone()
+            draft.galleries.push(phos.Gallery { slug: "street-photos", name: "Only drafted" })
+            s.draft = .Some(move draft)
+        } })
+        let there = "/galleries/street-photos/"
+        let mine = http.TestReq.get("$there?preview=draft").header("Cookie", "phos_session=$cookie")
+        let r = server.call(mine)
+        assert r.status == 200 && std.text.from_utf8_lossy(r.body).contains("Only drafted")
+        // Visitors still get the folder that 1.x called so.
+        assert header(server.get(there), "location") == "/galleries/Street%20Photos/"
+        assert header(server.get("$there?preview=draft"), "location") == "/galleries/Street%20Photos/?preview=draft"
+    }
+}
+
 test "addresses of 1.x lead to their new place" {
     let app = an_old_site()
     defer app.release()
@@ -342,6 +365,10 @@ test "a broken logo is refused with the reason" {
     let whole = png(40, 20) { x, _y => (255, 0, 0, if x < 20 { 255 } else { 0 }) }
     assert brand_kind(whole) == "png" && brand_problem(whole) is .None
     assert brand_problem(whole.slice(0, whole.len() / 2)) is .Some(_)
+    // Some programs append their own notes, and browsers show the picture all the same.
+    let long = whole.clone()
+    for b in b"notes of a program" { long.push(b) }
+    assert brand_problem(long) is .None && logo_look(long) == logo_look(whole)
     assert (brand_problem(png(8, 8) { _x, _y => (0, 0, 0, 0) }) ?? "").contains("see-through")
     for other in ["", "<", "GIF89a", "<html></html>", "\u{89}PNG"] { assert brand_kind(std.bytes.of_str(other)) == "" }
 }

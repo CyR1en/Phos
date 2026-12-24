@@ -7,6 +7,7 @@ namespace phos.store
 //   draft.json           unpublished changes, when there are any
 //   versions/<id>.json   every published site, newest kept
 //   moves.json           where photos went, see `phos.moves`
+//   order.json           the order of the categories, while it is being written into their folders
 //   settings.json        private values, readable by the owner only
 //   messages.json        the contact inbox
 //   library.json         what is known about each photo, rebuilt when missing
@@ -21,7 +22,9 @@ pub struct Opened {
     /// The live site was just taken over from 1.x, and nothing but the settings is on disk yet. Once
     /// its photos are known, `publish` makes it permanent.
     pub imported: bool
-    pub moves: Vec<phos.moves.Move>
+    pub journal: phos.moves.Journal
+    /// The order of the categories that a stop kept from being written down, or nothing.
+    pub order: Vec<str>
     pub settings: phos.Settings
     pub messages: Vec<phos.Message>
     /// The last known library. Pass it to `phos.library.scan`.
@@ -44,10 +47,28 @@ pub fn open(dir: str, origin: str = "") -> Opened needs { std.sys.Fs, std.sys.Cl
         .Some(site) => .Some(fitted("draft.json", move site)),
         .None => .None,
     }
-    let moves: Vec<phos.moves.Move> = load<Vec<phos.moves.Move>>(dir, "moves.json")? ?? []
+    let journal: phos.moves.Journal = load<phos.moves.Journal>(dir, "moves.json")? ?? phos.moves.Journal {}
+    if move behind(journal, live, draft) is .Some(why) { std.sys.Stdio.eprintln("phos: $why") }
+    journal.since = std.num.max(journal.since, reached(journal, live, draft))
+    let order: Vec<str> = load<Vec<str>>(dir, "order.json")? ?? []
     let messages: Vec<phos.Message> = load<Vec<phos.Message>>(dir, "messages.json")? ?? []
     let library: phos.Library = load<phos.Library>(dir, "library.json")? ?? phos.Library {}
-    Opened { live, draft, imported, moves, settings, messages, library }
+    Opened { live, draft, imported, journal, order, settings, messages, library }
+}
+
+/// How far the documents have followed, when that is further than `journal` goes: the file was lost, or an
+/// older copy was put back. 0 when nothing is missing.
+priv fn reached(journal: phos.moves.Journal, live: phos.Site, draft: Option<phos.Site>) -> i64 {
+    let known = journal.since
+    for m in journal.moves { known = std.num.max(known, m.at) }
+    let far = live.moved
+    if draft is .Some(d) { far = std.num.max(far, d.moved) }
+    if far > known { far } else { 0 }
+}
+
+priv fn behind(journal: phos.moves.Journal, live: phos.Site, draft: Option<phos.Site>) -> Option<str> {
+    if reached(journal, live, draft) == 0 { return .None }
+    .Some("moves.json does not say where photos went up to now. The site is fine, but in an earlier version a name can stand for another photo by now. Look through its photos when you go back to one.")
 }
 
 /// `site`, cleaned. Says so in the log when something in it is too long to keep.
@@ -109,16 +130,30 @@ pub fn save_live(dir: str, site: phos.Site) needs { std.sys.Fs } fails { phos.Tr
     write(dir, "site.json", std.json.encode_pretty(site), false)?
 }
 
-pub fn save_moves(dir: str, moves: Vec<phos.moves.Move>) needs { std.sys.Fs } fails { phos.Trouble } {
-    write(dir, "moves.json", std.json.encode(moves), false)?
+pub fn save_moves(dir: str, journal: phos.moves.Journal) needs { std.sys.Fs } fails { phos.Trouble } {
+    write(dir, "moves.json", std.json.encode(journal), false)?
 }
 
-/// Makes `site` what visitors see, as a new version.
+/// Keeps the order of the categories until `forget_order`: each of them has its own place in its own file,
+/// and a stop could come between two of them.
+pub fn save_order(dir: str, slugs: Vec<str>) needs { std.sys.Fs } fails { phos.Trouble } {
+    write(dir, "order.json", std.json.encode(slugs), false)?
+}
+
+pub fn forget_order(dir: str) needs { std.sys.Fs } { std.sys.Fs.remove(std.path.join(dir, "order.json")) catch { std.sys.IoError { .. } => {} } }
+
+/// Makes `site` what visitors see, as a new version. `now` is what they see until then.
 ///
 /// `site.json` is the moment it counts. Until then nothing has changed. After it nothing can fail any
-/// more: a version that could not be filed and a draft that could not be removed are for the next start.
-pub fn publish(dir: str, mut site: phos.Site) -> phos.Version
+/// more: a version that could not be filed and a draft that could not be removed are for later. What is
+/// replaced is filed first if it was not, because after that nobody has it any more.
+pub fn publish(dir: str, now: phos.Site, mut site: phos.Site) -> phos.Version
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    if is_unfiled(dir, now) {
+        file_version(dir, now) catch {
+            phos.Trouble { message, .. } => fail phos.Trouble { status: 500, message: "Nothing was published, because the site as it is now would be lost: it is missing from the earlier versions. $message" },
+        }
+    }
     // Ids must rise even when the clock steps back, because the newest id is the newest version.
     let ms = std.num.max(std.sys.Clock.wall().ns / 1_000_000, (id_ms(site.published) ?? 0) + 1)
     if versions(dir).get_view(0) is .Some(newest) { ms = std.num.max(ms, (id_ms(newest.id) ?? 0) + 1) }
@@ -127,7 +162,7 @@ pub fn publish(dir: str, mut site: phos.Site) -> phos.Version
     save_live(dir, next)?
     site = move next
     try { file_version(dir, site)? } catch {
-        phos.Trouble { message, .. } => std.sys.Stdio.eprintln("phos: the site is published, but it is missing from the earlier versions until the next start. $message"),
+        phos.Trouble { message, .. } => std.sys.Stdio.eprintln("phos: ${UNFILED} $message"),
     }
     try { discard_draft(dir)? } catch {
         phos.Trouble { message, .. } => std.sys.Stdio.eprintln("phos: the site is published, but draft.json is still there. $message"),
@@ -135,13 +170,42 @@ pub fn publish(dir: str, mut site: phos.Site) -> phos.Version
     phos.Version { id: site.published.clone(), at: ms / 1000 }
 }
 
+/// For the owner, while `is_unfiled`.
+pub const UNFILED: str = "The site is published, but it could not be added to the earlier versions. Check that the disk has room and that Phos may write to the folder \"versions\" in its config folder. Phos tries again when you publish next and when it starts."
+
+/// Whether the live site is missing from the earlier versions.
+pub fn is_unfiled(dir: str, live: phos.Site) -> bool needs { std.sys.Fs } {
+    id_ms(live.published) is .Some(_) && !(std.sys.Fs.exists(std.path.join(dir, "versions/${live.published}.json")) ?? false)
+}
+
 /// Files the live site among the versions when a stop came between the two. Without this it would be
 /// missing from the list.
 pub fn file_if_missing(dir: str, live: phos.Site) needs { std.sys.Fs, std.sys.Stdio } {
-    if id_ms(live.published) is .None { return }
-    if std.sys.Fs.exists(std.path.join(dir, "versions/${live.published}.json")) ?? true { return }
+    if !is_unfiled(dir, live) { return }
     try { file_version(dir, live)? } catch { phos.Trouble { message, .. } => std.sys.Stdio.eprintln("phos: $message") }
 }
+
+/// Brings all earlier versions up to date with `next`, so that nothing needs the oldest entries of the
+/// journal any more. A version that is damaged cannot be gone back to anyway.
+pub fn refile_versions(dir: str, next: |mut phos.Site| -> ()) needs { std.sys.Fs } fails { phos.Trouble } {
+    for v in versions(dir) {
+        let found: Option<phos.Site> = (try version(dir, v.id)).ok()
+        let .Some(site) = move found else { continue }
+        next(mut site)
+        write(std.path.join(dir, "versions"), "${v.id}.json", std.json.encode_pretty(site), false)?
+    }
+}
+
+/// Whether `name` is a file that Phos writes into its config folder.
+pub fn is_document(name: str) -> bool {
+    match name {
+        "site.json" | "draft.json" | "moves.json" | "order.json" | "settings.json" | "messages.json" | "library.json" => true,
+        _ => false,
+    }
+}
+
+/// The same for the folder with the versions.
+pub fn is_version(name: str) -> bool { id_ms(name.strip_suffix(".json") ?? "") is .Some(_) }
 
 /// Writes `site` under the id it was published as, and drops versions beyond the limit.
 priv fn file_version(dir: str, site: phos.Site) needs { std.sys.Fs } fails { phos.Trouble } {

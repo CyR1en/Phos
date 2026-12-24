@@ -17,14 +17,20 @@ pub struct State {
     pub library: phos.Library = phos.Library {}
     /// The library has news that is not on disk yet.
     pub library_dirty: bool = false
+    /// Counts the changes of the library, so that a window can tell an older answer from a newer one. `run`
+    /// is another one after every start.
+    pub news: u64 = 0
+    pub run: str = ""
     /// Photos developed since the queue was last empty.
     pub developed: u64 = 0
     /// Photos some worker is developing right now, by id.
     pub busy: Vec<str> = []
     /// Messages waiting to be copied to the owner's mailbox, by id.
     pub outbox: Vec<str> = []
-    /// Where photos went, oldest first.
-    pub moves: Vec<phos.moves.Move> = []
+    /// Where photos went.
+    pub journal: phos.moves.Journal = phos.moves.Journal {}
+    /// Ids of all photos that some earlier version shows, once somebody asked. See `phos.api.kept_names`.
+    pub remembered: Option<Set<str>> = .None
     pub letters: phos.contact.Pace = phos.contact.Pace {}
     pub door: phos.auth.Door
     pub assets: Assets = Assets {}
@@ -82,6 +88,13 @@ pub fn policy(extra: str) -> str {
 pub fn State.was_edited(mut s: State) {
     s.revision += 1
     s.edited = s.revision
+}
+
+/// Call after anything in the library has changed.
+pub fn State.library_changed(mut s: State) {
+    s.library_dirty = true
+    s.news += 1
+    s.changed()
 }
 
 /// Call after anything a visitor could see has changed.

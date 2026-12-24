@@ -22,9 +22,13 @@ pub fn prepare(move config: phos.config.Config) -> App
     }
     let opened = phos.store.open(config.dir, config.origin)?
     // What a crash interrupted is finished or taken back before anything looks at the photos.
-    let moves = settled(config, opened.moves)?
+    let journal = opened.journal.clone()
+    let news = settled(config, mut journal)
     phos.library.sweep(config.photos)
-    for part in ["", "versions", "brand"] { phos.library.sweep_folder(std.path.join(config.dir, part)) }
+    phos.library.sweep_folder(config.dir) { name => phos.store.is_document(name) }
+    phos.library.sweep_folder(std.path.join(config.dir, "versions")) { name => phos.store.is_version(name) }
+    phos.library.sweep_folder(std.path.join(config.dir, "brand")) { name => is_brand(name) }
+    if !opened.order.is_empty() { finish_order(config, opened.order) }
     let known = opened.library.clone()
     forget(mut known, lost(config.cache, known))
     forgive(mut known)
@@ -35,25 +39,43 @@ pub fn prepare(move config: phos.config.Config) -> App
         }
     }
     let live = opened.live.clone()
-    let live_changed = bring_up(mut live, moves, library)
-    // Now that its photos have their right names, a site from 1.x becomes the first version here.
-    if opened.imported { let _first = phos.store.publish(config.dir, mut live)? }
-    else if live_changed { phos.store.save_live(config.dir, live)? }
-    phos.store.file_if_missing(config.dir, live)
     let draft = opened.draft.clone()
+    let old = live.moved == phos.moves.OLD_NAMES
+    if named_by_1x(mut live, mut journal, library) { news = true }
     if draft is .Some(d) {
         let mine = d.clone()
-        let draft_changed = bring_up(mut mine, moves, library)
+        if named_by_1x(mut mine, mut journal, library) {
+            news = true
+            draft = .Some(move mine)
+        }
+    }
+    if find_waiting(mut journal, library) { news = true }
+    // Before any document, because a document says how much of the journal it has followed.
+    if news { phos.store.save_moves(config.dir, journal)? }
+    if !phos.moves.reaches(journal, live.moved) { log("site.json is older than the list of moves in moves.json. Look through the photos on your pages: some may be others now.") }
+    let live_changed = phos.moves.catch_up(mut live, journal)
+    // Now that its photos have their right names, a site from 1.x becomes the first version here.
+    if opened.imported {
+        let before = live.clone()
+        let _first = phos.store.publish(config.dir, before, mut live)?
+    } else if live_changed || live.moved != opened.live.moved { phos.store.save_live(config.dir, live)? }
+    if old && !phos.moves.reaches(journal, journal.imported) { log("Phos no longer knows every move since the first import, so where the 1.x site showed a photo there may be another one now. Look through your pages.") }
+    if old { for line in phos.legacy.open_ends(live, library, phos.library.unread(config.photos)) { log(line) } }
+    phos.store.file_if_missing(config.dir, live)
+    if draft is .Some(d) {
+        let mine = d.clone()
+        let draft_changed = phos.moves.catch_up(mut mine, journal)
         if phos.store.same(mine, live) {
             // It was published, and a crash came before it could be removed.
             phos.store.discard_draft(config.dir) catch { phos.Trouble { message, .. } => log(message) }
             draft = .None
         } else {
-            if draft_changed { phos.store.save_draft(config.dir, mine)? }
+            if draft_changed || old { phos.store.save_draft(config.dir, mine)? }
             draft = .Some(move mine)
         }
     }
-    let (secret, number) = try { (std.sys.Random.bytes(32)?, std.sys.Random.bytes(6)?) } catch {
+    if journal.moves.len() > phos.moves.KEPT { shorten(config, mut journal, live, draft) }
+    let (secret, number, run) = try { (std.sys.Random.bytes(32)?, std.sys.Random.bytes(6)?, std.sys.Random.bytes(8)?) } catch {
         std.os.Errno { .. } => fail phos.Trouble { status: 500, message: "The system has no source of randomness." },
     }
     let published_at = phos.store.published_at(live)
@@ -68,9 +90,11 @@ pub fn prepare(move config: phos.config.Config) -> App
         settings: opened.settings.clone(),
         outbox: phos.contact.unsent(opened.messages),
         messages: opened.messages.clone(),
-        moves: move moves,
+        journal: move journal,
         library: move library,
         library_dirty: true,
+        news: 1,
+        run: std.enc.hex_str(run),
         door: phos.auth.Door.new(config.password, secret),
         assets: move assets,
     }
@@ -87,51 +111,100 @@ priv fn ensure_dir(path: str, name: str) needs { std.sys.Fs } fails { phos.Troub
     }
 }
 
-/// Finishes or takes back every change of place that a crash interrupted, and returns the list as it is
-/// after that.
-priv fn settled(config: phos.config.Config, moves: Vec<phos.moves.Move>) -> Vec<phos.moves.Move>
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble }
-{
-    let out: Vec<phos.moves.Move> = []
+/// Whether `name` is a file that Phos writes into the folder `brand`.
+priv fn is_brand(name: str) -> bool { name == "logo.svg" || name == "logo.png" || name == "favicon.svg" || name == "favicon.png" }
+
+/// Finishes or takes back every change of place that a crash interrupted, or that waits for a folder to come
+/// back. True when `journal` is another one after that.
+pub fn settled(config: phos.config.Config, mut journal: phos.moves.Journal) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let news = false
-    for m in moves {
+    let all = journal.moves.clone()
+    for m in all {
+        if m.step == "done" { continue }
         let one = m.clone()
-        if m.step != "done" {
-            match phos.library.recover(config.photos, m) {
-                .Done => { one.step = "done" }
-                .Moved => { one.step = "moved" }
-                .Undone => {
-                    news = true
-                    log("moving ${m.from} was interrupted, so it is back where it was")
-                    continue
-                }
-                .Gone => {
-                    news = true
-                    log("${m.from} was removed while Phos was moving it")
-                    continue
-                }
-                .Unclear => log("${m.from} is neither in its old place nor in its new one. Phos looks again at the next start.")
+        match phos.library.recover(config.photos, m) {
+            .Done => {
+                one.step = "done"
+                one.left = ""
+                one.size = 0
+                one.time = 0
             }
-            if one.step != m.step { news = true }
+            .Moved(mark) => {
+                one.step = "moved"
+                one.left = mark
+            }
+            .Undone => {
+                news = true
+                journal.moves.retain { x => x.at != m.at }
+                log("moving ${m.from} was interrupted, so it is back where it was")
+                continue
+            }
+            .Gone => {
+                news = true
+                journal.moves.retain { x => x.at != m.at }
+                log("${m.from} was removed while Phos was moving it")
+                continue
+            }
+            .Unclear => {
+                log("${m.from} is neither in its old place nor in its new one, perhaps because a folder is away. Phos looks again when it starts and when you look for new photos.")
+                continue
+            }
         }
-        out.push(move one)
+        if one.step == m.step && one.left == m.left { continue }
+        phos.moves.settle(mut journal, one, std.sys.Clock.wall().ns / 1_000_000)
+        news = true
     }
-    if news { phos.store.save_moves(config.dir, out)? }
-    out
+    news
 }
 
-/// Lets a document follow its photos: from the names that 1.x had for their folders, once, and then through
-/// every move since. True when it changed.
-priv fn bring_up(mut site: phos.Site, moves: Vec<phos.moves.Move>, lib: phos.Library) -> bool needs { std.sys.Stdio } {
-    let named = find_folders(mut site, lib)
-    phos.moves.catch_up(mut site, moves) || named
-}
-
-/// The first half of that. Without photos nobody can tell which folder is meant, so it waits for them.
-pub fn find_folders(mut site: phos.Site, lib: phos.Library) -> bool needs { std.sys.Stdio } {
-    if site.moved != phos.moves.OLD_NAMES || lib.categories.is_empty() { return false }
-    for line in phos.legacy.match_folders(mut site, lib) { log(line) }
+/// Lets a document from 1.x, whose names nobody has looked at yet, call its photos what they are called here.
+/// False when it is not one.
+pub fn named_by_1x(mut site: phos.Site, mut journal: phos.moves.Journal, lib: phos.Library) -> bool {
+    if site.moved != phos.moves.OLD_NAMES { return false }
+    phos.legacy.learn_names(mut journal, lib)
+    phos.legacy.match_names(mut site, mut journal, lib)
     true
+}
+
+/// Looks for what a site from 1.x shows and was not there so far. True when `journal` is another one after that.
+pub fn find_waiting(mut journal: phos.moves.Journal, lib: phos.Library) -> bool needs { std.sys.Clock, std.sys.Stdio } {
+    if journal.waiting.is_empty() { return false }
+    let before = journal.waiting.len()
+    for line in phos.legacy.find_waiting(mut journal, lib, std.sys.Clock.wall().ns / 1_000_000) { log(line) }
+    journal.waiting.len() != before
+}
+
+/// Writes the order of the categories that a stop interrupted.
+priv fn finish_order(config: phos.config.Config, slugs: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } {
+    let place: i64 = 0
+    let all = true
+    for slug in slugs {
+        place += 1
+        phos.library.edit_category(config.photos, slug, phos.library.CategoryWords { order: .Some(place) }) catch {
+            // One that is gone needs no place.
+            phos.Trouble { status, message } => if status != 404 {
+                all = false
+                log(message)
+            }
+        }
+    }
+    if all { phos.store.forget_order(config.dir) }
+}
+
+/// Drops the oldest entries of a long journal, after everything that was written before them has followed.
+priv fn shorten(config: phos.config.Config, mut journal: phos.moves.Journal, live: phos.Site, draft: Option<phos.Site>)
+    needs { std.sys.Fs, std.sys.Stdio }
+{
+    let whole = journal.clone()
+    try {
+        // One that is older than the journal stays as it is: nobody knows what it means, and that has to show.
+        phos.store.refile_versions(config.dir) { mut site => { if phos.moves.reaches(whole, site.moved) { let _any = phos.moves.catch_up(mut site, whole) } } }?
+        phos.store.save_live(config.dir, live)?
+        if draft is .Some(d) { phos.store.save_draft(config.dir, d)? }
+        let short = phos.moves.shortened(whole)
+        phos.store.save_moves(config.dir, short)?
+        journal = move short
+    } catch { phos.Trouble { message, .. } => log("the list of moves stays as long as it is. $message") }
 }
 
 /// Where the count of edits begins: anywhere, so that a window left open over a restart never finds its
@@ -203,6 +276,8 @@ pub fn look_closer(app: App) -> bool needs { std.sys.Fs } {
             next.touched = p.touched
             let _there = s.put_photo(next)
             s.library_dirty = true
+            s.news += 1
+            // Pages stay as they are unless the photo has to be developed again.
             if p.key == "" { s.changed() } else { s.developed += 1 }
         }
     } })

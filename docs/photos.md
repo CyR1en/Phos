@@ -12,13 +12,19 @@ new photos" in Settings, or restart Phos.
 Move, rename and delete photos in the admin area rather than in the folders. Then your pages, your draft,
 undo and earlier versions all follow. A photo you move by hand is a new photo to them.
 
-Your originals are never changed. Deleting a photo or a category, or replacing a photo with another file,
-moves the old one to a folder in `.trash/` in the photos folder, named after the moment. Its name and
-description are in the `_meta.yaml` beside it. To get a photo back, move it to its category by hand and
-look for new photos. Empty `.trash/` yourself when you need the space.
+When a photo is not there, because its disk is away or you took the file out by hand, its places on your site
+stay empty until it is back, or show another photo where Phos chooses. Its name and words are kept for it: a new
+photo with the same name gets a number, such as `harbour-2.jpg`. To put a newer file in the place of an old one,
+use "Replace the file".
+
+Your originals are never changed. Deleting photos or a category, or replacing a photo with another file, moves
+the old ones to a folder in `.trash/` in the photos folder, named after the moment. Their names and
+descriptions are in the `_meta.yaml` beside them. To get a photo back, move it to its category by hand, copy its
+words into the `_meta.yaml` there if you want them, and look for new photos. You then choose its places on your
+site again. Empty `.trash/` yourself when you need the space.
 
 Phos can be stopped at any moment, even by a power cut. When it starts again it finishes a move or takes it
-back.
+back. If a folder is away in the middle of a move, it does that when the folder is back.
 
 ## Words
 
@@ -48,6 +54,10 @@ photos:
 | `focus` | The point that stays in view when the photo is cropped, from the left and from the top. Without it Phos uses the point it found. |
 
 Keys that Phos does not know are kept. Comments are lost when the admin area writes the file.
+
+A file that is not valid YAML counts as empty. When you change words in the admin area, Phos keeps the damaged
+file as `_meta.damaged-1.yaml` and writes a new one. It does not move or delete photos of that category until you
+have repaired the file or taken it out, because they would leave their words behind.
 
 ## Developing
 

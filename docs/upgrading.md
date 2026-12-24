@@ -31,8 +31,9 @@ photos and their descriptions carry over.
    config folder, or `site-config.json` if there is no database. `docker compose logs phos` says what
    it found, and what it had to leave out or change.
 7. Upload your logo again, in Settings. Phos 2 takes one SVG, or one PNG with a transparent background,
-   and shows its shape in the colour of the text, so it needs no second logo for dark pages. A JPEG has a
-   background of its own: export the logo as a PNG without one.
+   so it needs no second logo for dark pages: where the shape says it all, Phos shows it in the colour of the
+   text. If it should keep its own colours, say so beside it. A JPEG has a background of its own: export the
+   logo as a PNG without one.
 
 The service name, the port, both folders and the variables `PHOTOS_PATH`, `CONFIG_DIR`,
 `ADMIN_PASSWORD`, `PUBLIC_SITE_URL`, `PORT`, `PUID` and `PGID` are the same as before.
@@ -65,7 +66,10 @@ Titles and descriptions belong to the name of a file. If a converted photo has s
 folder, write the new name in that folder's `_meta.yaml` too.
 
 Keep the originals until you are sure that you will not go back. While both files are there, 1.x shows both.
-A photo you did not convert is named in the log, if your site used it.
+
+On its first start Phos names the ones in the log that have no converted copy yet. You can still make one later.
+As soon as Phos finds it, after a restart or when you choose "Look for new photos", it takes the places of the
+old file. The same goes for a folder that was not there during the import.
 
 ## What changes
 
@@ -105,7 +109,7 @@ in `_meta.yaml`, are the same for both versions.
 
 To repeat the import, stop Phos, move `site.json`, `draft.json`, `settings.json` and `versions/` out of
 the config folder, and start it again. Leave `moves.json` there: it says where photos went since the first
-import.
+import, and which folder 1.x meant by a name.
 
 ## Cleaning up
 

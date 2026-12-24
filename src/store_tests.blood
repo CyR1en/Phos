@@ -9,7 +9,7 @@ priv fn site_named(name: str) -> phos.Site {
 /// Publishes a site of that name.
 priv fn release(dir: str, name: str) -> phos.Version needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
     let s = site_named(name)
-    publish(dir, mut s)?
+    publish(dir, open(dir)?.live, mut s)?
 }
 
 priv fn names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -92,7 +92,10 @@ test "only the newest fifty versions stay" {
         let dir = t.path()
         let site = site_named("Many")
         let last = ""
-        for _ in 0..54u64 { last = publish(dir, mut site)?.id }
+        for _ in 0..54u64 {
+            let now = site.clone()
+            last = publish(dir, now, mut site)?.id
+        }
         let all = versions(dir)
         assert all.len() == KEPT_VERSIONS
         assert all[0].id == last
@@ -104,21 +107,27 @@ test "publishing counts from the moment site.json is written" {
         let t = std.r#test.TempDir.with_prefix("phos-store")?
         defer std.r#test.TempDir.close_quiet(move t)
         let dir = t.path()
-        let one = release(dir, "One")?
         // No room for a version: a file stands where their folder should be.
-        std.sys.Fs.remove(std.path.join(dir, "versions/${one.id}.json"))?
-        std.sys.Fs.remove(std.path.join(dir, "versions"))?
+        let _new = open(dir)?
         std.sys.write_text(std.path.join(dir, "versions"), "in the way")?
-        save_draft(dir, site_named("Two"))?
-        let two = release(dir, "Two")?
-        assert two.id > one.id && versions(dir).is_empty()
+        save_draft(dir, site_named("One"))?
+        let one = release(dir, "One")?
+        assert versions(dir).is_empty() && is_unfiled(dir, open(dir)?.live)
         assert !std.sys.Fs.exists(std.path.join(dir, "draft.json"))?
-        // The next start files what is missing, once.
+        // Nobody else has that one, so nothing takes its place until it is filed.
+        save_draft(dir, site_named("Two"))?
+        let refused: Result<phos.Version, phos.Trouble> = try release(dir, "Two")
+        assert refused is .Err(e) && e.message.starts_with("Nothing was published")
+        assert open(dir)?.live.identity.name == "One" && std.sys.Fs.exists(std.path.join(dir, "draft.json"))?
         std.sys.Fs.remove(std.path.join(dir, "versions"))?
+        let two = release(dir, "Two")?
+        assert two.id > one.id && versions(dir).len() == 2 && version(dir, one.id)?.identity.name == "One"
+        // The next start files what is missing, once.
+        std.sys.Fs.remove(std.path.join(dir, "versions/${two.id}.json"))?
         let live = open(dir)?.live.clone()
         file_if_missing(dir, live)
         file_if_missing(dir, live)
-        assert versions(dir).len() == 1 && versions(dir)[0].id == two.id && version(dir, two.id)?.identity.name == "Two"
+        assert versions(dir).len() == 2 && versions(dir)[0].id == two.id && version(dir, two.id)?.identity.name == "Two"
 
         // And when site.json cannot be written, nothing has happened at all.
         std.sys.Fs.remove(std.path.join(dir, "site.json"))?
@@ -126,10 +135,37 @@ test "publishing counts from the moment site.json is written" {
         save_draft(dir, site_named("Three"))?
         let s = site_named("Three")
         let before = std.json.encode(s)
-        let r: Result<phos.Version, phos.Trouble> = try publish(dir, mut s)
+        let r: Result<phos.Version, phos.Trouble> = try publish(dir, live, mut s)
         assert r is .Err(_) && std.json.encode(s) == before
-        assert versions(dir).len() == 1 && std.sys.Fs.exists(std.path.join(dir, "draft.json"))?
+        assert versions(dir).len() == 2 && std.sys.Fs.exists(std.path.join(dir, "draft.json"))?
     }
+}
+
+test "a journal that is gone does not pass for one in which nothing happened" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let site = site_named("A")
+        site.moved = 500
+        save_live(dir, site)?
+        // Missing, then an older copy, then the right one, then damaged.
+        assert open(dir)?.journal.since == 500
+        let j = phos.moves.Journal { moves: [phos.moves.Move { at: 400, from: "a/1.jpg", to: "b/1.jpg", step: "done" }] }
+        save_moves(dir, j)?
+        assert open(dir)?.journal.since == 500 && open(dir)?.journal.moves.len() == 1
+        j.moves[0].at = 500
+        save_moves(dir, j)?
+        assert open(dir)?.journal.since == 0
+        std.sys.write_text(std.path.join(dir, "moves.json"), "[")?
+        assert open(dir)?.journal.since == 500 && open(dir)?.journal.moves.is_empty()
+    }
+}
+
+test "only names that Phos gives count as its files" {
+    for good in ["site.json", "moves.json", "order.json"] { assert is_document(good) }
+    for bad in ["site.json.bak", "notes.json", "", "Site.json"] { assert !is_document(bad) }
+    assert is_version("20261223-180512-123.json") && !is_version("20261223-180512-123.json.bak") && !is_version("best.json")
 }
 
 test "two sites are the same whenever they were written" {

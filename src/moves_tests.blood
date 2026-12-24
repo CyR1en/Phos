@@ -2,6 +2,8 @@ namespace phos.moves
 
 priv fn moved(at: i64, from: str, to: str) -> Move { Move { at, from: from.clone(), to: to.clone(), step: "done" } }
 
+priv fn listed(moves: Vec<Move>) -> Journal { Journal { moves: moves.clone() } }
+
 test "moving a photo updates every place that shows it" {
     let layer = phos.Layer { photo: "cars/a.jpg" }
     let site = phos.Site { galleries: [phos.Gallery { slug: "g", cover: "cars/a.jpg", photos: ["x/y.jpg", "cars/a.jpg"] }] }
@@ -18,7 +20,7 @@ test "moving a photo updates every place that shows it" {
     site.about.seo.photo = photos.clone()
     site.contact.seo.photo = photos.clone()
     site.home.scenes = [phos.Scene { mobile: [layer.clone()], desktop: [layer.clone()] }]
-    let list: Vec<Move> = [moved(5, "cars/a.jpg", "wedding/a.jpg")]
+    let list = listed([moved(5, "cars/a.jpg", "wedding/a.jpg")])
     assert catch_up(mut site, list)
     let text = std.json.encode(site)
     assert !text.contains("cars/a.jpg") && text.contains("cars/b.jpg")
@@ -34,7 +36,7 @@ test "a deleted photo leaves with its frame, and places that wait for a photo st
     site.home.hero.photos = ["cars/a.jpg", "cars/b.jpg"]
     site.home.scenes = [phos.Scene { mobile: [phos.Layer {}, phos.Layer { photo: "cars/a.jpg" }, phos.Layer { photo: "cars/b.jpg", x: 7.0 }, phos.Layer { x: 9.0 }] }]
     site.about.photo = "cars/a.jpg"
-    assert catch_up(mut site, [moved(1, "cars/a.jpg", "")])
+    assert catch_up(mut site, listed([moved(1, "cars/a.jpg", "")]))
     assert site.home.hero.photos == ["cars/b.jpg"]
     assert site.home.scenes[0].mobile.len() == 3
     assert site.home.scenes[0].mobile[0].photo == "" && site.home.scenes[0].mobile[1].x == 7.0 && site.home.scenes[0].mobile[2].x == 9.0
@@ -45,7 +47,7 @@ test "a deleted category takes its photos and its place on the front page along"
     let site = phos.Site {}
     site.home.hero.photos = ["cars/a.jpg", "carseat/a.jpg"]
     site.home.collections.items = [phos.CollectionItem { kind: "category", slug: "cars" }, phos.CollectionItem { kind: "gallery", slug: "cars" }]
-    assert catch_up(mut site, [moved(1, "cars/", "")])
+    assert catch_up(mut site, listed([moved(1, "cars/", "")]))
     assert site.home.hero.photos == ["carseat/a.jpg"]
     assert site.home.collections.items.len() == 1 && site.home.collections.items[0].kind == "gallery"
 }
@@ -53,7 +55,7 @@ test "a deleted category takes its photos and its place on the front page along"
 test "an old document means the photos it was written with" {
     let site = phos.Site { moved: 10 }
     site.home.hero.photos = ["a/1.jpg", "a/gone.jpg", "a/2.jpg", "b/3.jpg"]
-    let list: Vec<Move> = [
+    let list = listed([
         moved(9, "a/2.jpg", "x/never.jpg"),
         // 1 moved twice. Then a new file got its first name, and that one moved as well.
         moved(11, "a/1.jpg", "b/1.jpg"), moved(12, "b/1.jpg", "c/1.jpg"), moved(13, "a/1.jpg", "d/1.jpg"),
@@ -61,10 +63,10 @@ test "an old document means the photos it was written with" {
         // Away and back again.
         moved(15, "b/3.jpg", "a/3.jpg"), moved(16, "a/3.jpg", "b/3.jpg"),
         Move { at: 17, from: "a/2.jpg", to: "z/2.jpg" },
-    ]
+    ])
     let lib = phos.Library { categories: [phos.Category { photos: [phos.Photo { id: "c/1.jpg" }, phos.Photo { id: "a/1.jpg" }, phos.Photo { id: "b/3.jpg" }] }] }
-    // One was deleted, and `a/2.jpg` is not in the library.
-    assert lost(site, list, lib) == 2
+    let gone = lost(site, list, lib)
+    assert (gone.deleted, gone.missing, gone.unsure) == (1, 1, false)
     assert catch_up(mut site, list)
     assert site.home.hero.photos == ["c/1.jpg", "a/2.jpg", "b/3.jpg"]
     // What is only planned has not happened.
@@ -72,11 +74,62 @@ test "an old document means the photos it was written with" {
 }
 
 test "entries are numbered upwards even when the clock is not" {
-    let list: Vec<Move> = [moved(100, "a/1.jpg", "b/1.jpg")]
+    let list = listed([moved(100, "a/1.jpg", "b/1.jpg")])
     assert plan(list, "x", "", "", 50).at == 101
     assert plan(list, "x", "", "", 500).at == 500
-    let many: Vec<Move> = []
-    for i in 0..KEPT { many.push(moved(i.to_i64(), "a", "b")) }
-    let next = with(many, moved(999_999, "last", ""))
-    assert next.len() == KEPT && next[0].at == 1 && next[next.len() - 1].from == "last"
+    assert plan(Journal { since: 700 }, "x", "", "", 500).at == 701
+}
+
+test "a long journal says from when on it knows everything" {
+    let long = Journal {}
+    for i in 1..KEPT + 2 { long.moves.push(moved(i.to_i64(), "a/$i", "b/$i")) }
+    let few = Journal { moves: [moved(1, "a", "b")] }
+    assert shortened(few).moves.len() == 1 && shortened(few).since == 0
+    // One that is not settled yet is not history.
+    long.moves[3].step = "planned"
+    let short = shortened(long)
+    assert short.moves.len() == KEPT * 3 / 4 + 1 && short.moves[0].at == 4
+    assert short.since == short.moves[1].at - 1 && last(short) == last(long)
+    assert reaches(short, short.since) && !reaches(short, short.since - 1)
+    let old = phos.Site { moved: 2 }
+    assert lost(old, short, phos.Library {}).unsure && !lost(old, long, phos.Library {}).unsure
+    let now = phos.Site { moved: short.since }
+    assert !lost(now, short, phos.Library {}).unsure
+}
+
+test "a change that waited is not passed by unseen" {
+    // `a/x.jpg` was on its way to `b` when the power went, and then the folder `b` was away.
+    let waits = Move { at: 5, from: "a/x.jpg", to: "b/x.jpg" }
+    let j = listed([waits.clone()])
+    assert last(j) == 0 && held(j) == ["a/x.jpg", "b/x.jpg"]
+    assert in_doubt(j, "a/x.jpg") && in_doubt(j, "b/") && in_doubt(j, "a/") && !in_doubt(j, "a/y.jpg") && !in_doubt(j, "c/")
+    // Something else happened meanwhile, and a document followed that.
+    j.moves.push(moved(8, "c/z.jpg", "d/z.jpg"))
+    let site = phos.Site {}
+    site.home.hero.photos = ["a/x.jpg", "c/z.jpg"]
+    assert catch_up(mut site, j)
+    assert site.home.hero.photos == ["a/x.jpg", "d/z.jpg"] && site.moved == 8
+    let old = phos.Site {}
+    old.home.hero.photos = ["a/x.jpg", "c/z.jpg"]
+    // The folder is back.
+    settle(mut j, Move { at: 5, from: "a/x.jpg", to: "b/x.jpg", step: "moved", left: "0a" }, 7)
+    assert j.moves.len() == 2 && j.moves[1].at == 9 && j.moves[1].from == "a/x.jpg" && last(j) == 9
+    assert catch_up(mut site, j) && site.home.hero.photos == ["b/x.jpg", "d/z.jpg"]
+    assert catch_up(mut old, j) && old.home.hero.photos == ["b/x.jpg", "d/z.jpg"]
+    // Its words are where they belong now. That is no news for any document.
+    settle(mut j, Move { at: 9, from: "a/x.jpg", to: "b/x.jpg", step: "done" }, 7)
+    assert j.moves[1].at == 9 && j.moves[1].step == "done" && held(j).is_empty()
+}
+
+test "a name means what it meant when somebody read it" {
+    let j = listed([moved(3, "a/x.jpg", "b/x.jpg"), moved(6, "b/x.jpg", ""), moved(7, "a/y.jpg", "b/x.jpg"), moved(9, "c/", "")])
+    let cases: Vec<(str, i64, str)> = [
+        ("a/x.jpg", 0, ""), ("a/x.jpg", 3, "a/x.jpg"), ("b/x.jpg", 5, ""), ("b/x.jpg", 6, "b/x.jpg"), ("a/y.jpg", 6, "b/x.jpg"),
+        ("c/", 7, ""), ("c/1.jpg", 8, ""), ("c/", 9, "c/"), ("a/", 0, "a/"),
+    ]
+    for (id, at, now) in cases { assert "$id $at ${today(j, id, at)}" == "$id $at $now" }
+    let ids: Set<str> = Set.new<str>()
+    for id in ["a/x.jpg", "a/y.jpg", "c/1.jpg", "d/1.jpg"] { let _ = ids.insert(id.clone()) }
+    let now = renamed(ids, j, 0)
+    assert now.len() == 2 && now.contains("b/x.jpg") && now.contains("d/1.jpg")
 }
