@@ -729,6 +729,16 @@ test "a category gets its place when it is back" {
         std.sys.Fs.rename("/photos/.away", "/photos/wedding")?
         let _lib = rescan(app)?
         assert slugs(app) == "wedding dogs cars" && !(std.sys.Fs.exists("/config/order.json")?)
+        // Nor does it cost any words when they are damaged. Then nobody can choose another order either.
+        phos.store.save_places("/config", phos.store.Places { moved: library(app).moved, places: [phos.store.Place { slug: "cars", place: 0.5 }] })?
+        let words = std.sys.Fs.read_text("/photos/cars/_meta.yaml")?
+        std.sys.Fs.write("/photos/cars/_meta.yaml", std.bytes.of_str("${words}unfinished: ["))?
+        let _lib = rescan(app)?
+        assert status_of(try order(app, Order { slugs: ["dogs", "cars", "wedding"] })) == 422
+        assert std.sys.Fs.read_text("/photos/cars/_meta.yaml")? == "${words}unfinished: [" && std.sys.Fs.exists("/config/order.json")?
+        std.sys.Fs.write("/photos/cars/_meta.yaml", std.bytes.of_str(words))?
+        let _lib = rescan(app)?
+        assert slugs(app) == "cars wedding dogs" && !(std.sys.Fs.exists("/config/order.json")?)
         // One that was deleted meanwhile is not waited for.
         phos.store.save_places("/config", phos.store.Places { moved: library(app).moved, places: places.to_vec() })?
         let _gone = drop_all(app, .None, Picked { category: "wedding" })?

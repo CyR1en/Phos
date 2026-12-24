@@ -838,12 +838,12 @@ priv fn catch_developed(mut c: phos.Category, now: phos.Library) {
     }
 }
 
-/// Takes the words of a category from its `_meta.yaml` as it is now. True when they were news. Call with the desk
-/// held.
-priv fn take_words(app: phos.server.App, slug: str) -> bool needs { std.sys.Fs } fails { phos.Trouble } {
+/// Takes the words of a category from its `_meta.yaml` as it is now, or as an edit has just `written` it: that has
+/// happened, even when nobody can read the file right now. True when they were news. Call with the desk held.
+priv fn take_words(app: phos.server.App, slug: str, written: Option<phos.library.Words> = .None) -> bool needs { std.sys.Fs } fails { phos.Trouble } {
     let was = known_category(app, slug)?
     let c = was.clone()
-    phos.library.read_words(app.config.photos, mut c)?
+    if written is .Some(words) { phos.library.tell(mut c, words) } else { phos.library.read_words(app.config.photos, mut c)? }
     if phos.library.same_look(c, was, []) { return false }
     Shared.with_mutex(app.state, { mut s => {
         catch_developed(mut c, s.library)
@@ -892,7 +892,8 @@ priv fn add_category(app: phos.server.App, wish: NewCategory) -> CategoryBody ne
         let last: f64 = 0.0
         Shared.with_mutex(app.state, { mut s => { for c in s.library.categories { if c.order < 100_000.0 { last = last.max(c.order.floor()) } } } })
         let slug = phos.library.create_category(app.config.photos, name, last + 1.0, kept_folders(app)?)?
-        let made = phos.library.scan_category(app.config.photos, slug, phos.Library {})?
+        // It is there now, even when nobody can look at it.
+        let made = phos.library.scan_category(app.config.photos, slug, phos.Library {}) catch { phos.Trouble { .. } => phos.Category { slug: slug.clone(), name: name.clone(), order: last + 1.0, offer_service: true } }
         Shared.with_mutex(app.state, { mut s => {
             s.library.categories.push(made.clone())
             s.library_changed()
@@ -917,15 +918,14 @@ priv fn order(app: phos.server.App, wish: Order, at: Option<i64> = .None) -> Lib
             if phos.view.category(lib, slug).is_some() && !sorted.contains(slug) { sorted.push(move slug) }
         }
         for c in lib.categories { if !sorted.contains(c.slug) { sorted.push(c.slug.clone()) } }
-        // As the files have it now, because somebody may have changed one by hand.
+        // As the files have it now, because somebody may have changed one by hand. A damaged one has none, and nothing
+        // is written into it. So there is no order until it is repaired.
         let was: Vec<f64> = []
         for slug in sorted { was.push(phos.library.order_of(photos, slug)?) }
         let moved = Shared.with_mutex(app.state, { mut s => phos.moves.last(s.journal) })
         phos.store.save_places(dir, phos.store.Places { moved, places: [phos.store.Place { slug: sorted[i].clone(), place: i.to_f64() + 1.0 } for i in 0..sorted.len()] })?
         for i in 0..sorted.len() {
-            let place = i.to_f64() + 1.0
-            if was[i] == place { continue }
-            phos.library.edit_category(photos, sorted[i], phos.library.CategoryWords { order: .Some(place) }) catch {
+            phos.library.put_place(photos, sorted[i], i.to_f64() + 1.0) catch {
                 why => {
                     // Half an order is no order.
                     put_back(app, moved, sorted, was, i)
@@ -951,7 +951,7 @@ priv fn order(app: phos.server.App, wish: Order, at: Option<i64> = .None) -> Lib
 priv fn put_back(app: phos.server.App, moved: i64, sorted: Vec<str>, was: Vec<f64>, n: u64) needs { std.sys.Fs, std.sys.Stdio } {
     try {
         phos.store.save_places(app.config.dir, phos.store.Places { moved, places: [phos.store.Place { slug: sorted[i].clone(), place: was[i] } for i in 0..n] })?
-        for i in 0..n { phos.library.edit_category(app.config.photos, sorted[i], phos.library.CategoryWords { order: .Some(was[i]) })? }
+        for i in 0..n { phos.library.put_place(app.config.photos, sorted[i], was[i])? }
         forget_places(app)
     } catch {
         // The next start does the rest.
@@ -985,8 +985,7 @@ priv fn edit_category(app: phos.server.App, name: str, at: Option<i64>, wish: Ca
             words.cover = .Some(move file)
         }
         let stale = take_words(app, slug)?
-        phos.library.edit_category(app.config.photos, slug, words)?
-        let _mine = take_words(app, slug)?
+        let _mine = take_words(app, slug, .Some(phos.library.edit_category(app.config.photos, slug, words)?))?
         category_body(app, slug, stale)?
     } })
 }
@@ -1049,8 +1048,7 @@ priv fn edit_photo(app: phos.server.App, name: str, at: Option<i64>, wish: Photo
         else if wish.focus_x is .Some(_) || wish.focus_y is .Some(_) {
             words.focus = .Some(.Own(percent(wish.focus_x ?? now.focus_x), percent(wish.focus_y ?? now.focus_y)))
         }
-        phos.library.edit_photo(app.config.photos, id, words)?
-        let _mine = take_words(app, category)?
+        let _mine = take_words(app, category, .Some(phos.library.edit_photo(app.config.photos, id, words)?))?
         photo_body(app, id, stale)?
     } })
 }

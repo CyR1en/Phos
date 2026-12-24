@@ -64,7 +64,9 @@ Keys that Phos does not know are kept. Comments are lost when the admin area wri
 A file that is not valid YAML counts as empty. When you change words in the admin area, Phos keeps the damaged
 file as `_meta.damaged-1.yaml` and writes a new one. It does the same when a list or a line of text is where Phos
 keeps the words of a photo. Until you have repaired a damaged file or taken it out, Phos does not add, move, replace
-or delete photos of that category, because it cannot tell which words belong to which.
+or delete photos of that category, because it cannot tell which words belong to which. That also goes for a
+`_meta.damaged-1.yaml` that is not valid YAML. Nor does it change the order of the categories while a `_meta.yaml` is
+damaged. The message names the file.
 
 ## Developing
 

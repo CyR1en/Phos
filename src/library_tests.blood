@@ -255,7 +255,7 @@ test "words that could not be read again are refused" {
         put_file(std.path.join(root, "a"), "one.jpg", "1")?
         let text = "description: ${std.text.repeat("x", META_LIMIT - 100)}\n"
         put_file(std.path.join(root, "a"), "_meta.yaml", text)?
-        let r: Result<(), phos.Trouble> = try edit_photo(root, "a/one.jpg", PhotoWords { description: .Some(std.text.repeat("y", 500)) })
+        let r: Result<Words, phos.Trouble> = try edit_photo(root, "a/one.jpg", PhotoWords { description: .Some(std.text.repeat("y", 500)) })
         assert r is .Err(e) && e.status == 422
         assert meta_text(root, "a")? == text
     }
@@ -291,6 +291,36 @@ test "a _meta.yaml that is not YAML is kept before a new one is written" {
         assert files(std.path.join(root, "a"))? == "_meta.damaged-1.yaml _meta.damaged-2.yaml _meta.yaml"
         assert std.sys.Fs.read_text(std.path.join(root, "a/_meta.damaged-1.yaml"))? == "name: [oops"
         assert scan(root, phos.Library {})?.categories[0].order == 3.0
+    }
+}
+
+test "as long as a damaged file with words is there, its names are nobody's and no photo leaves" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let damaged = "photos:\n  away.jpg:\n    title: Away\nunfinished: [\n"
+        put_file(std.path.join(root, "wedding"), "_meta.yaml", damaged)?
+        // Its own place in the order is worth less than what is in there.
+        let r: Result<(), phos.Trouble> = try put_place(root, "wedding", 7.0)
+        assert r is .Err(e) && e.status == 422 && e.message.contains("\"wedding\"") && meta_text(root, "wedding")? == damaged
+        for name in ["_meta.yaml", "_meta.damaged-1.yaml"] {
+            for r in [try add_photo(root, "wedding", "away.jpg", JPEG, nothing()), try place_in(root, "golden_hour/a.png", "wedding", nothing()), try place_in(root, "wedding/sample-01.jpg", "golden_hour", nothing()), try place_in_trash(root, "wedding/sample-01.jpg", true)] {
+                assert r is .Err(e) && e.status == 422 && e.message.contains("The $name in \"wedding\"")
+            }
+            // Words of the owner's make it another file, and a new place in the order leaves that alone.
+            edit_photo(root, "wedding/sample-01.jpg", PhotoWords { title: .Some("New") })?
+            put_place(root, "wedding", 7.0)?
+        }
+        assert std.sys.Fs.read_text(std.path.join(root, "wedding/_meta.damaged-1.yaml"))? == damaged
+        // Repaired, its names are known, and it keeps them for as long as it is there.
+        put_file(std.path.join(root, "wedding"), "_meta.damaged-1.yaml", "photos:\n  away.jpg:\n    title: Away\ncover: too.jpg\n")?
+        assert add_photo(root, "wedding", "away.jpg", JPEG, nothing())? == "wedding/away-2.jpg"
+        assert add_photo(root, "wedding", "Too.jpg", JPEG, nothing())? == "wedding/Too-2.jpg"
+        assert relocate(root, "wedding/sample-01.jpg", "golden_hour")? == "golden_hour/sample-01.jpg"
+        std.sys.Fs.remove(std.path.join(root, "wedding/_meta.damaged-1.yaml"))?
+        assert add_photo(root, "wedding", "away.jpg", JPEG, nothing())? == "wedding/away.jpg"
     }
 }
 
@@ -857,7 +887,7 @@ test "a _meta.yaml that Phos may not read is not replaced" {
         put_file(std.path.join(root, "a"), "real.yaml", "name: Kept")?
         std.sys.Fs.symlink("real.yaml", std.path.join(root, "a/_meta.yaml"))?
         assert scan(root, phos.Library {})?.categories[0].name == "A"
-        let r: Result<(), phos.Trouble> = try edit_category(root, "a", CategoryWords { name: .Some("New") })
+        let r: Result<Words, phos.Trouble> = try edit_category(root, "a", CategoryWords { name: .Some("New") })
         assert r is .Err(e) && e.message.contains("_meta.yaml")
         assert std.sys.Fs.read_text(std.path.join(root, "a/real.yaml"))? == "name: Kept"
         assert files(std.path.join(root, "a"))? == "_meta.yaml real.yaml"

@@ -193,7 +193,7 @@ pub fn finish_order(config: phos.config.Config, journal: phos.moves.Journal) nee
             let slug = phos.moves.today(journal, "${p.slug}/", all.moved).trim_matches("/")
             // It was deleted, and one that has its name by now is another one.
             if slug == "" { continue }
-            phos.library.edit_category(config.photos, slug, phos.library.CategoryWords { order: .Some(p.place) }) catch {
+            phos.library.put_place(config.photos, slug, p.place) catch {
                 phos.Trouble { status, message } => {
                     if status != 404 { log(message) }
                     rest.places.push(p.clone())

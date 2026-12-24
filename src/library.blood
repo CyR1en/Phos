@@ -10,6 +10,8 @@ namespace phos.library
 // now and changes only what was asked for, and nothing here ever replaces or erases a photo.
 
 const META: str = "_meta.yaml"
+/// How the name of one starts that was kept aside.
+const DAMAGED: str = "_meta.damaged-"
 const TRASH: str = ".trash"
 const META_LIMIT: u64 = 8_388_608
 /// Longest file or folder name made here, in bytes. File systems stop at 255.
@@ -112,6 +114,12 @@ pub fn read_words(photos: str, mut c: phos.Category) needs { std.sys.Fs } fails 
         _ => say(mut c, empty_map()),
     }
 }
+
+/// What a `_meta.yaml` says.
+pub struct Words { priv meta: Node }
+
+/// The same with the words that an edit has written there.
+pub fn tell(mut c: phos.Category, words: Words) { say(mut c, words.meta) }
 
 /// Sets every word of `c` and its photos to what `meta` says.
 priv fn say(mut c: phos.Category, meta: Node) {
@@ -383,14 +391,14 @@ pub enum Focus {
     Own(f64, f64)
 }
 
-/// Changes the words of a category in its `_meta.yaml`. Everything else in the file stays as it is, but
-/// for comments, so a file that says all this already is left alone.
-pub fn edit_category(photos: str, slug: str, words: CategoryWords) needs { std.sys.Fs } fails { phos.Trouble } {
+/// Changes the words of a category in its `_meta.yaml`, and returns all that it says then. Everything else in the file
+/// stays as it is, but for comments, so a file that says all this already is left alone.
+pub fn edit_category(photos: str, slug: str, words: CategoryWords) -> Words needs { std.sys.Fs } fails { phos.Trouble } {
     edit_meta(category_dir(photos, slug)?) { meta => put_category(mut meta, slug, words) }?
 }
 
-/// Changes the words of a photo in the `_meta.yaml` of its category.
-pub fn edit_photo(photos: str, id: str, words: PhotoWords) needs { std.sys.Fs } fails { phos.Trouble } {
+/// The same with the words of a photo, in the `_meta.yaml` of its category.
+pub fn edit_photo(photos: str, id: str, words: PhotoWords) -> Words needs { std.sys.Fs } fails { phos.Trouble } {
     let (category, file) = photo_parts(photos, id)?
     edit_meta(std.path.join(photos, category)) { meta => put_photo(mut meta, file, words) }?
 }
@@ -442,13 +450,15 @@ priv fn percent(x: f64) -> str {
     out
 }
 
-/// The place of a category among the others, as its `_meta.yaml` has it now.
+/// The place of a category among the others, as its `_meta.yaml` has it now. Fails when that is damaged.
 pub fn order_of(photos: str, slug: str) -> f64 needs { std.sys.Fs } fails { phos.Trouble } {
-    match move read_meta(category_dir(photos, slug)?) {
-        .Tree(t) => number_at(t, "order", 99.0),
-        .Locked(e) => fail phos.store.trouble(e, "read the _meta.yaml of this category"),
-        _ => 99.0,
-    }
+    number_at(tree_in(category_dir(photos, slug)?)?, "order", 99.0)
+}
+
+/// Gives a category another place. A damaged `_meta.yaml` is left as it is: its own words are worth more than this one.
+pub fn put_place(photos: str, slug: str, place: f64) needs { std.sys.Fs } fails { phos.Trouble } {
+    if order_of(photos, slug)? == place { return }
+    let _words = edit_category(photos, slug, CategoryWords { order: .Some(place) })?
 }
 
 /// Makes the folder and its `_meta.yaml`, and returns the slug, which comes from `name`, is unique and none of
@@ -941,22 +951,34 @@ priv fn names_in(dir: str) -> Set<str> needs { std.sys.Fs } fails { phos.Trouble
     out
 }
 
-/// The same with `kept` and with the names that are only in the words so far. Their photo is away and may come
-/// back. Fails when nobody can tell which those are.
+/// The names in `dir` that something has: a file, a photo of `kept`, or words. Those can wait for a photo that is away and
+/// may come back. Fails when nobody can tell which those are, because some of the words cannot be read, wherever they are
+/// kept by now. Until then no photo leaves either, because it could lose its own. All in small letters.
 priv fn claimed_in(dir: str, kept: Set<str>) -> Set<str> needs { std.sys.Fs } fails { phos.Trouble } {
-    let out = names_in(dir)?
-    for name in kept.items_view() { let _ = out.insert(name.clone()) }
-    match read_meta(dir) {
-        .Tree(t) => {
-            if child(t, "photos") is .Some(words) { for pair in words.pairs { let _ = out.insert(pair.key.text.lower()) } }
-            let cover = text_at(t, "cover")
-            if cover != "" { let _ = out.insert(cover.lower()) }
-        }
-        .Locked(e) => fail phos.store.trouble(e, "read the _meta.yaml of that category"),
-        .Broken => fail phos.Trouble { status: 422, message: "The _meta.yaml in \"${split_path(dir).1}\" is damaged, so Phos cannot tell which names in there belong to a photo that is away. Repair that file, or take it out of the folder, and try again." },
-        .Missing => {}
+    let out = kept.clone()
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { e => fail phos.store.trouble(e, "open that category") }
+    for e in entries {
+        let _ = out.insert(e.name.lower())
+        if e.name != META && !(e.name.starts_with(DAMAGED) && e.name.ends_with(".yaml")) { continue }
+        let t = tree_in(dir, e.name)?
+        if child(t, "photos") is .Some(words) { for pair in words.pairs { let _ = out.insert(pair.key.text.lower()) } }
+        let cover = text_at(t, "cover")
+        if cover != "" { let _ = out.insert(cover.lower()) }
     }
     out
+}
+
+/// Fails when some of the words in `dir` cannot be read.
+priv fn readable(dir: str) needs { std.sys.Fs } fails { phos.Trouble } { let _names = claimed_in(dir, Set.new())? }
+
+/// What the `_meta.yaml` in `dir` says, or the one that was kept as `name`.
+priv fn tree_in(dir: str, name: str = META) -> Node needs { std.sys.Fs } fails { phos.Trouble } {
+    match move read_meta(dir, name) {
+        .Tree(t) => move t,
+        .Missing => empty_map(),
+        .Locked(e) => fail phos.store.trouble(e, "read the $name of this category"),
+        .Broken => fail phos.Trouble { status: 422, message: "The $name in \"${split_path(dir).1}\" is damaged, so Phos cannot tell which words belong to which photo. Repair that file, or take it out of the folder, and try again." },
+    }
 }
 
 /// `name`, or `name-2` and so on when it is taken.
@@ -968,15 +990,6 @@ priv fn free_name(taken: Set<str>, name: str) -> str {
         let next = "${name[0..dot]}-$n${name[dot..name.len()]}"
         if !taken.contains(next.lower()) { return next }
         n += 1
-    }
-}
-
-/// Fails when the words in `dir` cannot be read. A photo must not leave without them.
-priv fn readable(dir: str) needs { std.sys.Fs } fails { phos.Trouble } {
-    match read_meta(dir) {
-        .Locked(e) => fail phos.store.trouble(e, "read the _meta.yaml of this category"),
-        .Broken => fail phos.Trouble { status: 422, message: "The _meta.yaml in \"${split_path(dir).1}\" is damaged, so the photo would lose its words. Repair that file, or take it out of the folder, and try again." },
-        _ => {}
     }
 }
 
@@ -1037,12 +1050,7 @@ priv struct Rest {
 /// Works out what `_meta.yaml` in `dir` says without `file`. `heir` is the name that the photo has there
 /// then, or empty when it leaves.
 priv fn without_words(dir: str, file: str, heir: str) -> Rest needs { std.sys.Fs } fails { phos.Trouble } {
-    let meta = match move read_meta(dir) {
-        .Tree(t) => move t,
-        .Locked(e) => fail phos.store.trouble(e, "read the _meta.yaml of this category"),
-        // A folder without words has nothing to take out, and a file that is damaged must not be moved for this.
-        _ => return Rest { mark: mark_of(empty_map()) },
-    }
+    let meta = tree_in(dir)?
     let before = emit(meta)
     let words = empty_map()
     if text_at(meta, "cover") == file { put_text(mut meta, "cover", heir) }
@@ -1430,8 +1438,8 @@ priv fn empty_map() -> Node { Node { kind: .Map } }
 priv fn plain(s: str) -> Node { Node { kind: .Plain, text: s.clone() } }
 priv fn quoted(s: str) -> Node { Node { kind: .Text, text: s.clone() } }
 
-priv fn read_meta(dir: str) -> Meta needs { std.sys.Fs } {
-    let bytes: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, META), META_LIMIT) catch {
+priv fn read_meta(dir: str, name: str = META) -> Meta needs { std.sys.Fs } {
+    let bytes: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, name), META_LIMIT) catch {
         e => return if e.kind is .NotFound { .Missing } else { .Locked(e) },
     }
     parse_meta(bytes)
@@ -1537,8 +1545,9 @@ priv fn shape_tag(doc: yaml.Doc, id: yaml.NodeId) -> str {
 }
 
 /// Reads `_meta.yaml` in `dir`, lets `change` edit it and writes it back if anything differs. A file that is not
-/// usable YAML is kept next to the new one, and so is one that has something in it which the new one cannot keep.
-priv fn edit_meta(dir: str, change: |mut Node| -> ()) needs { std.sys.Fs } fails { phos.Trouble } {
+/// usable YAML is kept next to the new one, and so is one that has something in it which the new one cannot keep. It
+/// has its own name until the new one takes that, so there is a `_meta.yaml` at every moment. Returns what it says then.
+priv fn edit_meta(dir: str, change: |mut Node| -> ()) -> Words needs { std.sys.Fs } fails { phos.Trouble } {
     let path = std.path.join(dir, META)
     let before = ""
     let meta = empty_map()
@@ -1557,22 +1566,25 @@ priv fn edit_meta(dir: str, change: |mut Node| -> ()) needs { std.sys.Fs } fails
     }
     change(mut meta)
     let after = emit(meta)
-    if after == before { return }
+    if after == before { return Words { meta } }
     fits(after)?
+    let aside = ""
     if !usable || loses(was, meta) {
         let n: u64 = 1
-        let aside = std.path.join(dir, "_meta.damaged-$n.yaml")
+        aside = std.path.join(dir, "$DAMAGED$n.yaml")
         while std.sys.Fs.exists(aside) ?? false {
             n += 1
-            aside = std.path.join(dir, "_meta.damaged-$n.yaml")
+            aside = std.path.join(dir, "$DAMAGED$n.yaml")
         }
-        std.sys.Fs.rename(path, aside) catch {
-            e => fail phos.store.trouble(e, "move the damaged _meta.yaml aside"),
-        }
+        second_name(path, aside) catch { e => fail phos.store.trouble(e, "keep the damaged _meta.yaml") }
     }
     phos.store.put_file(dir, META, after, phos.store.PUBLIC) catch {
-        e => fail phos.store.trouble(e, "save _meta.yaml"),
+        e => {
+            if aside != "" { std.sys.Fs.remove(aside) catch { std.sys.IoError { .. } => {} } }
+            fail phos.store.trouble(e, "save _meta.yaml")
+        }
     }
+    Words { meta }
 }
 
 /// Whether something in `was` has no place in `now`: a list, a map or a line of text where Phos keeps something of
