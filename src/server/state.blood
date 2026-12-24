@@ -29,6 +29,8 @@ pub struct State {
     pub busy: Vec<str> = []
     /// The keys of everything that Phos has developed and not thrown away again. See `clear_shelf`.
     pub shelf: Set<str> = Set.new<str>()
+    /// Requests that have done their work, oldest first. See `phos.repeat`.
+    pub done: Vec<phos.repeat.Note> = []
     /// Messages waiting to be copied to the owner's mailbox, by id.
     pub outbox: Vec<str> = []
     /// Where photos went.

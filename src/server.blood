@@ -111,6 +111,7 @@ pub fn prepare(move config: phos.config.Config) -> App
         library: move library,
         library_dirty: true,
         shelf: move shelf,
+        done: opened.done.clone(),
         news: 1,
         run: std.enc.hex_str(run),
         door: phos.auth.Door.new(config.password, secret),

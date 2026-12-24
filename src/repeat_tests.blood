@@ -47,6 +47,17 @@ test "only so many answers are kept, but always the latest one, and those still 
     assert turn_of(mut a, "last", 2 + SECONDS) == "work" && turn_of(mut a, "slow", 2 + SECONDS) == "wait"
 }
 
+test "the latest notes stay, one for each request" {
+    let all: Vec<Note> = []
+    for i in 0..NOTES + 5 { keep(mut all, Note { id: "$i", work: "words", what: "cars/a.jpg", moved: 1 }) }
+    assert all.len() == NOTES && all[0].id == "5"
+    keep(mut all, Note { id: "7", work: "words", what: "cars/b.jpg", moved: 2 })
+    assert all.len() == NOTES && all[2].id == "8" && all[NOTES - 1] == Note { id: "7", work: "words", what: "cars/b.jpg", moved: 2 }
+    // Another kind of work is another note, whatever its request is called.
+    keep(mut all, Note { id: "7", work: "order" })
+    assert all.len() == NOTES && all[NOTES - 2].id == "7" && all[0].id == "6"
+}
+
 priv fn asked(line: str, headers: str) -> http.Request {
     let raw = "$line HTTP/1.1\r\nHost: x\r\n$headers\r\n"
     let rx = std.bytes.Bytes.with_capacity(raw.len())

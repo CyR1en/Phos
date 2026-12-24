@@ -762,6 +762,152 @@ test "a file whose answer got lost is stored once" {
     }
 }
 
+/// The server as it is after a stop and a start.
+priv fn started_again(app: phos.server.App) -> phos.server.App needs { Machine } fails { phos.Trouble } {
+    save_dirty_library(app)
+    start()?
+}
+
+test "words that are said again long after they were saved take nothing back" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let first = start()?
+        defer first.release()
+        let then = now_of(first)
+        let wish = PhotoPatch {
+            title: .Some("Mine"), description: .Some(" Also mine "), priority: .Some(7), focus_x: .Some(20.0), focus_y: .Some(30.0),
+            over: PhotoLook { title: .Some("Title b"), description: .Some(""), priority: .Some(0), focus_own: .Some(false) }
+        }
+        assert edit_photo(first, "cars/b.jpg", then, wish, "", "one")?.left_out.is_empty()
+        // Nothing has happened since.
+        let app = started_again(first)?
+        defer app.release()
+        assert edit_photo(app, "cars/b.jpg", then, wish, "", "one")?.left_out.is_empty()
+        // Somebody puts most of it back. The photo has another place and another file by now.
+        let _back = edit_photo(app, "cars/b.jpg", .None, PhotoPatch { title: .Some("Title b"), priority: .Some(0), focus_auto: true })?
+        let _moved = move_photo(app, "cars/b.jpg", .None, MoveTo { to: "wedding" })?
+        let last = started_again(app)?
+        defer last.release()
+        let words = std.sys.Fs.read_text("/photos/wedding/_meta.yaml")?
+        // A window that has heard of that calls it by its new name.
+        for (name, at) in [("cars/b.jpg", then), ("wedding/b.jpg", now_of(last))] {
+            let body = edit_photo(last, name, at, wish, "of the one before", "one")?
+            assert body.photo.id == "wedding/b.jpg" && body.photo.title == "Title b" && body.photo.description == "Also mine" && body.left_out == ["title", "priority", "focus"]
+        }
+        assert std.sys.Fs.read_text("/photos/wedding/_meta.yaml")? == words
+        // The same id stands for nothing with another photo, and another one for nothing at all.
+        assert edit_photo(last, "cars/a.jpg", .None, PhotoPatch { title: .Some("Mine") }, "", "one")?.photo.title == "Mine"
+        assert edit_photo(last, "wedding/b.jpg", .None, wish, "", "two")?.photo.title == "Mine"
+        // What an owner leaves to Phos stays with whoever has chosen a point since.
+        let free = PhotoPatch { focus_auto: true, over: PhotoLook { focus_own: .Some(true), focus_x: 20.0, focus_y: 30.0 } }
+        assert !edit_photo(last, "wedding/b.jpg", .None, free, "", "three")?.photo.focus_own && edit_photo(last, "wedding/b.jpg", .None, free, "", "three")?.left_out.is_empty()
+        let _own = edit_photo(last, "wedding/b.jpg", .None, PhotoPatch { focus_x: .Some(20.0), focus_y: .Some(30.0) })?
+        let kept = edit_photo(last, "wedding/b.jpg", .None, free, "", "three")?
+        assert kept.left_out == ["focus"] && kept.photo.focus_own && kept.photo.focus_x == 20.0
+        let _gone = drop_all(last, .None, Picked { photos: ["wedding/b.jpg"] })?
+        assert status_of(try edit_photo(last, "cars/b.jpg", then, wish, "", "one")) == 404
+    }
+}
+
+test "what is said about a category again takes nothing back" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let first = start()?
+        defer first.release()
+        let then = now_of(first)
+        let wish = CategoryPatch {
+            name: .Some("Motors"), description: .Some("Fast"), cover: .Some("cars/b.jpg"), offer_service: .Some(false),
+            over: CategoryLook { name: .Some("Cars"), description: .Some(""), cover: .Some("cars/a.jpg") }
+        }
+        let done = edit_category(first, "cars", then, wish, "", "one")?
+        assert done.left_out.is_empty() && done.category.name == "Motors" && done.category.cover == "cars/b.jpg" && !done.category.offer_service
+        let _back = edit_category(first, "cars", then, CategoryPatch { name: .Some("Cars"), cover: .Some("cars/a.jpg"), offer_service: .Some(true) })?
+        let app = started_again(first)?
+        defer app.release()
+        let words = std.sys.Fs.read_text("/photos/cars/_meta.yaml")?
+        let again = edit_category(app, "cars", then, wish, "of another one", "one")?
+        assert again.left_out == ["name", "cover"] && again.category.name == "Cars" && again.category.description == "Fast" && again.category.cover == "cars/a.jpg" && again.category.offer_service
+        assert std.sys.Fs.read_text("/photos/cars/_meta.yaml")? == words
+        // Nor is it an error when the photo that was chosen is gone.
+        let _gone = drop_all(app, .None, Picked { photos: ["cars/b.jpg"] })?
+        words = std.sys.Fs.read_text("/photos/cars/_meta.yaml")?
+        assert edit_category(app, "cars", then, wish, "", "one")?.left_out == ["name", "cover"]
+        assert status_of(try edit_category(app, "cars", then, wish, "", "two")) == 400
+        assert std.sys.Fs.read_text("/photos/cars/_meta.yaml")? == words
+
+        // The order of all of them: what somebody else has made of it since is told, and one that came since stays in its place.
+        let turned = Order { slugs: ["wedding", "cars"], over: seen_order("cars wedding") }
+        assert slugs_of(order(app, turned, then, "three")?.library) == "wedding cars"
+        let _new = add_category(app, NewCategory { name: "Dogs" })?
+        let _other = order(app, Order { slugs: ["dogs", "wedding", "cars"] })?
+        assert slugs_of(order(app, turned, then, "three")?.library) == "dogs wedding cars"
+        let _back = order(app, Order { slugs: ["dogs", "cars", "wedding"] })?
+        let last = started_again(app)?
+        defer last.release()
+        assert status_of(try order(last, turned, then, "three")) == 409 && slugs(last) == "dogs cars wedding"
+        assert slugs_of(order(last, turned, then, "four")?.library) == "wedding cars dogs"
+    }
+}
+
+test "a file and a category that are sent again long after they arrived are there once" {
+    provide { std.sys.Process.Test, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let first = start()?
+        defer first.release()
+        let then = now_of(first)
+        assert added_by(first, "cars", "new.jpg", "one")? is .None
+        assert upload(first, "cars", then, "new.jpg", JPEG, "one")?.photo.id == "cars/new.jpg"
+        // Somebody replaces it, and nobody could tell from the pictures any more that it had arrived. Then it goes elsewhere, and
+        // even its category goes.
+        swap_in(first, PNG, "cars/new.jpg")?
+        assert arrived(first, "cars", then, "new.jpg", JPEG)? is .None
+        let _moved = move_photo(first, "cars/new.png", .None, MoveTo { to: "wedding" })?
+        let _gone = drop_all(first, .None, Picked { category: "cars" })?
+        let app = started_again(first)?
+        defer app.release()
+        assert (added_by(app, "cars", "new.jpg", "one")? ?? library_photo()).photo.id == "wedding/new.png"
+        // Another file is another one, whatever its request is called, and so is one without a name for its request.
+        for (file, by) in [("other.jpg", "one"), ("new.jpg", "two"), ("new.jpg", "")] { assert added_by(app, "cars", file, by)? is .None }
+        // Taken away without Phos, so nobody knows what became of it. Deleted, so nobody wants it back.
+        std.sys.Fs.rename("/photos/wedding/new.png", "/photos/away.png")?
+        let _read = rescan(app)?
+        assert added_by(app, "cars", "new.jpg", "one")? is .None
+        std.sys.Fs.rename("/photos/away.png", "/photos/wedding/new.png")?
+        let _read = rescan(app)?
+        let _gone = drop_all(app, .None, Picked { photos: ["wedding/new.png"] })?
+        assert status_of(try added_by(app, "cars", "new.jpg", "one")) == 404
+
+        assert add_category(app, NewCategory { name: "Dogs" }, "three")?.category.slug == "dogs"
+        let last = started_again(app)?
+        defer last.release()
+        assert add_category(last, NewCategory { name: "Dogs" }, "three")?.category.slug == "dogs" && slugs(last) == "wedding dogs"
+        assert add_category(last, NewCategory { name: "Dogs" }, "four")?.category.slug == "dogs-2"
+        let _gone = drop_all(last, .None, Picked { category: "dogs" })?
+        assert status_of(try add_category(last, NewCategory { name: "Dogs" }, "three")) == 404 && slugs(last) == "wedding dogs-2"
+    }
+}
+
+test "a replacement that is sent again does not take the place of what came after it" {
+    let news: Vec<u8> = []
+    provide { std.sys.Host } { news = std.sys.Fs.read("tests/fixtures/print.jpg")? }
+    provide { std.sys.Process.Test, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let first = start()?
+        defer first.release()
+        swap_in(first, JPEG, "cars/b.jpg")?
+        let (then, was) = (now_of(first), seen_as(first, "cars/b.jpg")?)
+        let done = replace(first, "cars/b.jpg", then, news, was, "one")?
+        assert done.photo.id == "cars/b.jpg" && done.photo.print == phos.develop.names_of(news).print && done.photo.title == "Title b"
+        // Somebody goes back to the one before.
+        swap_in(first, JPEG, "cars/b.jpg")?
+        let app = started_again(first)?
+        defer app.release()
+        assert replace(app, "cars/b.jpg", then, news, was, "one")?.photo.print == was && std.sys.Fs.read("/photos/cars/b.jpg")? == JPEG
+        // Another request is another wish.
+        assert replace(app, "cars/b.jpg", then, news, was, "two")?.photo.print == done.photo.print && std.sys.Fs.read("/photos/cars/b.jpg")? == news
+    }
+}
+
 priv fn seen_order(all: str) -> OrderLook { OrderLook { slugs: .Some(all.split(" ")) } }
 
 priv fn library_photo() -> PhotoBody { PhotoBody { photo: phos.Photo {}, at: 0, moved: 0, seen: Seen { run: "", n: 0 } } }

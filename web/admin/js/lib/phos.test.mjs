@@ -7,6 +7,7 @@
 //   phos.hold(r => r.path === 'publish')               keeps such a request waiting; answers with { came, go(), lose(), drop() }:
 //                                                      lose() does what was asked and drop() does not, but neither gets an answer
 //   phos.answers                                       what was answered to which request: one that comes again is not done again
+//   phos.restart()                                     forgets the answers, but still knows in `done` which words and orders it has taken
 //   phos.write('a/x.jpg', { title: 'Dawn' })           words for a photo from another window; the same with 'a' for a category
 //   phos.bare                                          requests that acted on a photo without saying which picture was meant
 
@@ -21,7 +22,7 @@ let runs = 0      // no two tests have the same picture
 
 export function fresh({ photos = ['a/x.jpg', 'a/y.jpg', 'b/z.jpg'], categories = ['a', 'b'], live = text('Live') } = {}) {
   let serial = 0
-  const db = { answers: new Map(), run: `run-${++runs}`, n: 1, revision: 10, edited: 10, by: '', log: [], oldest: 0, live: copy(live), draft: null, versions: { 7: text('From before') }, categories: categories.map(slug => ({ slug, name: slug.toUpperCase(), description: '', cover: '' })), photos: [], uses: null, bare: [], sent: new Map(), asked: server.asked }
+  const db = { answers: new Map(), done: new Map(), run: `run-${++runs}`, n: 1, revision: 10, edited: 10, by: '', log: [], oldest: 0, live: copy(live), draft: null, versions: { 7: text('From before') }, categories: categories.map(slug => ({ slug, name: slug.toUpperCase(), description: '', cover: '' })), photos: [], uses: null, bare: [], sent: new Map(), asked: server.asked }
   const holds = []
 
   // `prints` are all that stand for the file it has: also the one from before it was read.
@@ -65,10 +66,15 @@ export function fresh({ photos = ['a/x.jpg', 'a/y.jpg', 'b/z.jpg'], categories =
     return [next, [...left]]
   }
   const edited = by => { db.edited = ++db.revision; db.by = by }
-  /** Puts `values` into `it`, without those that are neither what the sender saw there nor what is there already. Answers with their names. */
-  const written = (it, { over = {}, ...values }) => {
-    const left = Object.keys(over).filter(k => k in values && it[k] !== over[k] && it[k] !== values[k])
-    Object.assign(it, Object.fromEntries(Object.entries(values).filter(([k]) => !left.includes(k))))
+  /**
+   * Puts what `r` says into `it`, without what is neither there already nor what the sender saw there. Answers with the names of that.
+   * The second time the sender has seen their own words, and nothing is written.
+   */
+  const written = (r, it) => {
+    const { over = {}, ...values } = r.body, again = db.done.get(r.id) === it, had = again ? values : over
+    const left = Object.keys(had).filter(k => k in values && it[k] !== had[k] && it[k] !== values[k])
+    if (!again) Object.assign(it, Object.fromEntries(Object.entries(values).filter(([k]) => !left.includes(k))))
+    db.done.set(r.id, it)
     return left
   }
   const journal = (from, to) => { db.log.push({ from, to }); db.live = follow(db.live); if (db.draft) db.draft = follow(db.draft); db.revision++; db.n++ }
@@ -127,9 +133,9 @@ export function fresh({ photos = ['a/x.jpg', 'a/y.jpg', 'b/z.jpg'], categories =
       return ok({ ...phos.library(), deleted: r.body.photos, trouble: '' })
     }
     if (route === 'PUT categories/order') {
-      const now = String(db.categories.map(c => c.slug)), { slugs, over } = r.body
-      if (over && now !== String(over.slugs) && now !== String(slugs)) return r.answer(409, { error: 'Your categories were put in another order somewhere else.' })
-      db.categories = slugs.map(s => db.categories.find(c => c.slug === s)); db.n++
+      const now = String(db.categories.map(c => c.slug)), { slugs, over } = r.body, again = db.done.get(r.id) === 'order'
+      if (again ? now !== String(slugs) : over && now !== String(over.slugs) && now !== String(slugs)) return r.answer(409, { error: 'Your categories were put in another order somewhere else.' })
+      db.categories = slugs.map(s => db.categories.find(c => c.slug === s)); db.n++; db.done.set(r.id, 'order')
       return ok(phos.library())
     }
     const [kind, ...rest] = path.split('/').map(decodeURIComponent)
@@ -137,7 +143,7 @@ export function fresh({ photos = ['a/x.jpg', 'a/y.jpg', 'b/z.jpg'], categories =
       const c = db.categories.find(c => c.slug === rest[0])
       if (!c) return r.answer(404, { error: 'That category no longer exists.' })
       if (r.body.cover && other(find(today(r.body.cover, as)), r.print)) return refuse()
-      const left_out = written(c, r.body); db.n++
+      const left_out = written(r, c); db.n++
       return ok({ category: { ...c }, left_out, moved: db.log.length, seen: seen() })
     }
     if (kind === 'photos') {
@@ -158,8 +164,8 @@ export function fresh({ photos = ['a/x.jpg', 'a/y.jpg', 'b/z.jpg'], categories =
         if (other(p, r.print)) return refuse()
         return ok(about(Object.assign(phos.swap(p.id), { file: r.file })))
       }
-      if (other(p, r.print)) return refuse()
-      if (method === 'PATCH') { const left_out = written(p, r.body); db.n++; return ok({ ...about(p), left_out }) }
+      if (!(method === 'PATCH' && db.done.get(r.id) === p) && other(p, r.print)) return refuse()
+      if (method === 'PATCH') { const left_out = written(r, p); db.n++; return ok({ ...about(p), left_out }) }
       if (rest[2] === 'move') phos.move(p.id, r.body.to)
       return ok(about(p))
     }

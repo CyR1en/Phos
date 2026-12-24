@@ -12,7 +12,8 @@
 //
 // Nobody knows whether a request without an answer has done its work. So it goes out again just as it was and under the same id,
 // until there is an answer, and what was typed since waits for that. Each request says what the owner saw there when they began.
-// When somebody else has written there since, the server leaves that alone, and what was typed here is kept to be copied.
+// When somebody else has written there since, the server leaves that alone, and what was typed here is kept to be copied. So it
+// does when a request comes again that it has done, however long ago that was.
 //
 // Words are about the photo that was on screen while they were typed. Each line knows as of when its address is meant and
 // which picture that was, and follows its photo, so they never land on another one that has got the same name, or on another
@@ -37,7 +38,8 @@ function lineOf(path) {
     const { kind, id } = named(path)
     const name = kind === 'photos' ? id.split('/')[1] : store.library.peek().categories.find(c => c.slug === id)?.name ?? id
     // `sent` has gone out without an answer so far, `want` waits for its turn. `was` is what the owner saw, part by part.
-    lines.set(path, line = { path, kind, name, moved: store.moved.peek(), print: '', final: false, want: {}, sent: {}, was: {}, heard: null, id: '', state: '', error: null, timer: 0, running: null, held: 0, method: 'patch', took: null })
+    // `given` are the fields whose words were given up, because somebody else has written there.
+    lines.set(path, line = { path, kind, name, moved: store.moved.peek(), print: '', final: false, want: {}, sent: {}, was: {}, given: [], heard: null, id: '', state: '', error: null, timer: 0, running: null, held: 0, method: 'patch', took: null })
   }
   return line
 }
@@ -74,7 +76,7 @@ function change(path, values, { wait = 500, method = 'patch', took, refused, mov
   if ('cover' in values || moved !== undefined) line.moved = moved ?? store.moved.peek()
   const thing = photo || (line.kind === 'categories' && categoryOf(line)) || was
   for (const what of parts(values)) line.was[what] ??= look(thing, what)
-  Object.assign(line, { want: merged(line.want, values), state: 'saving', error: null, method, took, refused })
+  Object.assign(line, { want: merged(line.want, values), given: line.given.filter(key => !(key in values)), state: 'saving', error: null, method, took, refused })
   clearTimeout(line.timer)
   line.timer = setTimeout(() => push(line), wait)
   tell()
@@ -158,6 +160,7 @@ function uncovered(line, cover) {
 function overtaken(line, { cover, cover_print, ...words }) {
   if (cover !== undefined) toast(`The cover of ${line.name} was changed somewhere else in the meantime, so yours was not taken. Look at the one it has now, then choose again if you still want to.`, { kind: 'error', time: 12000 })
   if (some(words)) store.giveUp({ name: line.name, why: SINCE, values: words })
+  line.given = Object.keys(words)
 }
 /** These words have lost their photo. A request that is under way may still save them. */
 function orphan(line, why) {
@@ -260,14 +263,14 @@ function trouble() {
 /**
  * What a field shows, for `there()[key]`: what the owner types into it, or else what the library says. So whatever another window
  * writes appears in a page that is open here, and nobody types on words that are not there any more. What was just saved is no
- * news, and the space at its end stays under the cursor.
+ * news, and the space at its end stays under the cursor. What was given up is not there, even when nothing in the library changed.
  */
 export function shown(path, key, there) {
   let known = untrack(there)?.[key]
   const value = signal(untrack(() => view(path, there()))?.[key])
   effect(() => {
-    const now = there()?.[key], ours = key in view(path, {})
-    if (now === undefined || now === known || ours) return
+    const now = there()?.[key], ours = key in view(path, {}), given = lines.get(path)?.given.includes(key)
+    if (now === undefined || ours || (now === known && !given)) return
     known = now
     if (String(now).trim() !== String(value.peek()).trim()) value.set(now)
   })

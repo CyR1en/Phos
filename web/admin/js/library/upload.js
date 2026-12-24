@@ -390,7 +390,11 @@ export function newName({ label, value = '', placeholder, action, kind = 'primar
     if (!input.value.trim() || over() || go.getAttribute('aria-busy')) return input.focus()
     go.setAttribute('aria-busy', 'true')
     if (wish.name !== input.value) wish = { name: input.value, id: newId() }
-    try { made(await createCategory(input.value, wish.id)) } catch (error) { wrong.set(error.message) } finally { go.removeAttribute('aria-busy') }
+    try { made(await createCategory(input.value, wish.id)) } catch (error) {
+      // It was made the first time, and somebody has deleted it since. Whoever asks once more means another one.
+      if (error.status === 404) wish = { name: '', id: '' }
+      wrong.set(error.message)
+    } finally { go.removeAttribute('aria-busy') }
   }
   const go = button({ label: action, kind, type: 'submit' })
   return h('form', { class: 'lib-ask__form', on: { submit } }, h('div', { class: 'lib-ask__new' }, input, go), overNote(over, `${id}o`), h('p', { class: 'ui-over', role: 'alert', hidden: () => !wrong() }, wrong))

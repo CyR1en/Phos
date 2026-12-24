@@ -395,9 +395,10 @@ test "the library round-trips" {
         let t = std.r#test.TempDir.with_prefix("phos-store")?
         defer std.r#test.TempDir.close_quiet(move t)
         let lib = phos.Library { recipe: 3, categories: [phos.Category { slug: "a", photos: [phos.Photo { id: "a/b.jpg" }] }] }
-        save_library(t.path(), lib, 7, ["0a1b"])?
+        let note = phos.repeat.Note { id: "r-1", work: "words", what: "a/b.jpg", moved: 7 }
+        save_library(t.path(), lib, 7, ["0a1b"], [note.clone()])?
         let o = open(t.path())?
-        assert o.library.recipe == 3 && o.library_moved == 7 && o.spare == ["0a1b"]
+        assert o.library.recipe == 3 && o.library_moved == 7 && o.spare == ["0a1b"] && o.done == [note]
         assert o.library.categories[0].photos[0].id == "a/b.jpg"
     }
 }

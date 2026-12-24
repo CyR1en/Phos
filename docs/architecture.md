@@ -186,10 +186,16 @@ gets the same answer again. While the first one is still at work, the second one
 answers for ten minutes, 16 MB of them at most, and only in memory. A request that was refused has changed nothing, so
 that is not remembered, and the same one can be tried again.
 
-After a restart Phos knows none of them. Then the revision still stops a second edit, and an upload with
-`X-Phos-Again: 1` answers with the photo that arrived the first time, if it did, whatever that is called by now. When
-somebody has deleted it since, the answer is 404 and it stays deleted. Replacing a photo with the file that is there
-already changes nothing.
+A window can ask much later than that, when a laptop has slept, and after a restart Phos knows none of the answers. By then
+somebody may have put something else there, and that must not be taken back. The revision takes care of the draft. For what
+windows say again by themselves, `library.json` has a note of the last 1,000 requests: new photos and categories, other
+files for photos, words, and the order of the categories. One of these changes nothing the second time, even when the
+photo has moved. The answer has what is there now, and `left_out` names the parts that somebody has changed since. For the
+order that is a 409, and a photo or a category that somebody has deleted since stays deleted: 404.
+
+The notes are written a few seconds after the work at the latest. If Phos is killed just then, an upload with `X-Phos-Again: 1`
+still answers with the photo that arrived the first time, if the same picture is there, whatever it is called by now.
+Replacing a photo with the file that is there already changes nothing either.
 
 Quotes, footer links and the photos of a scene have an `id`, like scenes and galleries, so that a window can say which
 one it means after another window has changed the list. What comes without one gets it when the document is tidied,

@@ -32,6 +32,8 @@ pub struct Opened {
     pub library_moved: i64
     /// What was developed of photos that were not in it any more, by its keys. See `phos.server.clear_shelf`.
     pub spare: Vec<str>
+    /// Requests that have done their work. See `phos.repeat`.
+    pub done: Vec<phos.repeat.Note>
 }
 
 /// `library.json`.
@@ -39,6 +41,7 @@ pub struct Opened {
 priv struct Shelf {
     moved: i64 = 0
     spare: Vec<str> = []
+    done: Vec<phos.repeat.Note> = []
     library: phos.Library = phos.Library {}
 }
 
@@ -67,7 +70,7 @@ pub fn open(dir: str, origin: str = "") -> Opened needs { std.sys.Fs, std.sys.Cl
     journal.since = std.num.max(journal.since, reached(journal, live, draft))
     let messages: Vec<phos.Message> = load<Vec<phos.Message>>(dir, "messages.json")? ?? []
     let shelf: Shelf = load<Shelf>(dir, "library.json")? ?? Shelf {}
-    Opened { live, draft, imported, unsaved, journal, settings, messages, library: shelf.library.clone(), library_moved: shelf.moved, spare: shelf.spare.clone() }
+    Opened { live, draft, imported, unsaved, journal, settings, messages, library: shelf.library.clone(), library_moved: shelf.moved, spare: shelf.spare.clone(), done: shelf.done.clone() }
 }
 
 /// How far the documents have followed, when that is further than `journal` goes: the file was lost, or an
@@ -370,10 +373,11 @@ pub fn save_messages(dir: str, messages: Vec<phos.Message>) needs { std.sys.Fs }
     write(dir, "messages.json", std.json.encode(messages), true)?
 }
 
-/// `moved` is as of when the photos in it are called that. `spare` as in `Opened`.
-pub fn save_library(dir: str, library: phos.Library, moved: i64, spare: Vec<str>) needs { std.sys.Fs } fails { phos.Trouble } {
-    // Rebuilt from the photos when it is lost, so it can skip the flush that the others pay for.
-    std.sys.Fs.write_atomic(std.path.join(dir, "library.json"), std.json.encode(Shelf { moved, spare: spare.clone(), library: library.clone() })) catch {
+/// `moved` is as of when the photos in it are called that. `spare` and `done` as in `Opened`.
+pub fn save_library(dir: str, library: phos.Library, moved: i64, spare: Vec<str>, done: Vec<phos.repeat.Note>) needs { std.sys.Fs } fails { phos.Trouble } {
+    // Made again from the photos when it is lost, all but `done`, which is only missed when an answer got lost just then. So it
+    // can skip the flush that the others pay for.
+    std.sys.Fs.write_atomic(std.path.join(dir, "library.json"), std.json.encode(Shelf { moved, spare: spare.clone(), done: done.clone(), library: library.clone() })) catch {
         e => fail trouble(e, "save the photo library"),
     }
 }

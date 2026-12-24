@@ -175,7 +175,7 @@ test('a save whose answer got lost is not done again over what another window ha
   assert.equal(await saver.flush(), true)
   assert.equal(phos.title(who), 'Newer, from another window')
   assert.deepEqual(lost(), [], 'the words were saved, and somebody changed them after that')
-  // The server has started again and forgotten what it did. Now nobody can say that they were saved.
+  // The server has started again and forgotten what it answered.
   lose(phos)
   saver.change(P, { title: 'Second' }, { wait: 0 })
   await saver.flush()
@@ -184,6 +184,38 @@ test('a save whose answer got lost is not done again over what another window ha
   assert.equal(phos.title(who), 'Newest')
   assert.deepEqual(lost(), [['x.jpg', { title: 'Second' }]])
   assert.equal(saver.state(P), 'failed')
+})
+
+test('nor over what somebody has put back, and the field shows that', async () => {
+  const phos = await load({ photos: ['a/x.jpg'], categories: ['a', 'b', 'c'] }), { who } = phos.photos[0]
+  phos.write('a/x.jpg', { title: 'Old' }); await store.refresh()
+  const title = shown(P, 'title', () => store.photo('a/x.jpg')), type = value => { title.set(value); saver.change(P, { title: value }, { wait: 0 }) }
+  for (const more of ['', ', and more']) {
+    lose(phos)
+    type('Mine'); await saver.flush()
+    assert.equal(phos.title(who), 'Mine')
+    phos.write('a/x.jpg', { title: 'Old' }); phos.restart()
+    if (more) type(`Mine${more}`)
+    await saver.flush()
+    assert.equal(phos.title(who), 'Old')
+    assert.deepEqual(lost(), [['x.jpg', { title: `Mine${more}` }]])
+    assert.equal(title(), 'Old')
+  }
+  // Whoever goes on from there means it.
+  type('Mine all the same')
+  assert.equal(await saver.flush(), true)
+  assert.deepEqual([phos.title(who), title()], ['Mine all the same', 'Mine all the same'])
+  // The same with an order that somebody has put back.
+  const held = phos.hold(r => r.path === 'categories/order'), turn = slugs => saver.change('/api/categories/order', { slugs }, { wait: 0, method: 'put', was: { slugs: ['a', 'b', 'c'] } })
+  held.came.then(() => held.lose())
+  turn(['c', 'b', 'a']); await saver.flush()
+  assert.equal(String(phos.categories.map(c => c.slug)), 'c,b,a')
+  phos.categories.reverse(); phos.n++; phos.restart()
+  await saver.flush()
+  assert.equal(String(phos.categories.map(c => c.slug)), 'a,b,c')
+  turn(['c', 'b', 'a'])
+  assert.equal(await saver.flush(), true)
+  assert.equal(String(phos.categories.map(c => c.slug)), 'c,b,a')
 })
 
 test('nor is what was typed after it', async () => {
