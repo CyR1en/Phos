@@ -773,15 +773,36 @@ pub fn recover(photos: str, m: phos.moves.Move, temp: str = "") -> Outcome needs
     let there = !(planned && m.to == "") && (same || (picture_at(std.path.join(photos, next), if m.fresh == "" { m.print } else { m.fresh }) ?? false))
     let stays = if here == there { planned } else { here }
     if stays {
+        // Somebody may have put the photo back when its words had left as well.
+        let whole = planned || bring_words(photos, m)
         if m.bin != "" {
             if is_twin(bin, from) { std.sys.Fs.remove(bin) catch { std.sys.IoError { .. } => {} } }
-            close_trash(photos, m.bin)
+            if whole { close_trash(photos, m.bin) }
         }
         if m.to == "" { return .Undone(.None) }
         let (print, to) = if m.fresh == "" { (m.print.clone(), m.from.clone()) } else { (m.fresh.clone(), temp.clone()) }
-        return .Undone(rest_of(photos, phos.moves.Stray { name: m.to.clone(), print, left: m.left.clone(), to, back: true }))
+        let left = if whole { m.left.clone() } else { mark_of(empty_map()) }
+        return .Undone(rest_of(photos, phos.moves.Stray { name: m.to.clone(), print, left, to, back: true }))
     }
     .Done(rest_of(photos, phos.moves.Stray { name: m.from.clone(), print: m.print.clone(), left: m.left.clone(), to: m.to.clone(), bin: m.bin.clone() }))
+}
+
+/// Gives a photo that is back where `m` took it from its words again, if they have gone from there. False when they cannot
+/// be brought back now. Then they are perhaps nowhere else, and have to stay wherever they are.
+priv fn bring_words(photos: str, m: phos.moves.Move) -> bool needs { std.sys.Fs } {
+    let (dir, file) = split_path(std.path.join(photos, m.from))
+    try {
+        readable(dir)?
+        if m.left == mark_of(empty_map()) || !is_nothing(words_of(dir, file)?) { return true }
+        for place in [m.to.clone(), m.bin.clone()] {
+            if place == "" { continue }
+            let (there, name) = split_path(std.path.join(photos, place))
+            if mark_of(words_of(there, name)?) != m.left { continue }
+            copy_words(there, name, dir, file)?
+            return true
+        }
+        false
+    } catch { phos.Trouble { .. } => false }
 }
 
 /// What is left of `s` after trying to clear it away.

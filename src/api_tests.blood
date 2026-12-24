@@ -1013,6 +1013,39 @@ test "a photo that was on its way stays where it can be seen, and nobody waits f
     }
 }
 
+test "a photo that somebody puts back after a stop has its words again" {
+    // Whether it was moved, deleted or replaced, and whether its old folder can take the words. Everything was done, and
+    // only the last line in the list of moves was missing.
+    for how in ["move", "delete", "replace"] {
+        for damaged in [false, true] {
+            provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+                lay_out()?
+                let app = start()?
+                defer app.release()
+                if how == "move" { let _there = move_photo(app, "cars/a.jpg", .None, MoveTo { to: "wedding" })? }
+                else if how == "delete" { let _gone = drop_all(app, .None, Picked { photos: ["cars/a.jpg"] })? }
+                else { swap_in(app, PNG)? }
+                let journal = Shared.with_mutex(app.state, { mut s => s.journal.clone() })
+                for m in mut journal.moves { m.step = "decided" }
+                phos.store.save_moves("/config", journal)?
+                let m = journal.moves[0].clone()
+                std.sys.Fs.rename("/photos/${if m.bin != "" { m.bin } else { m.to }}", "/photos/cars/a.jpg")?
+                if how == "replace" { std.sys.Fs.remove("/photos/${m.to}")? }
+                let place = std.path.parent("/photos/${if m.to != "" { m.to } else { m.bin }}") ?? ""
+                if damaged && place != "/photos/cars" { std.sys.Fs.write("/photos/cars/_meta.yaml", b"unfinished: [\n")? }
+                let again = start()?
+                defer again.release()
+                if damaged && place != "/photos/cars" { assert std.sys.Fs.read_text("$place/_meta.yaml")?.contains("Title a") }
+                else { assert titles(again) == "cars/a.jpg=Title a cars/b.jpg=Title b wedding/a.jpg=Title w" && !(std.sys.Fs.exists("/photos/.trash/${m.bin.split("/").get_cloned(1) ?? "none"}")?) }
+                // The next start changes nothing any more.
+                let third = start()?
+                defer third.release()
+                assert titles(third) == titles(again)
+            }
+        }
+    }
+}
+
 test "a full disk keeps nobody from seeing the site, and what is new gets written down later" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
         lay_out()?
