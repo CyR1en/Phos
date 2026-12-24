@@ -30,7 +30,7 @@ pub struct Journal {
     pub moves: Vec<Move> = []
     /// The last entry before the first import from 1.x, or less than 0 when there was none.
     pub imported: i64 = -1
-    /// What 1.x called the folders it knew. A later import means the same ones, wherever their photos are.
+    /// What 1.x called its folders and photos. A later import means the same ones, wherever they are.
     pub old_names: Vec<OldName> = []
     /// What a site from 1.x shows and nobody has found yet.
     pub waiting: Vec<Waiting> = []
@@ -59,19 +59,28 @@ pub struct Move {
     pub left: str = ""
 }
 
-/// A folder (`name/`) or a photo that 1.x called `from`. As of the entry `at` it was called `to`.
+/// A folder (`name/`) or a photo that 1.x called `from`, or the address of a smaller copy that it made of one.
+/// As of the entry `at` it was called `to`, which is empty when it is deleted and `NOBODY` when nobody can say.
+/// Once written this never means anything else. What happens later is in the entries after `at`.
 @derive(std.Json)
 pub struct OldName {
     pub at: i64 = 0
     pub from: str = ""
     pub to: str = ""
+    /// The photos that were in the folder when it was found.
+    pub files: Vec<str> = []
 }
 
-/// A folder (`name/`) or a photo that is not there, by the name it had as of the entry `at`.
+/// The `to` of a name that could mean more than one thing. No photo and no folder has this id.
+pub const NOBODY: str = "?"
+
+/// What 1.x had and is not there, by the name it had as of the entry `at`.
 @derive(std.Json)
 pub struct Waiting {
     pub at: i64 = 0
     pub name: str = ""
+    /// Nobody can say what it was, so nothing is looked for any more. Its name stays taken.
+    pub vain: bool = false
 }
 
 /// A photo or a folder (`name/`) that somebody took away, and which picture it was.
@@ -133,10 +142,75 @@ pub fn settle(mut j: Journal, m: Move, now: i64) {
     if m.step != "planned" { let_go(mut j, m) }
 }
 
-/// Without the oldest entries, once there are too many. Call it when nothing needs them any more.
+/// What everything that 1.x knew is called now. What left its folder has an entry of its own then.
+pub fn known_to_1x(j: Journal) -> Vec<OldName> {
+    let now = last(j)
+    let own: Set<str> = Set.new<str>()
+    for n in j.old_names { let _ = own.insert(n.from.clone()) }
+    let out: Vec<OldName> = []
+    let apart: Vec<OldName> = []
+    let news: Vec<Move> = []
+    // Where in `news` something happened to a name, because there can be thousands of both.
+    let places: Map<str, Vec<u64>> = Map.new()
+    let read: Option<i64> = .None
+    for n in j.old_names {
+        if (read ?? n.at - 1) != n.at {
+            news = after(n.at, j)
+            places = Map.new()
+            for i in 0..news.len() {
+                let all = places.get_cloned(news[i].from) ?? []
+                all.push(i)
+                places.insert(news[i].from.clone(), move all)
+            }
+            read = .Some(n.at)
+        }
+        // An older copy of the journal was put back, and what happened in between is lost.
+        let sure = reaches(j, n.at)
+        let one = OldName { at: now, from: n.from.clone(), to: if sure { followed(n.to, news, places) } else { NOBODY } }
+        for file in n.files {
+            let to = if sure { followed(inside(n.to, file), news, places) } else { NOBODY }
+            let from = "${n.from}$file"
+            if to == inside(one.to, file) { one.files.push(file.clone()) }
+            else if !own.contains(from) { apart.push(OldName { at: now, from, to }) }
+        }
+        out.push(move one)
+    }
+    for n in apart { out.push(n.clone()) }
+    out
+}
+
+/// The id of `file` in `folder`, the `to` of a folder.
+pub fn inside(folder: str, file: str) -> str { if folder == "" || folder == NOBODY { folder.clone() } else { "$folder$file" } }
+
+/// The same as `now_at`, for many names.
+priv fn followed(id: str, news: Vec<Move>, places: Map<str, Vec<u64>>) -> str {
+    let at = id.clone()
+    let next: u64 = 0
+    while at != "" {
+        let hit = news.len()
+        for name in [at.clone(), "${at.split("/")[0]}/"] {
+            for i in places.get_cloned(name) ?? [] { if i >= next && i < hit { hit = i } }
+        }
+        if hit == news.len() { break }
+        at = now_at(at, [news[hit].clone()])
+        next = hit + 1
+    }
+    at
+}
+
+/// Without the oldest entries, once there are too many. Call it when no document needs them any more. What
+/// 1.x called things needs them too, so that is brought up to date here. `imported` stays: a name of 1.x that
+/// nobody has asked for yet can only be trusted while everything since then is known.
 pub fn shortened(j: Journal) -> Journal {
     let out = j.clone()
     if j.moves.len() <= KEPT { return out }
+    let now = last(j)
+    out.old_names = known_to_1x(j)
+    out.waiting = []
+    for w in j.waiting {
+        let name = today(j, w.name, w.at)
+        if name != "" { out.waiting.push(Waiting { at: now, name, vain: w.vain }) }
+    }
     let cut = j.moves.len() - KEPT * 3 / 4
     out.moves = []
     for i in 0..j.moves.len() {

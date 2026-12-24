@@ -685,6 +685,11 @@ priv fn spoken_for(app: phos.server.App) -> Set<str> needs { std.sys.Fs } fails 
     for id in phos.moves.held(journal) { let _ = ids.insert(id.clone()) }
     for g in journal.gone { let _ = ids.insert(g.name.clone()) }
     for w in journal.waiting { let _ = ids.insert(phos.moves.today(journal, w.name, w.at)) }
+    // A later import from 1.x and the addresses it had still mean these.
+    for n in phos.moves.known_to_1x(journal) {
+        let _ = ids.insert(n.to.clone())
+        for one in n.files { let _ = ids.insert(phos.moves.inside(n.to, one)) }
+    }
     let out: Set<str> = Set.new<str>()
     for id in ids.items_view() { let _ = out.insert(id.lower()) }
     out
@@ -793,7 +798,7 @@ priv fn take_notice(app: phos.server.App, was: phos.Library, now: phos.Library) 
 /// Gives what a site from 1.x shows its place as soon as it is there. Call with the desk held.
 priv fn look_out(app: phos.server.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let (journal, lib) = Shared.with_mutex(app.state, { mut s => (s.journal.clone(), s.library.clone()) })
-    if phos.server.find_waiting(mut journal, lib) { adopt(app, journal) }
+    if phos.server.find_waiting(app.config.photos, mut journal, lib) { adopt(app, journal) }
 }
 
 /// Reads some folders again, for example after a photo came or went. True when somebody had changed them by

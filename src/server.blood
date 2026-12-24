@@ -42,15 +42,20 @@ pub fn prepare(move config: phos.config.Config) -> App
     let live = opened.live.clone()
     let draft = opened.draft.clone()
     let old = live.moved == phos.moves.OLD_NAMES
-    if named_by_1x(mut live, mut journal, library) { news = true }
+    let unread: Vec<str> = if old { phos.library.unread(config.photos) } else { [] }
+    if named_by_1x(mut live, mut journal, library, unread) is .Some(lines) {
+        news = true
+        for line in lines { log(line) }
+    }
     if draft is .Some(d) {
         let mine = d.clone()
-        if named_by_1x(mut mine, mut journal, library) {
+        if named_by_1x(mut mine, mut journal, library, unread) is .Some(lines) {
             news = true
+            for line in lines { log(line) }
             draft = .Some(move mine)
         }
     }
-    if find_waiting(mut journal, library) { news = true }
+    if find_waiting(config.photos, mut journal, library) { news = true }
     // Before any document, because a document says how much of the journal it has followed.
     if news { phos.store.save_moves(config.dir, journal)? }
     if !phos.moves.reaches(journal, live.moved) { log("site.json is older than the list of moves in moves.json. Look through the photos on your pages: some may be others now.") }
@@ -60,8 +65,11 @@ pub fn prepare(move config: phos.config.Config) -> App
         let before = live.clone()
         let _first = phos.store.publish(config.dir, before, mut live)?
     } else if live_changed || live.moved != opened.live.moved { phos.store.save_live(config.dir, live)? }
-    if old && !phos.moves.reaches(journal, journal.imported) { log("Phos no longer knows every move since the first import, so where the 1.x site showed a photo there may be another one now. Look through your pages.") }
-    if old { for line in phos.legacy.open_ends(live, library, phos.library.unread(config.photos)) { log(line) } }
+    if old {
+        let done = unread.clone()
+        for w in journal.waiting { done.retain { id => id != w.name } }
+        for line in phos.legacy.open_ends(live, library, unread, done) { log(line) }
+    }
     phos.store.file_if_missing(config.dir, live)
     if draft is .Some(d) {
         let mine = d.clone()
@@ -150,20 +158,20 @@ pub fn settled(config: phos.config.Config, mut journal: phos.moves.Journal) -> b
 }
 
 /// Lets a document from 1.x, whose names nobody has looked at yet, call its photos what they are called here.
-/// False when it is not one.
-pub fn named_by_1x(mut site: phos.Site, mut journal: phos.moves.Journal, lib: phos.Library) -> bool {
-    if site.moved != phos.moves.OLD_NAMES { return false }
-    phos.legacy.learn_names(mut journal, lib)
-    phos.legacy.match_names(mut site, mut journal, lib)
-    true
+/// Returns lines for the log, or nothing at all when it is not one. `unread` are the photos on disk that Phos
+/// cannot read.
+pub fn named_by_1x(mut site: phos.Site, mut journal: phos.moves.Journal, lib: phos.Library, unread: Vec<str> = []) -> Option<Vec<str>> {
+    if site.moved != phos.moves.OLD_NAMES { return .None }
+    phos.legacy.learn_names(mut journal, lib, unread)
+    .Some(phos.legacy.match_names(mut site, mut journal, lib, unread))
 }
 
 /// Looks for what a site from 1.x shows and was not there so far. True when `journal` is another one after that.
-pub fn find_waiting(mut journal: phos.moves.Journal, lib: phos.Library) -> bool needs { std.sys.Clock, std.sys.Stdio } {
+pub fn find_waiting(photos: str, mut journal: phos.moves.Journal, lib: phos.Library) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     if journal.waiting.is_empty() { return false }
-    let before = journal.waiting.len()
-    for line in phos.legacy.find_waiting(mut journal, lib, std.sys.Clock.wall().ns / 1_000_000) { log(line) }
-    journal.waiting.len() != before
+    let (waiting, names, moves) = (journal.waiting.len(), journal.old_names.len(), journal.moves.len())
+    for line in phos.legacy.find_waiting(mut journal, lib, std.sys.Clock.wall().ns / 1_000_000, phos.library.unread(photos)) { log(line) }
+    journal.waiting.len() != waiting || journal.old_names.len() != names || journal.moves.len() != moves
 }
 
 /// Gives the categories the places that a stop kept from being written down. One whose folder is away gets its own

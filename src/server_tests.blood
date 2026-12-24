@@ -240,7 +240,9 @@ fn an_old_site() -> App {
     let photo = phos.Photo { id: "Street Photos/a 1.jpg", category: "Street Photos", file: "a 1.jpg", key: "k1", widths: [480, 800, 2560, 3840] }
     let live = phos.Site { galleries: [phos.Gallery { slug: "best-of", name: "Best of" }] }
     let lib = phos.Library { categories: [phos.Category { slug: "Street Photos", name: "Street", photos: [photo] }, phos.Category { slug: "cars", name: "Cars" }] }
-    App.new(phos.config.Config { origin: "https://example.com" }, State { live, library: lib, door: phos.auth.Door.new("light", b"0123") })
+    let journal = phos.moves.Journal {}
+    phos.legacy.learn_names(mut journal, lib)
+    App.new(phos.config.Config { origin: "https://example.com" }, State { live, library: lib, journal, door: phos.auth.Door.new("light", b"0123") })
 }
 
 test "a new gallery in the draft has its address already" {
@@ -277,10 +279,14 @@ test "addresses of 1.x lead to their new place" {
             ("/portfolio/best-of/", "/galleries/best-of/"), ("/portfolio/best-of", "/galleries/best-of/"),
             ("/portfolio/caf%C3%A9/", "/galleries/caf%C3%A9/"), ("/portfolio//evil.com/", "/galleries/evil.com/"),
             ("/portfolio/street-photos/", "/galleries/Street%20Photos/"), ("/galleries/street-photos/", "/galleries/Street%20Photos/"),
-            ("/photos/full/street-photos/a%201.jpg", "/p/k1/2560.jpg"), ("/photos/thumb/street-photos/a%201.jpg", "/p/k1/2560.jpg"),
         ] {
             let r = server.get(pair.0)
             assert "${pair.0} ${r.status} ${header(r, "location")}" == "${pair.0} 308 ${pair.1}"
+        }
+        // Where a photo is can change, so nobody is told to remember it.
+        for at in ["/photos/full/street-photos/a%201.jpg", "/photos/thumb/street-photos/a%201.jpg"] {
+            let r = server.get(at)
+            assert "$at ${r.status} ${header(r, "location")}" == "$at 302 /p/k1/2560.jpg"
         }
         for page in ["/portfolio/a/b/", "/portfolios/", "/portfolio/%0d%0aX/", "/photos/full/street-photos/b.jpg", "/photos/full/", "/photos/"] {
             assert "$page ${server.get(page).status}" == "$page 404"
@@ -299,12 +305,37 @@ test "an old address keeps what else it asks for" {
             ("/photos/all?preview=draft&cat=street-photos&utm_source=a%20b", "/photos/all/?cat=Street%20Photos&preview=draft&utm_source=a%20b"),
             ("/portfolio/?c%61t=street-photos&&x", "/photos/all/?cat=Street%20Photos&x"), ("/portfolio/?preview=draft", "/galleries/?preview=draft"),
             ("/portfolio/best-of/?preview=draft", "/galleries/best-of/?preview=draft"), ("/galleries/street-photos/?preview=draft&a=1", "/galleries/Street%20Photos/?preview=draft&a=1"),
-            // A picture is the same whatever is asked for.
-            ("/photos/avif/street-photos/a%201-1600.avif?v=2", "/p/k1/2560.jpg"), ("/photos/hero-portrait/street-photos/a%201-860.webp", "/p/k1/2560.jpg"),
         ] {
             let r = server.get(pair.0)
             assert "${pair.0} ${r.status} ${header(r, "location")}" == "${pair.0} 308 ${pair.1}"
         }
+        // A picture is the same whatever is asked for.
+        for at in ["/photos/avif/street-photos/a%201-1600.avif?v=2", "/photos/hero-portrait/street-photos/a%201-860.webp"] {
+            let r = server.get(at)
+            assert "$at ${r.status} ${header(r, "location")}" == "$at 302 /p/k1/2560.jpg"
+        }
+    }
+}
+
+test "an old address of a photo follows it, and never leads to another one" {
+    let app = an_old_site()
+    defer app.release()
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        let full = "/photos/full/street-photos/a%201.jpg"
+        // It moves to another folder, and a new photo gets its name.
+        Shared.with_mutex(app.state, { mut s => {
+            s.journal.moves.push(phos.moves.Move { at: 5, from: "Street Photos/a 1.jpg", to: "cars/a 1.jpg", step: "moved" })
+            phos.moves.follow(mut s.library, s.journal, 4)
+            let _there = s.put_category(phos.Category { slug: "Street Photos", photos: [phos.Photo { id: "Street Photos/a 1.jpg", category: "Street Photos", file: "a 1.jpg", key: "k2", widths: [480] }] })
+        } })
+        for at in [full.clone(), "/photos/thumbs/street-photos/a%201.webp"] { assert "$at ${header(server.get(at), "location")}" == "$at /p/k1/2560.jpg" }
+        // Then it is deleted.
+        Shared.with_mutex(app.state, { mut s => { s.journal.moves.push(phos.moves.Move { at: 6, from: "cars/a 1.jpg", step: "done" }) } })
+        assert server.get(full).status == 404
+        // A site that never was a 1.x site has no such addresses.
+        Shared.with_mutex(app.state, { mut s => { s.journal = phos.moves.Journal {} } })
+        assert server.get(full).status == 404
     }
 }
 

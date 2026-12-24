@@ -117,10 +117,13 @@ priv fn visit(app: App, req: http.Request) -> http.Response needs { std.sys.Cloc
     let preview = query(req, "preview") == "draft" && phos.api.signed_in(app, req)
     // A new gallery in the draft has its address already.
     let (away, real) = Shared.with_mutex(app.state, { mut s => {
-        if preview && s.draft is .Some(d) { (old_address(path, cat, d, s.library), is_page("$path/", d, s.library)) }
-        else { (old_address(path, cat, s.live, s.library), is_page("$path/", s.live, s.library)) }
+        if preview && s.draft is .Some(d) { (old_address(path, cat, d, s.library, s.journal), is_page("$path/", d, s.library)) }
+        else { (old_address(path, cat, s.live, s.library, s.journal), is_page("$path/", s.live, s.library)) }
     } })
-    if away is .Some(now) { return redirect(308, with_rest(now, std.text.from_utf8_lossy(req.query()))) }
+    if away is .Some(now) {
+        // A photo can be moved or replaced at any time, so no browser may remember where it was.
+        return redirect(if now.starts_with("/p/") { 302 } else { 308 }, with_rest(now, std.text.from_utf8_lossy(req.query())))
+    }
     let wish = Wish { path: path.clone(), cat: move cat, sent: query(req, "sent") == "1", preview }
     if !path.ends_with("/") {
         let there = "$path/"
@@ -140,8 +143,8 @@ priv fn visit(app: App, req: http.Request) -> http.Response needs { std.sys.Cloc
 
 /// Where an address of Phos 1.x leads today, encoded, or nothing when it is not one. The galleries moved,
 /// some of them had an address that is none here, folders are called by their own names now, and photos have
-/// other addresses.
-pub fn old_address(path: str, cat: str, site: phos.Site, lib: phos.Library) -> Option<str> {
+/// other addresses. `journal` says where a photo went since 1.x showed it.
+pub fn old_address(path: str, cat: str, site: phos.Site, lib: phos.Library, journal: phos.moves.Journal) -> Option<str> {
     if path == "/portfolio" || path == "/portfolio/" {
         return .Some(if cat == "" { "/galleries/" } else { phos.view.category_href(phos.legacy.folder_named(lib, cat) ?? cat) })
     }
@@ -150,7 +153,7 @@ pub fn old_address(path: str, cat: str, site: phos.Site, lib: phos.Library) -> O
         return if folder == cat { .None } else { .Some(phos.view.category_href(folder)) }
     }
     if path.starts_with("/photos/") {
-        let .Some(p) = phos.legacy.photo_at(lib, path) else { return .None }
+        let .Some(p) = phos.legacy.photo_at(lib, journal, path) else { return .None }
         return .Some(phos.view.src(p, phos.view.width_near(p, 2560)))
     }
     let old = path.strip_prefix("/portfolio/") ?? ""

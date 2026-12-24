@@ -97,6 +97,30 @@ test "a long journal says from when on it knows everything" {
     assert !lost(now, short, phos.Library {}).unsure
 }
 
+priv fn told(names: Vec<OldName>) -> str {
+    let out: Vec<str> = []
+    for n in names { out.push("${n.from}=${n.to}(${std.text.join(n.files, " ")})") }
+    std.text.join(out, " ")
+}
+
+test "what 1.x called things outlives the entries that are dropped" {
+    let j = Journal { imported: 0, moves: [moved(1, "Street Photos/a.jpg", "cars/a.jpg"), moved(2, "Old/", ""), moved(3, "raw/", "Raw/")] }
+    j.old_names = [
+        OldName { from: "street-photos/", to: "Street Photos/", files: ["a.jpg", "b.jpg"] }, OldName { from: "old/", to: "Old/", files: ["c.jpg"] },
+        OldName { from: "raw/d.jpg", to: "raw/d.jpg" }, OldName { from: "x/y.jpg", to: NOBODY }, OldName { at: 1, from: "cars/a.jpg", to: "cars/a.jpg" },
+    ]
+    j.waiting = [Waiting { name: "raw/e.tiff" }, Waiting { name: "Old/f.tiff" }, Waiting { name: "two/", vain: true }]
+    for i in 4..KEPT + 5 { j.moves.push(moved(i.to_i64(), "z/$i", "")) }
+    let want = "street-photos/=Street Photos/(b.jpg) old/=(c.jpg) raw/d.jpg=Raw/d.jpg() x/y.jpg=?() cars/a.jpg=cars/a.jpg() street-photos/a.jpg=cars/a.jpg()"
+    assert told(known_to_1x(j)) == want
+    let short = shortened(j)
+    assert short.since > 3 && told(short.old_names) == want && told(known_to_1x(short)) == want
+    assert short.waiting.len() == 2 && short.waiting[0].name == "Raw/e.tiff" && short.waiting[1].vain
+    // Without the entries in between nobody can say what a name from before them means.
+    short.old_names = [OldName { at: 1, from: "a/", to: "a/", files: ["b.jpg"] }]
+    assert told(known_to_1x(short)) == "a/=?(b.jpg)"
+}
+
 test "a change that waited is not passed by unseen" {
     // `a/x.jpg` was on its way to `b` when the power went, and then the folder `b` was away.
     let waits = Move { at: 5, from: "a/x.jpg", to: "b/x.jpg" }
