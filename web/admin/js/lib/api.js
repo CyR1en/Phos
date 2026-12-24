@@ -12,10 +12,16 @@
 // of them, in X-Phos-Print, and gets a 412 when that is not the one that is there. Only the caller knows, so nothing here
 // fills it in.
 //
+// Every request that changes something has an id of its own, in X-Phos-Request. When it is sent again under the same one, by a
+// browser that lost the connection or by us, Phos does not do it twice, but says again what it said. Whoever sends something
+// again by themselves gives the `id` that it had before, see newId in ids.js.
+//
 // Failures throw ApiError { status, message }. `message` is a sentence that can be shown as it is.
 // `status` is 0 when no answer came. Then nobody knows whether the server has done what it was asked, so never say that it
 // has not. A 401 asks the owner to sign in again and then repeats the request, so callers never see one. Text answers
 // (scene/preview) come back as a string.
+
+import { newId } from './ids.js'
 
 export class ApiError extends Error {
   constructor(status, message) { super(message); this.name = 'ApiError'; this.status = status }
@@ -46,6 +52,7 @@ export function named(path) {
   const [kind, ...parts] = path.split('/')
   return { kind, id: parts.map(p => decodeURIComponent(p).replace(/\|$/, '')).join('/') }
 }
+
 const UNREACHABLE = 'Phos cannot be reached. Check the connection and that the server is running.'
 const PERHAPS = ' It may have got this all the same, so look at the result before you do it again.'
 // These ask for something, but change nothing.
@@ -71,8 +78,8 @@ function parse(type, text) {
 const failure = (status, body) =>
   new ApiError(status, (body && typeof body === 'object' && body.error) || FALLBACK[status] || `The server could not do that (${status}).`)
 
-async function request(method, path, body, { headers = {}, moved, print, signal, again = true } = {}) {
-  headers = { ...asOf(path, moved), ...(print && { 'X-Phos-Print': print }), ...headers }
+async function request(method, path, body, { headers = {}, moved, print, id, signal, again = true } = {}) {
+  headers = { ...asOf(path, moved), ...(print && { 'X-Phos-Print': print }), ...(method !== 'GET' && { 'X-Phos-Request': id ?? newId() }), ...headers }
   const init = { method, credentials: 'same-origin', cache: 'no-store', signal, headers: { Accept: 'application/json, text/html', ...headers } }
   if (method !== 'GET') init.headers['X-Phos'] = '1'
   if (body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body) }
@@ -97,8 +104,8 @@ async function request(method, path, body, { headers = {}, moved, print, signal,
   throw failure(response.status, data)
 }
 
-function upload(path, file, { onProgress, method = 'PUT', moved, print, repeated = false, signal, again = true } = {}) {
-  const headers = { ...asOf(path, moved), ...(print && { 'X-Phos-Print': print }), ...(repeated && { 'X-Phos-Again': '1' }) }
+function upload(path, file, { onProgress, method = 'PUT', moved, print, id = newId(), repeated = false, signal, again = true } = {}) {
+  const headers = { 'X-Phos-Request': id, ...asOf(path, moved), ...(print && { 'X-Phos-Print': print }), ...(repeated && { 'X-Phos-Again': '1' }) }
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest()
     x.open(method, url(path))
@@ -114,7 +121,7 @@ function upload(path, file, { onProgress, method = 'PUT', moved, print, repeated
       if (silent(x.status) || (x.status < 300 && data === null)) return lost()
       if (x.status >= 200 && x.status < 300) return resolve(data)
       if (x.status === 401 && again && signInAgain) {
-        return signInAgain().then(() => upload(path, file, { onProgress, method, moved: headers['X-Phos-Moved'], print, repeated, signal, again: false })).then(resolve, reject)
+        return signInAgain().then(() => upload(path, file, { onProgress, method, moved: headers['X-Phos-Moved'], print, id, repeated, signal, again: false })).then(resolve, reject)
       }
       reject(failure(x.status, data))
     }

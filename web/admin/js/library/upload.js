@@ -1,6 +1,7 @@
 // Adding photos: one queue for the whole admin, so uploads go on while the owner works elsewhere.
 import { signal, effect, scope, batch, untrack, h } from '../lib/dom.js'
 import { api, photoPath } from '../lib/api.js'
+import { newId } from '../lib/ids.js'
 import { store } from '../lib/store.js'
 import { saver } from '../lib/saver.js'
 import { CATEGORY_NAME } from '../lib/limits.js'
@@ -12,10 +13,10 @@ const READS = /\.(jpe?g|png|webp)$/i
 const IGNORE = /^(\.|_meta\.yaml$|thumbs\.db$|desktop\.ini$)/i
 
 /// Every photo being added, in the order they were chosen:
-/// { key, file, name, category, moved, phase, sent: signal 0..1, error, again, tried, unsure, preview, ratio, id, print, gallery, scene, hung, turn }
+/// { key, request, file, name, category, moved, phase, sent: signal 0..1, error, again, tried, unsure, preview, ratio, id, print, gallery, scene, hung, turn }
 /// phase: waiting, sending, away, developing, done, failed. `id` is '' until the photo is in the library of this window, and
 /// `print` is the picture it is. `away`: no answer came, so nobody knows whether the file arrived. It is sent again as soon as the
-/// server can be reached. `unsure`: the owner did not want to wait for that. `tried`: it may have arrived before.
+/// server can be reached, under the same `request`, so that Phos adds it once. `unsure`: the owner did not want to wait for that. `tried`: it may have arrived before.
 /// `gallery` is the id of the one that gets the photo as soon as it is there, `scene` says that a scene does, and `hung` that
 /// this is settled. `moved` is as of when the category was chosen.
 export const jobs = signal([])
@@ -43,7 +44,7 @@ export function addFiles(files, category, { gallery = '', scene = false } = {}) 
   const fresh = []
   for (const { file } of files) {
     if (IGNORE.test(file.name)) continue
-    const job = { key: `job:${++serial}`, turn: serial, file, name: file.name, category, moved: store.moved.peek(), gallery, scene, hung: false, phase: 'waiting', sent: signal(0), error: '', again: true, tried: false, unsure: false, preview: '', ratio: 1.5, id: '', print: '' }
+    const job = { key: `job:${++serial}`, request: newId(), turn: serial, file, name: file.name, category, moved: store.moved.peek(), gallery, scene, hung: false, phase: 'waiting', sent: signal(0), error: '', again: true, tried: false, unsure: false, preview: '', ratio: 1.5, id: '', print: '' }
     const error = refused(file)
     if (error) Object.assign(job, { phase: 'failed', again: false, error })
     fresh.push(job)
@@ -123,13 +124,13 @@ function pump() {
 async function send(job) {
   job.sent.set(0)
   try {
-    const answer = await api.upload(photoPath(`${job.category}/${job.name}`), job.file, { moved: job.moved, repeated: job.tried, onProgress: part => job.sent.set(part) })
+    const answer = await api.upload(photoPath(`${job.category}/${job.name}`), job.file, { moved: job.moved, id: job.request, repeated: job.tried, onProgress: part => job.sent.set(part) })
     job.sent.set(1)
     patch(job.key, { print: answer.photo.print })
     if (answer.moved === store.moved.peek()) batch(() => { land(job, answer.photo.id); store.setLibrary(answer) })
     else landLater(job, answer)
   } catch (error) {
-    if (error.status) return patch(job.key, { phase: 'failed', tried: true, unsure: job.tried && says(error), again: ![404, 410, 413, 415].includes(error.status), error: error.message })
+    if (error.status) return patch(job.key, { phase: 'failed', tried: true, request: says(error) ? job.request : newId(), unsure: job.tried && says(error), again: ![404, 410, 413, 415].includes(error.status), error: error.message })
     if (!jobs.peek().some(j => j.phase === 'away')) toast('Phos does not answer. Photos that were on their way are sent again as soon as it does, and none is added twice.', { kind: 'error' })
     patch(job.key, { phase: 'away', tried: true })
     reachable().then(() => { if (find(job.key)?.phase === 'away') retry(job.key) })
@@ -234,14 +235,14 @@ export async function replacePhoto({ id, print }, file) {
   if (error) throw new Error(`The file was not replaced. ${file.name}: ${error}`)
   let stopped, lost = false
   const unsure = why => Object.assign(new Error(`It is not certain whether the file was replaced. ${why} Look at the photo when Phos can be reached again. You can replace it with the same file once more.`), { unsure: true })
-  const sent = signal(0), away = signal(false), at = photoPath(id), moved = store.moved.peek(), stop = new Promise(done => { stopped = done }), entry = { sent, away, stop: () => stopped(true) }
+  const sent = signal(0), away = signal(false), request = newId(), at = photoPath(id), moved = store.moved.peek(), stop = new Promise(done => { stopped = done }), entry = { sent, away, stop: () => stopped(true) }
   const show = on => replacing.update(all => new Map(on ? [...all, [id, entry]] : [...all].filter(([, e]) => e !== entry)))
   show(true)
   try {
     await saver.hold([at], async () => {
       for (;;) {
         try {
-          const answer = await api.upload(`${at}?replace=1`, file, { moved, print: store.print(id, print), onProgress: part => batch(() => { sent.set(part); away.set(false) }) })
+          const answer = await api.upload(`${at}?replace=1`, file, { moved, id: request, print: store.print(id, print), onProgress: part => batch(() => { sent.set(part); away.set(false) }) })
           // What the owner has chosen and typed goes on with the new file.
           store.inherit(id, print, answer.photo.print)
           return await store.setLibrary(answer)
@@ -372,8 +373,8 @@ export function askCategory({ count, folder = '', folders = [], title }) {
   })
 }
 
-export async function createCategory(name) {
-  const answer = await api.post('categories', { name: name.trim() })
+export async function createCategory(name, id) {
+  const answer = await api.post('categories', { name: name.trim() }, { id })
   await store.setLibrary(answer)
   return answer.category.slug
 }
@@ -382,11 +383,17 @@ export async function createCategory(name) {
 export function newName({ label, value = '', placeholder, action, kind = 'primary', focus, made }) {
   const typed = signal(value), wrong = signal(''), id = `new-name-${++serial}`, { over, props } = limited(typed, CATEGORY_NAME, id)
   const input = h('input', { class: 'ui-input', type: 'text', value, placeholder, 'aria-label': label, autocomplete: 'off', autofocus: focus, ...props, on: { input: () => batch(() => { typed.set(input.value); wrong.set('') }) } })
+  // The same name again after no answer came is the same wish, not a second category.
+  let wish = { name: '', id: '' }
   const submit = async e => {
     e.preventDefault()
     if (!input.value.trim() || over() || go.getAttribute('aria-busy')) return input.focus()
     go.setAttribute('aria-busy', 'true')
-    try { made(await createCategory(input.value)) } catch (error) { wrong.set(error.message) } finally { go.removeAttribute('aria-busy') }
+    if (wish.name !== input.value) wish = { name: input.value, id: newId() }
+    try { made(await createCategory(input.value, wish.id)) } catch (error) {
+      if (error.status && !says(error)) wish.name = ''
+      wrong.set(error.message)
+    } finally { go.removeAttribute('aria-busy') }
   }
   const go = button({ label: action, kind, type: 'submit' })
   return h('form', { class: 'lib-ask__form', on: { submit } }, h('div', { class: 'lib-ask__new' }, input, go), overNote(over, `${id}o`), h('p', { class: 'ui-over', role: 'alert', hidden: () => !wrong() }, wrong))

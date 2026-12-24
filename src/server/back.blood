@@ -7,7 +7,7 @@ pub layer Back(app: App): http.WorkerHandler needs { std.sys.Fs, std.sys.Clock, 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if meta.route_id == R_PHOTO { return .Reply(photo(app, req, req.param(0) ?? "", req.param(1) ?? "")) }
         if meta.route_id == R_CONTACT || meta.route_id == R_CONTACT + 100 { return .Reply(phos.contact.receive(app, req)) }
-        .Reply(phos.api.handle(app, req))
+        .Reply(phos.repeat.once(app, req) { phos.api.handle(app, req) })
     }
 }
 

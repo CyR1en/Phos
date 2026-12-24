@@ -130,6 +130,7 @@ pub fn keep_house(app: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, st
         if turn % 20 == 0 { Shared.with_mutex(app.desk, { mut _d => write_down(app) catch { phos.Trouble { .. } => {} } }) }
         if turn % 12 == 0 { load_snippets(app) }
         if turn % 240 == 1 { turn_year(app) }
+        if turn % 240 == 0 { phos.repeat.tidy(app) }
         if app.config.dev && turn % 2 == 0 { reload_assets(app) }
         if turn % 2400 == 0 {
             let now = unix()

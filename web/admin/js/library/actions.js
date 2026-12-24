@@ -4,6 +4,7 @@
 // nothing to one that is another picture by now.
 import { batch } from '../lib/dom.js'
 import { api, photoPath as path, categoryPath } from '../lib/api.js'
+import { newId } from '../lib/ids.js'
 import { store } from '../lib/store.js'
 import { saver } from '../lib/saver.js'
 import { toast, confirm, menu } from '../lib/ui.js'
@@ -154,9 +155,6 @@ export function slugFor(name, taken, { typed = false } = {}) {
   for (let n = 2; taken.includes(slug); n++) slug = `${cut(stem, room - `-${n}`.length)}-${n}`
   return slug
 }
-
-// Plain http has no randomUUID.
-const newId = () => crypto.randomUUID?.() ?? [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('')
 
 /// Makes a gallery and returns its slug.
 export function createGallery(name, photos = []) {

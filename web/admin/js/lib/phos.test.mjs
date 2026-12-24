@@ -6,6 +6,7 @@
 //   phos.swap('a/x.jpg')                               another file in the same place, from another window or by hand
 //   phos.hold(r => r.path === 'publish')               keeps such a request waiting; answers with { came, go(), lose(), drop() }:
 //                                                      lose() does what was asked and drop() does not, but neither gets an answer
+//   phos.answers                                       what was answered to which request: one that comes again is not done again
 //   phos.bare                                          requests that acted on a photo without saying which picture was meant
 
 import { server } from './stub.test.mjs'
@@ -19,7 +20,7 @@ let runs = 0      // no two tests have the same picture
 
 export function fresh({ photos = ['a/x.jpg', 'a/y.jpg', 'b/z.jpg'], categories = ['a', 'b'], live = text('Live') } = {}) {
   let serial = 0
-  const db = { run: `run-${++runs}`, n: 1, revision: 10, edited: 10, log: [], oldest: 0, live: copy(live), draft: null, versions: { 7: text('From before') }, categories: categories.map(slug => ({ slug, name: slug.toUpperCase(), description: '', cover: '' })), photos: [], uses: null, bare: [], sent: new Map(), asked: server.asked }
+  const db = { answers: new Map(), run: `run-${++runs}`, n: 1, revision: 10, edited: 10, log: [], oldest: 0, live: copy(live), draft: null, versions: { 7: text('From before') }, categories: categories.map(slug => ({ slug, name: slug.toUpperCase(), description: '', cover: '' })), photos: [], uses: null, bare: [], sent: new Map(), asked: server.asked }
   const holds = []
 
   // `prints` are all that stand for the file it has: also the one from before it was read.
@@ -69,7 +70,7 @@ export function fresh({ photos = ['a/x.jpg', 'a/y.jpg', 'b/z.jpg'], categories =
     move(id, slug) { const p = find(id), to = `${slug}/${id.split('/')[1]}`; p.id = to; journal(id, to); return p },
     remove(id) { db.photos = db.photos.filter(p => p.id !== id); journal(id, '') },
     edit(fn) { db.draft = copy(db.draft ?? db.live); fn(db.draft); edited() },
-    restart() { db.run = `run-${++runs}`; db.n = 0 },
+    restart() { db.run = `run-${++runs}`; db.n = 0; db.answers.clear() },
     who: id => find(id)?.who, title: who => db.photos.find(p => p.who === who)?.title,
     hold(match) { const h = { match, came: null, go: null }; h.came = new Promise(done => { h.arrived = r => { h.go = () => handle(r); h.refuse = (status, body) => r.answer(status, body); h.drop = () => r.answer(0); h.lose = () => { const { answer } = r; r.answer = () => {}; handle(r); answer(0) }; done(r) } }); holds.push(h); return h },
     state: () => state(), library: () => ({ library: library(), moved: db.log.length, seen: seen(), developing: { done: 1, total: 1 } }),
@@ -77,6 +78,12 @@ export function fresh({ photos = ['a/x.jpg', 'a/y.jpg', 'b/z.jpg'], categories =
   const state = more => ({ site: copy(db.draft ?? db.live), live: db.draft ? copy(db.live) : null, has_draft: !!db.draft, revision: String(db.revision), edited: String(db.edited), published_at: 1, library: library(), moved: db.log.length, seen: seen(), settings: { smtp: {} }, unread: 0, developing: { done: 1, total: 1 }, name: 'Phos', ...more })
 
   function handle(r) {
+    const key = r.method !== 'GET' && r.id && `${r.id} ${r.path}`, { answer } = r
+    if (key && db.answers.has(key)) return answer(...db.answers.get(key))
+    r.answer = (status, body) => { if (key && status && status < 500 && status !== 429) db.answers.set(key, [status, copy(body)]); answer(status, body) }
+    work(r)
+  }
+  function work(r) {
     const { method, path } = r, as = r.moved === undefined ? db.log.length : +r.moved, route = `${method} ${path}`
     const ok = body => r.answer(200, body), about = p => ({ photo: shape(p), at: of(p.id.split('/')[0]).findIndex(x => x.id === p.id), moved: db.log.length, seen: seen() })
     // Which picture is meant: true when it is another one by now.

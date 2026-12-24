@@ -66,18 +66,21 @@ pub struct App {
     /// Held while a photo is developed that is to replace another, so that only one is at a time. Always
     /// taken before `desk`.
     pub darkroom: Shared<Mutex<u64>>
+    /// What the latest requests were answered. Never taken while holding another one.
+    pub answers: Shared<Mutex<phos.repeat.Answers>>
 }
 
 pub fn App.new(move config: phos.config.Config, move state: State) -> App {
     let csp = policy(config.csp_extra)
-    App { config: move config, csp: move csp, state: Shared.new_mutex(move state), desk: Shared.new_mutex(0u64), darkroom: Shared.new_mutex(0u64) }
+    App { config: move config, csp: move csp, state: Shared.new_mutex(move state), desk: Shared.new_mutex(0u64), darkroom: Shared.new_mutex(0u64), answers: Shared.new_mutex(phos.repeat.Answers.new()) }
 }
 
 pub fn App.release(move app: App) {
-    let App { config: _, csp: _, state, desk, darkroom } = move app
+    let App { config: _, csp: _, state, desk, darkroom, answers } = move app
     Shared.release_mutex(move state)
     Shared.release_mutex(move desk)
     Shared.release_mutex(move darkroom)
+    Shared.release_mutex(move answers)
 }
 
 /// The Content-Security-Policy. Scenes and photos use inline styles; scripts must be files.

@@ -139,15 +139,18 @@ globalThis.addEventListener = (type, fn) => { if (type === 'online') online.push
 const until = async (done, what) => { for (let i = 0; i < 200; i++) { if (done()) return; await wait(2) } assert.fail(`never: ${what}`) }
 const job = name => jobs.peek().findLast(j => j.name === name)
 
-test('a file whose answer got lost is sent again by itself, and is there once', async () => {
+for (const restarted of [false, true]) test(`a file whose answer got lost is sent again by itself, and is there once${restarted ? ', also when Phos was restarted in between' : ''}`, async () => {
   const held = phos.hold(r => r.path === 'photos/a/new.jpg')
   addFiles(files('new.jpg'), 'a', { gallery: 'g1' })
   await held.came; held.lose()
   await until(() => job('new.jpg').phase === 'away', 'it waits')
   assert.equal(store.coming().length, 1, 'whoever publishes can know')
+  if (restarted) phos.restart()
   again()
   await quiet()
-  assert.deepEqual(server.asked.filter(r => r.method === 'PUT' && r.path.startsWith('photos')).map(r => r.again), [undefined, '1'])
+  const sent = server.asked.filter(r => r.method === 'PUT' && r.path.startsWith('photos'))
+  assert.deepEqual(sent.map(r => r.again), [undefined, '1'])
+  assert.ok(sent[0].id && sent[0].id === sent[1].id, 'as the same request')
   assert.deepEqual(phos.photos.filter(p => p.id.includes('new')).map(p => p.id), ['a/new.jpg'])
   assert.deepEqual(phos.draft.galleries[0].photos, ['a/one.jpg', 'a/new.jpg'])
 })
