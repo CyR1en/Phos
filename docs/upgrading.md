@@ -140,24 +140,21 @@ and says so in the log.
 name. Where you moved or replaced one and another photo has its name now, 1.x shows that one, and goes on doing
 so when the right photo is back, because it keeps the copies it made.
 
-So go back to the copy from step 2 as a whole. What you did in version 2 stays in `../phos-2.x`. If `.env` sets
-`PHOTOS_PATH` or `CONFIG_DIR`, do the same with those folders.
+So let 1.x have the copy from step 2. The folders of version 2 stay where they are, with everything you did there.
 
-1. Stop Phos and put the copy in place of both folders, not on top of them:
+1. Stop Phos with `docker compose down`, and name the copy in `.env`. If the file has these two lines already, put a `#`
+   before the old ones, because you may want them back:
 
-   ```sh
-   docker compose down
-   mkdir ../phos-2.x &&
-     sudo mv AppData ../phos-2.x/ &&
-     sudo cp -a ../phos-1.x/AppData .
+   ```ini
+   PHOTOS_PATH=../phos-1.x/AppData/photos
+   CONFIG_DIR=../phos-1.x/AppData/config
    ```
 
-   If `mkdir` says that the folder exists, nothing has moved yet. Take another name for it.
-2. Take away what 1.x made of the photos, and its list of that. Always both: 1.x makes them again. The copy still has
-   the list.
+   Without Docker, put the copy in place of both folders, not on top of them.
+2. Take away what 1.x made of the photos, and its list of that. Always both: 1.x makes them again.
 
    ```sh
-   sudo rm AppData/config/photos-cache.json
+   sudo rm ../phos-1.x/AppData/config/photos-cache.json
    docker volume rm phos_generated-photos
    ```
 
@@ -177,22 +174,25 @@ So go back to the copy from step 2 as a whole. What you did in version 2 stays i
 
 ## Coming forward again
 
-Two sites are there now, and only one of them can go on.
+Both versions have their own folders now, and `.env` says which ones are in use. Stop 1.x with `docker compose down`
+and decide which site goes on:
 
-**The one from 1.x**, with everything you did there since. Follow the [steps](#steps) from the start. Step 2 needs
-another name for the copy.
+- **The one from version 2**, as you left it. Nothing that you did in 1.x since then is in it. Make `.env` as it was
+  before you went back, and go on with the commands of [step 5](#steps).
+- **The one from 1.x**, with everything you did there since. Make a new copy of it for version 2:
 
-**The one from version 2**, as you left it. Nothing that you did in 1.x since then is in it:
+  ```sh
+  mkdir ../phos-2 && sudo cp -a ../phos-1.x/AppData ../phos-2/
+  ```
 
-```sh
-docker compose down
-mkdir ../phos-1.x-later &&
-  sudo mv AppData ../phos-1.x-later/ &&
-  sudo mv ../phos-2.x/AppData . &&
-  rmdir ../phos-2.x
-git checkout main && git pull
-docker compose up -d --build
-```
+  Then name that in `.env`. If `mkdir` says that the folder exists, take another name here and there:
+
+  ```ini
+  PHOTOS_PATH=../phos-2/AppData/photos
+  CONFIG_DIR=../phos-2/AppData/config
+  ```
+
+  Go on from [step 4](#steps), because the photos in the copy are those of 1.x.
 
 ## Repeating the import
 
@@ -209,7 +209,8 @@ its full name, which ends in `generated-photos`. If you go back after that, 1.x 
 docker volume rm phos_generated-photos
 ```
 
-When you are sure that you will not go back, you can delete `../phos-1.x` and `../phos-logo` too.
+When you are sure that you will not go back, and `.env` does not name `../phos-1.x`, you can delete that folder and
+`../phos-logo` too.
 
 A checkout that was built without Docker may still have `node_modules/`, `dist/`, `public/`, `.astro/`
 and `src/generated/`. You can delete them. `src/generated/` can hold your mail password.
