@@ -20,7 +20,7 @@ pub fn prepare(move config: phos.config.Config) -> App
     if assets.files.lookup_str("admin/index.html") is .None {
         log("no admin area in \"${config.web}\": check WEB_DIR")
     }
-    let opened = phos.store.open(config.dir)?
+    let opened = phos.store.open(config.dir, config.origin)?
     // What a crash interrupted is finished or taken back before anything looks at the photos.
     let moves = settled(config, opened.moves)?
     phos.library.sweep(config.photos)

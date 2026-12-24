@@ -114,7 +114,9 @@ priv fn visit(app: App, req: http.Request) -> http.Response needs { std.sys.Cloc
     if path == "/favicon.svg" || path == "/logo.svg" { return brand(app, req, path) }
     if path == "/robots.txt" || path == "/sitemap.xml" { return feed(app, req, path) }
     let cat = query(req, "cat")
-    if Shared.with_mutex(app.state, { mut s => old_address(path, cat, s.live, s.library) }) is .Some(now) { return redirect(308, now) }
+    if Shared.with_mutex(app.state, { mut s => old_address(path, cat, s.live, s.library) }) is .Some(now) {
+        return redirect(308, with_rest(now, std.text.from_utf8_lossy(req.query())))
+    }
     let wish = Wish { path: path.clone(), cat: move cat, sent: query(req, "sent") == "1" }
     if !path.ends_with("/") {
         let there = "$path/"
@@ -135,7 +137,8 @@ priv fn visit(app: App, req: http.Request) -> http.Response needs { std.sys.Cloc
 }
 
 /// Where an address of Phos 1.x leads today, encoded, or nothing when it is not one. The galleries moved,
-/// folders are called by their own names now, and photos have other addresses.
+/// some of them had an address that is none here, folders are called by their own names now, and photos have
+/// other addresses.
 pub fn old_address(path: str, cat: str, site: phos.Site, lib: phos.Library) -> Option<str> {
     if path == "/portfolio" || path == "/portfolio/" {
         return .Some(if cat == "" { "/galleries/" } else { phos.view.category_href(phos.legacy.folder_named(lib, cat) ?? cat) })
@@ -152,8 +155,22 @@ pub fn old_address(path: str, cat: str, site: phos.Site, lib: phos.Library) -> O
     let slug = (if old != "" { old } else { path.strip_prefix("/galleries/") ?? "" }).trim_matches("/")
     if slug == "" || slug.contains("/") { return .None }
     let known = is_page("/galleries/$slug/", site, lib)
+    if !known && phos.store.now_at(site, slug) is .Some(now) { return .Some(phos.view.gallery_href(now)) }
     if !known && phos.legacy.folder_named(lib, slug) is .Some(folder) { return .Some(phos.view.album_href(site, folder)) }
     if old != "" { .Some(phos.view.gallery_href(slug)) } else { .None }
+}
+
+/// `to`, an answer of `old_address`, with what else `query` asks for, such as a preview. The category is in `to`
+/// already, and a picture takes nothing.
+priv fn with_rest(to: str, query: str) -> str {
+    let out = to.clone()
+    if to.starts_with("/p/") { return out }
+    for part in query.split("&") {
+        if part == "" || http.Form.get_cloned(http.Form.parse(part), "cat") is .Some(_) { continue }
+        out.push(if out.contains("?") { "&" } else { "?" })
+        out.push(part)
+    }
+    out
 }
 
 priv fn encoded(path: str) -> str {

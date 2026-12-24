@@ -241,9 +241,27 @@ test "photo ids and the addresses of 1.x" {
         ("wedding/a.jpg", "wedding/a.jpg"), ("full/a.png", "full/a.png"), ("cars/50%20.jpg", "cars/50%20.jpg"), ("a: b/c.jpg", "a: b/c.jpg"),
         ("/photos/full/wedding/me%20now.jpg", "wedding/me now.jpg"), ("/photos/wedding/a.jpg", "wedding/a.jpg"),
         ("https://example.com/photos/og/wedding/a.jpg?v=2", "wedding/a.jpg"), ("/photos/full/full/a.png", "full/a.png"),
+        ("https://other.example.com/photos/og/wedding/a.jpg", ""),
         ("https://cdn.example.com/a.jpg", ""), ("https://cdn.example.com/x/photos/a/b.jpg", ""), ("https://cdn.example.com", ""), ("/og.png", ""),
         ("data:image/png;base64,AA/BB", ""), ("a.jpg", ""), ("../a.jpg", ""), ("a//b.jpg", ""), ("/photos/a/b/c/d.jpg", ""), ("", ""),
-    ] { assert photo_ref(was) == now }
+        // The address of a copy in another size, as a browser gives it.
+        ("/photos/w1600/wedding/a.webp", "wedding/a.webp"), ("/photos/avif/wedding/a-1600.avif", "wedding/a.avif"), ("/photos/full/wedding/a-1600.jpg", "wedding/a-1600.jpg"),
+    ] { assert "$was ${photo_ref(was, "example.com")}" == "$was $now" }
+}
+
+test "only the site's own address leads to its photos" {
+    let path = "/photos/full/cars/a.jpg"
+    for origin in ["https://example.com", "http://example.com", "http://example.com:80", "https://Example.com:443"] {
+        let home = home_host(origin)
+        for own in ["https://example.com", "http://example.com", "HTTPS://EXAMPLE.COM:443", "//example.com", " https://example.com", ""] {
+            assert "$origin $own ${photo_ref("$own$path", home)}" == "$origin $own cars/a.jpg"
+        }
+        for other in ["https://example.org", "https://www.example.com", "https://example.com.evil.org", "https://example.com@evil.org", "https://example.com:8443", "https://evil.org\\example.com", "https://", "//", "http://localhost:8080", "ftp://example.com"] {
+            assert "$origin $other ${photo_ref("$other$path", home)}" == "$origin $other "
+        }
+    }
+    // What the compose file of 1.x said when the owner did not.
+    assert home_host("") == "localhost:8080" && home_host("http://photos.lan:3000") == "photos.lan:3000"
 }
 
 test "addresses of 1.x find their folder and their photo" {
@@ -255,6 +273,96 @@ test "addresses of 1.x find their folder and their photo" {
     assert photo_at(lib, "/photos/thumbs/street-photos/b.c.webp") is .Some(p) && p.key == "kb.c"
     assert photo_at(lib, "/photos/wedding/x.jpg") is .Some(p) && p.key == "kx"
     for no in ["/photos/full/street-photos/b.jpg", "/photos/full/x.jpg", "/photos/", "/photos/a/b/c/x.jpg", "/other/wedding/x.jpg"] { assert photo_at(lib, no) is .None }
+}
+
+test "every file that 1.x developed leads to its photo" {
+    let lib = shelf(["Street Photos:a b.c wide-1600 both both-860 -1600", "wedding:x"])
+    // Its folders and endings, from scripts/generate-content.mjs of 1.9.0.
+    let made: Vec<str> = ["full/street-photos/a.jpg", "og/street-photos/a.jpg"]
+    for folder in ["thumbs", "thumbs-mobile", "immersive-mobile", "w1600", "immersive", "w2880", "hd"] { made.push("$folder/street-photos/a.webp") }
+    for w in ["1100", "1600", "2200", "2880", "3840"] { made.push("avif/street-photos/a-$w.avif") }
+    for w in ["860", "1290"] { for ending in ["webp", "avif"] { made.push("hero-portrait/street-photos/a-$w.$ending") } }
+    for one in made { assert "$one ${(photo_at(lib, "/photos/$one") ?? phos.Photo {}).key}" == "$one ka" }
+    for (one, key) in [
+        ("avif/street-photos/b.c-2200.avif", "kb.c"), ("avif/street-photos/wide-1600-1600.avif", "kwide-1600"),
+        // A photo that is called so itself comes first.
+        ("thumbs/street-photos/wide-1600.webp", "kwide-1600"), ("avif/street-photos/wide-1600.avif", "kwide-1600"), ("hero-portrait/street-photos/both-860.webp", "kboth-860"),
+        ("hero-portrait/street-photos/both-1290.webp", "kboth"),
+        // Not a width, not a folder or not an ending that 1.x had.
+        ("avif/street-photos/a-1601.avif", ""), ("avif/street-photos/a-860.avif", ""), ("avif/street-photos/a-1600.webp", ""), ("thumbs/street-photos/a-1600.webp", ""),
+        ("hero-portrait/street-photos/a-860.jpg", ""), ("avif/street-photos/-1100.avif", ""), ("avif/wedding/a-1600.avif", ""),
+    ] { assert "$one ${(photo_at(lib, "/photos/$one") ?? phos.Photo {}).key}" == "$one $key" }
+    // One that waits to be developed still has its name.
+    for p in mut lib.categories[0].photos { if p.file == "wide-1600.jpg" { p.key = "" } }
+    lib.categories[0].photos.push(phos.Photo { id: "Street Photos/wide.jpg", category: "Street Photos", file: "wide.jpg", key: "kwide" })
+    assert photo_at(lib, "/photos/avif/street-photos/wide-1600.avif") is .None
+}
+
+/// Runs `sql` on a copy of a 1.x database.
+priv fn rewrite(path: str, sql: Vec<str>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    for one in sql { let _ = db.exec(one)? }
+}
+
+test "galleries keep the address they had, and pictures of other sites stay out" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-legacy")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        copy_of("legacy", t.path())?
+        // 1.x cut nothing off a name, and made nothing of letters it did not know: `-` and the time for the second one of those.
+        let long = "the-wedding-of-andrea-and-nicholas-in-the-courtyard-at-sunset-near-the-mountains-of-colorado-surrounded-by-their-friends-and-family-in-october"
+        let endless = std.text.repeat("abcdefghi-", 60)
+        endless.push("end")
+        let sql: Vec<str> = []
+        for (id, slug, name) in [("10", long.clone(), "The wedding"), ("11", "", "東京"), ("12", "-1766512345007", "京都"), ("13", endless.clone(), "Endless")] {
+            sql.push("INSERT INTO galleries VALUES ($id, '$slug', '$name', '', 'https://other.example.com/photos/full/cars/sample-01.jpg', 99, $id)")
+        }
+        let items: Vec<str> = []
+        for slug in ["best-of", long.clone(), "", "-1766512345007", endless.clone()] { items.push("{\"type\":\"gallery\",\"slug\":\"$slug\"}") }
+        sql.push("UPDATE page_config SET data = '{\"showcase\":{\"items\":[${std.text.join(items, ",")}]}}' WHERE page = 'home'")
+        sql.push("UPDATE page_config SET data = '{\"photographer\":{\"photo\":\"https://other.example.com/photos/full/wedding/sample-01.jpg\"}}' WHERE page = 'about'")
+        sql.push("UPDATE site SET value = 'https://ana.example.com/photos/og/wedding/sample-02.jpg' WHERE key = 'og_image'")
+        rewrite(std.path.join(t.path(), "site.db"), sql)?
+        let before = fingerprint(t.path())?
+
+        let .Some(got) = import(t.path(), "https://ana.example.com")? else { fail NotFound {} }
+        assert fingerprint(t.path())? == before
+        assert got.site.about.photo == "" && got.site.identity.share_photo == "wedding/sample-02.jpg"
+        let at: Vec<str> = []
+        for g in got.site.galleries { at.push(g.slug.clone()) }
+        let cut = endless[0..119].clone()
+        let want: Vec<str> = ["best-of", "later", long.clone(), "gallery", "1766512345007", cut.clone()]
+        assert at == want && got.site.galleries[2].cover == ""
+        let named: Vec<str> = []
+        for i in got.site.home.collections.items { named.push(i.slug.clone()) }
+        let still: Vec<str> = ["best-of", long.clone(), "gallery", "1766512345007", cut.clone()]
+        assert named == still
+        // Nothing is left to change when the document is cleaned.
+        let text = std.json.encode(got.site.galleries)
+        assert std.json.encode(phos.store.clean(got.site.clone()).galleries) == text
+        for (was, now) in [("-1766512345007", "1766512345007"), (endless, cut)] { assert phos.store.now_at(got.site, was) is .Some(a) && a == now }
+
+        // The same picture somewhere else is not one of this site.
+        let .Some(moved) = import(t.path(), "https://ana.example.org")? else { fail NotFound {} }
+        assert moved.site.identity.share_photo == ""
+    }
+}
+
+test "the log says what an import had to change or leave out" {
+    let far = "https://other.example.com/photos/full/cars/a.jpg"
+    let root: std.json.Value = std.json.Value.parse("{\"site\":{\"og_image\":\"$far\"},\"about\":{\"photographer\":{\"photo\":\"$far\"}}}")?
+    let site = site_of(root, "example.com")
+    site.galleries = [phos.Gallery { name: "Mine", cover: "cars/a.jpg" }, phos.Gallery { name: "None" }, phos.Gallery { name: "Far", cover: far.clone() }]
+    let lines = strays_of(root, site, "example.com")
+    assert lines.len() == 3
+    for l in lines { assert l.contains(far) && l.contains("Choose one in the admin area.") }
+    assert lines[2].contains("\"Far\"")
+    assert strays_of(root, site_of(root, "other.example.com"), "other.example.com").is_empty()
+    let one = readdressed(phos.store.Readdressed { name: "京都", old: "-17", new: "17" })
+    assert one == "The gallery \"京都\" is at /galleries/17/ now. Its old address, /galleries/-17/, cannot be kept, but still leads there."
+    assert readdressed(phos.store.Readdressed { name: "東京", old: "", new: "gallery" }) == "The gallery \"東京\" is at /galleries/gallery/ now. It had no address of its own."
+    assert brief("é".repeat(5_000)).len() < 210
 }
 
 @derive(std.Json)

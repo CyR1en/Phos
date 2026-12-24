@@ -266,6 +266,45 @@ test "addresses of 1.x lead to their new place" {
     }
 }
 
+test "an old address keeps what else it asks for" {
+    let app = an_old_site()
+    defer app.release()
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        for pair in [
+            ("/photos/all/?cat=street-photos&preview=draft", "/photos/all/?cat=Street%20Photos&preview=draft"),
+            ("/photos/all?preview=draft&cat=street-photos&utm_source=a%20b", "/photos/all/?cat=Street%20Photos&preview=draft&utm_source=a%20b"),
+            ("/portfolio/?c%61t=street-photos&&x", "/photos/all/?cat=Street%20Photos&x"), ("/portfolio/?preview=draft", "/galleries/?preview=draft"),
+            ("/portfolio/best-of/?preview=draft", "/galleries/best-of/?preview=draft"), ("/galleries/street-photos/?preview=draft&a=1", "/galleries/Street%20Photos/?preview=draft&a=1"),
+            // A picture is the same whatever is asked for.
+            ("/photos/avif/street-photos/a%201-1600.avif?v=2", "/p/k1/2560.jpg"), ("/photos/hero-portrait/street-photos/a%201-860.webp", "/p/k1/2560.jpg"),
+        ] {
+            let r = server.get(pair.0)
+            assert "${pair.0} ${r.status} ${header(r, "location")}" == "${pair.0} 308 ${pair.1}"
+        }
+    }
+}
+
+test "a gallery that could not stay at its address of 1.x is found from there" {
+    let app = an_old_site()
+    defer app.release()
+    let long = "abcdefghi-".repeat(60)
+    long.push("end")
+    let live = phos.store.clean(phos.Site { galleries: [phos.Gallery { slug: "-1766512345007", name: "京都" }, phos.Gallery { slug: long.clone(), name: "Long" }] })
+    Shared.with_mutex(app.state, { mut s => { s.live = live.clone() } })
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        for (was, now) in [("-1766512345007", "1766512345007"), (long.clone(), live.galleries[1].slug.clone())] {
+            for page in ["/galleries/$was/", "/galleries/$was", "/portfolio/$was/"] {
+                let r = server.get(page)
+                assert "$page ${r.status} ${header(r, "location")}" == "$page 308 /galleries/$now/"
+            }
+            assert server.get("/galleries/$now/").status == 200
+        }
+        assert server.get("/galleries/-17/").status == 404
+    }
+}
+
 test "made-up categories share one page" {
     let app = an_old_site()
     defer app.release()

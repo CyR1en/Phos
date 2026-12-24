@@ -29,8 +29,8 @@ pub struct Opened {
 }
 
 /// Loads the documents. With no `site.json` it imports a 1.x `site.db` found in `dir`, and with
-/// neither it starts a new site.
-pub fn open(dir: str) -> Opened needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+/// neither it starts a new site. `origin` is where the site is: a 1.x site can name its pictures by it.
+pub fn open(dir: str, origin: str = "") -> Opened needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
     std.sys.Fs.make_dir_all(dir) catch {
         e => fail trouble(e, "create the config folder"),
     }
@@ -38,7 +38,7 @@ pub fn open(dir: str) -> Opened needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio
     let imported = false
     let live: phos.Site = match move load<phos.Site>(dir, "site.json")? {
         .Some(site) => fitted("site.json", move site),
-        .None => first_site(dir, mut settings, mut imported)?,
+        .None => first_site(dir, origin, mut settings, mut imported)?,
     }
     let draft: Option<phos.Site> = match move load<phos.Site>(dir, "draft.json")? {
         .Some(site) => .Some(fitted("draft.json", move site)),
@@ -60,7 +60,7 @@ priv fn fitted(file: str, move site: phos.Site) -> phos.Site needs { std.sys.Std
 
 /// The live site when there is no readable `site.json`: the newest good version, else a 1.x site,
 /// else a new one.
-priv fn first_site(dir: str, mut settings: phos.Settings, mut imported: bool) -> phos.Site
+priv fn first_site(dir: str, origin: str, mut settings: phos.Settings, mut imported: bool) -> phos.Site
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
     for v in versions(dir) {
         let found: Option<phos.Site> = (try version(dir, v.id)).ok()
@@ -71,7 +71,7 @@ priv fn first_site(dir: str, mut settings: phos.Settings, mut imported: bool) ->
             return site
         }
     }
-    match move phos.legacy.import(dir)? {
+    match move phos.legacy.import(dir, origin)? {
         .Some(old) => {
             let site = fitted("the 1.x site", move old.site)
             site.moved = phos.moves.OLD_NAMES
@@ -332,6 +332,8 @@ const SAFE_SCHEMES: [str; 4] = ["http", "https", "mailto", "tel"]
 pub const LINE: u64 = 500
 pub const PARAGRAPH: u64 = 10_000
 priv const PAGE: u64 = 200_000
+/// The longest address that Phos makes for a gallery. One that comes with a gallery may have up to `LINE`.
+priv const ADDRESS: u64 = 120
 /// Longest id of a photo: two names and the slash between them.
 priv const ID: u64 = 511
 /// Photos in one scene on one device.
@@ -352,6 +354,8 @@ pub fn tidied(move site: phos.Site, mut cuts: Vec<str>) -> phos.Site {
     let s: phos.Site = move site
     s.version = 1
     if id_ms(s.published) is .None { s.published = "" }
+    // Before anything else, because the home page names galleries by their address.
+    let _moved = settle_galleries(mut s)
 
     line(mut s.identity.name, "The name of the site", mut cuts)
     if s.identity.name.trim() == "" { s.identity.name = "Phos" }
@@ -556,16 +560,102 @@ pub fn default_layer(desktop: bool, i: u64) -> phos.Layer {
 
 priv fn place(x: f64, y: f64, w: f64, h: f64, z: f64) -> phos.Layer { phos.Layer { x, y, w, h, z } }
 
+/// A gallery that could not stay at its address.
+pub struct Readdressed {
+    pub name: str
+    /// Empty when it had none.
+    pub old: str
+    pub new: str
+}
+
+/// Gives every gallery an address of its own, and an id where it has none. An address that is one stays,
+/// however it came about, because there are links to it. Where one has to change, what names the gallery by it
+/// follows. Returns what changed.
+pub fn settle_galleries(mut site: phos.Site) -> Vec<Readdressed> {
+    let taken: Set<str> = Set.new<str>()
+    let ids: Set<str> = Set.new<str>()
+    let homeless: Vec<bool> = []
+    // First those that have one, or a gallery without could take it from them.
+    for g in mut site.galleries {
+        homeless.push(!is_address(g.slug) || !taken.insert(g.slug.clone()))
+        if !is_id(g.id) || !ids.insert(g.id.clone()) { g.id = "" }
+    }
+    let out: Vec<Readdressed> = []
+    let now: Map<str, str> = Map.new()
+    let i: u64 = 0
+    for g in mut site.galleries {
+        // What the id is made of, so that the same document always gets the same ones.
+        let from = g.slug.clone()
+        if homeless[i] {
+            let old = g.slug.clone()
+            g.slug = unique(address_for(if old == "" { g.name } else { old }), mut taken)
+            // Of two at the same address, the first one is meant.
+            if !taken.contains(old) && now.get_view(old) is .None { now.insert(old.clone(), g.slug.clone()) }
+            if old == "" || taken.contains(old) { from = g.slug.clone() }
+            out.push(Readdressed { name: g.name.clone(), old, new: g.slug.clone() })
+        }
+        if g.id == "" { g.id = unique(id_from(from), mut ids) }
+        i += 1
+    }
+    for one in mut site.home.collections.items {
+        if one.kind == "gallery" && now.get_cloned(one.slug) is .Some(new) { one.slug = new }
+    }
+    out
+}
+
+/// Whether a gallery can be at `s`: `a` to `z`, digits and single dashes, and no dash at an end.
+pub fn is_address(s: str) -> bool {
+    if s == "" || s.len() > LINE || s.starts_with("-") || s.ends_with("-") || s.contains("--") { return false }
+    let b: [u8] = s
+    for c in b {
+        if !(c >= 'a' && c <= 'z') && !std.text.is_ascii_digit(c) && c != '-' { return false }
+    }
+    true
+}
+
+/// The address that a new gallery called `name` would like to have.
+priv fn address_for(name: str) -> str {
+    let want = shortened(phos.library.slugify(name), ADDRESS)
+    if want == "" { "gallery" } else { want }
+}
+
+/// The first `most` letters of a slug, without a dash at the end.
+priv fn shortened(slug: str, most: u64) -> str {
+    if slug.len() <= most { slug.clone() } else { slug[0..most].clone().trim_matches("-") }
+}
+
+priv fn id_from(address: str) -> str {
+    let b: [u8] = address
+    std.text.to_hex(std.hash.blake3(b).to_vec())[0..32].clone()
+}
+
+/// Whoever makes a gallery chooses its id, and has to find it again by that. So nearly anything will do.
+priv fn is_id(s: str) -> bool {
+    if s == "" || s.len() > 100 { return false }
+    let b: [u8] = s
+    for c in b { if c <= 32 || c == 127 { return false } }
+    true
+}
+
+/// Where the gallery is now that came here from `old`, an address that it could not keep. An address that is
+/// one leads nowhere else: when its gallery has another one, the owner wanted that. For the same reason an
+/// unlisted gallery is only found under the address that anybody could work out from the old one.
+pub fn now_at(site: phos.Site, old: str) -> Option<str> {
+    if old == "" || is_address(old) { return .None }
+    let id = id_from(old)
+    for g in site.galleries {
+        if g.id == id && (!g.unlisted || g.slug == address_for(old)) { return .Some(g.slug.clone()) }
+    }
+    .None
+}
+
 priv fn clean_galleries(mut galleries: Vec<phos.Gallery>, mut cuts: Vec<str>) {
     at_most(mut galleries, 2_000, "The site", "galleries", mut cuts)
-    let taken: Set<str> = Set.new<str>()
     for g in mut galleries {
         line(mut g.name, "The name of a gallery", mut cuts)
         paragraph(mut g.description, "The description of a gallery", mut cuts)
         photo_id(mut g.cover)
         clean_ids(mut g.photos, 20_000, "A gallery", mut cuts)
-        let want = phos.library.slugify(if g.slug == "" { g.name } else { g.slug })
-        g.slug = unique(if want == "" { "gallery" } else { want }, mut taken)
     }
 }
 
@@ -603,7 +693,8 @@ priv fn clean_url(mut url: str, mut cuts: Vec<str>) {
     if !among(SAFE_SCHEMES, scheme) { url = "" }
 }
 
-/// `want`, or `want-2` and so on when that is taken. Whatever it returns is taken from then on.
+/// `want`, or `want-2` and so on when that is taken, no longer than an address may be. Whatever it returns
+/// is taken from then on.
 priv fn unique(want: str, mut taken: Set<str>) -> str {
     if taken.insert(want.clone()) { return want.clone() }
     // `scene-1` becomes `scene-2`, not `scene-1-2`.
@@ -618,7 +709,7 @@ priv fn unique(want: str, mut taken: Set<str>) -> str {
         }
     }
     loop {
-        let next = "$stem-$n"
+        let next = "${shortened(stem, ADDRESS - "-$n".len())}-$n"
         if taken.insert(next.clone()) { return next }
         n += 1
     }

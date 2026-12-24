@@ -247,6 +247,9 @@ pub struct NotFound {
 /// A set of photos picked from any category.
 @derive(std.Json)
 pub struct Gallery {
+    /// Never changes, whatever else about the gallery does, and is never shown. Unique within a document.
+    pub id: str = ""
+    /// Its address, see `phos.store.is_address`.
     pub slug: str = ""
     pub name: str = ""
     pub description: str = ""

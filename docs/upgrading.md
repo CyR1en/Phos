@@ -7,8 +7,11 @@ photos and their descriptions carry over.
 
 1. Copy your config folder and photos folder somewhere safe.
 2. Check that `.env` sets `ADMIN_PASSWORD`. The compose file no longer falls back to `admin`, and
-   without a password there is no admin area.
-3. If you uploaded a logo of your own, save it now. 1.x kept it inside the container, and the next step
+   without a password there is no admin area. Leave `PUBLIC_SITE_URL` as it is: by that address Phos
+   knows the pictures of your own site.
+3. Convert TIFF, BMP and AVIF photos to JPEG, see [below](#tiff-bmp-and-avif). Phos 2 shows JPEG, PNG and
+   WebP.
+4. If you uploaded a logo of your own, save it now. 1.x kept it inside the container, and the next step
    replaces the container:
 
    ```sh
@@ -17,22 +20,52 @@ photos and their descriptions carry over.
    ```
 
    Without Docker it is in `public/`.
-4. Update and start:
+5. Update and start:
 
    ```sh
    git pull
    docker compose up -d --build
    ```
 
-5. Look through the site and the admin area. On its first start Phos imports `site.db` from the
+6. Look through the site and the admin area. On its first start Phos imports `site.db` from the
    config folder, or `site-config.json` if there is no database. `docker compose logs phos` says what
-   it found.
-6. Upload your logo again, in Settings. Phos 2 takes one SVG, or one PNG with a transparent background,
+   it found, and what it had to leave out or change.
+7. Upload your logo again, in Settings. Phos 2 takes one SVG, or one PNG with a transparent background,
    and shows its shape in the colour of the text, so it needs no second logo for dark pages. A JPEG has a
    background of its own: export the logo as a PNG without one.
 
 The service name, the port, both folders and the variables `PHOTOS_PATH`, `CONFIG_DIR`,
 `ADMIN_PASSWORD`, `PUBLIC_SITE_URL`, `PORT`, `PUID` and `PGID` are the same as before.
+
+### TIFF, BMP and AVIF
+
+1.x also took `.tiff`, `.bmp` and `.avif` files. Phos 2 leaves them where they are, but does not show them.
+Before you upgrade, put a JPEG or PNG with the same name and its own ending beside each one, or in its place:
+`harbour.jpg` for `harbour.tiff`. The import then takes the new file wherever your site named the old one.
+
+On a Mac this makes a JPEG beside every such photo in the folder `photos`. It skips photos that have one
+already:
+
+```sh
+find photos -type f \( -iname '*.tif' -o -iname '*.tiff' -o -iname '*.bmp' -o -iname '*.avif' \) -exec sh -c '
+  for old; do
+    new="${old%.*}.jpg"
+    [ -e "$new" ] || sips -s format jpeg -s formatOptions 95 "$old" --out "$new"
+  done' sh {} +
+```
+
+Elsewhere, install ImageMagick and put this in place of the line with `sips`. Before version 7 its command is
+called `convert`, not `magick`:
+
+```sh
+    [ -e "$new" ] || magick "$old[0]" -auto-orient -quality 95 "$new"
+```
+
+Titles and descriptions belong to the name of a file. If a converted photo has some, or is the cover of its
+folder, write the new name in that folder's `_meta.yaml` too.
+
+Keep the originals until you are sure that you will not go back. While both files are there, 1.x shows both.
+A photo you did not convert is named in the log, if your site used it.
 
 ## What changes
 
@@ -43,10 +76,17 @@ The service name, the port, both folders and the variables `PHOTOS_PATH`, `CONFI
   scenes. If you never moved a photo out of the standard layout, the photos hang in rows instead, whole and
   side by side. Desktop and phone are looked at separately.
 - **A category has a page of its own**, such as `/galleries/wedding/`. The old addresses still work, also
-  those of single photos. The one exception is two photos in a folder that differ only in their ending,
-  such as `a.jpg` and `a.png`: 1.x gave both the same address.
+  those of single photos and of the smaller copies that 1.x made of them. The exception is what 1.x gave the
+  same address twice: the smaller copies of two photos in a folder that differ only in their ending, such as
+  `a.jpg` and `a.png`, and two folders such as `New York` and `new-york`.
+- **Your galleries keep their addresses.** Two kinds cannot. Where a name had no letters from A to Z and no
+  digits, 1.x gave the gallery an address that begins with a dash, or none at all. And an address can have at
+  most 500 characters. Such a gallery gets a new address and keeps its place in Collections. The log names the
+  old and the new address, and the old one leads to the new one.
 - **Pictures have to be among your photos.** 1.x could show one from another website on the About page and
-  for shared links. Phos leaves such a picture out, says so in its log, and you choose one of your photos.
+  for shared links. Phos leaves such a picture out, says so in its log, and you choose one of your photos. An
+  address with a host, such as `https://example.com/photos/full/wedding/a.jpg`, is one of your photos only
+  when that host is the one in `PUBLIC_SITE_URL`. Without that variable it is `localhost:8080`, as in 1.x.
 - **Themes are now palettes.** They only change paper and ink. The other colours on a page come from
   your photos.
 - **Nothing is rebuilt.** Publish takes effect at once.

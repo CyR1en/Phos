@@ -296,12 +296,104 @@ test "clean: gallery slugs are unique and safe" {
         s.galleries.push(phos.Gallery { slug: slug.clone(), name: name.clone(), photos: ["a/b.jpg", "", "a/b.jpg", "gone/c.jpg"] })
     }
     let c = clean(move s)
-    assert c.galleries[0].slug == "ete-a-paris"
-    assert c.galleries[1].slug == "ete-a-paris-2"
+    // The second one is there already, so the first one, which has no address yet, gets another.
+    assert c.galleries[0].slug == "ete-a-paris-2"
+    assert c.galleries[1].slug == "ete-a-paris"
     assert c.galleries[2].slug == "x"
     assert c.galleries[3].slug == "gallery"
     assert c.galleries[4].slug == "gallery-2"
     assert c.galleries[0].photos.len() == 2
+}
+
+/// A site with a gallery at each address, and one entry in Collections for each.
+priv fn hall(slugs: [str]) -> phos.Site {
+    let s = phos.Site {}
+    for slug in slugs {
+        s.galleries.push(phos.Gallery { slug: slug.clone(), name: "Best of" })
+        s.home.collections.items.push(phos.CollectionItem { kind: "gallery", slug: slug.clone() })
+    }
+    s
+}
+
+test "an address of a gallery is kept as it is" {
+    let long = std.text.repeat("ab-", 166)
+    long.push("ab")
+    assert long.len() == LINE
+    let split = std.text.repeat("a", 79)
+    split.push("-b")
+    for good in ["a", "7", "best-of", "1766512345007", split, long.clone()] {
+        assert is_address(good)
+        let c = clean(hall([good.clone()]))
+        assert c.galleries[0].slug == good && c.home.collections.items[0].slug == good
+    }
+    let longer = "a$long"
+    for bad in ["", "-", "-a", "a-", "a--b", "Best", "a b", "a_b", "é", "a/b", longer] { assert !is_address(bad) }
+}
+
+test "what names a gallery by its address follows when that has to change" {
+    let long = std.text.repeat("abcdefghi-", 60)
+    long.push("end")
+    let s = hall(["-1766512345007", "Best_Of!", "best-of", long, "best-of", ""])
+    // A category of that name is something else, and so is a gallery that is not there.
+    s.home.collections.items.push(phos.CollectionItem { kind: "category", slug: "Best_Of!" })
+    s.home.collections.items.push(phos.CollectionItem { kind: "gallery", slug: "Gone!" })
+    let c = clean(move s)
+    let at: Vec<str> = []
+    for g in c.galleries { at.push(g.slug.clone()) }
+    let cut = std.text.repeat("abcdefghi-", 12)
+    let want: Vec<str> = ["1766512345007", "best-of-2", "best-of", cut[0..119].clone(), "best-of-3", "best-of-4"]
+    assert at == want
+    let named: Vec<str> = []
+    for i in c.home.collections.items { named.push(i.slug.clone()) }
+    // Two were at `best-of`, and the first one is meant.
+    let still: Vec<str> = ["1766512345007", "best-of-2", "best-of", cut[0..119].clone(), "best-of", "best-of-4", "Best_Of!", "Gone!"]
+    assert named == still
+    // A new one stays within its length with a number at its end, too.
+    let full = std.text.repeat("x", 300)
+    let two = clean(phos.Site { galleries: [phos.Gallery { name: full.clone() }, phos.Gallery { name: full.clone() }, phos.Gallery { name: "${full[0..119]} y" }] })
+    assert two.galleries[0].slug == full[0..120].clone() && two.galleries[1].slug == "${full[0..118]}-2" && two.galleries[2].slug == full[0..119].clone()
+}
+
+test "a gallery has an id that stays, and the same document always gets the same ones" {
+    let s = hall(["best-of", "-1766512345007", "best-of", ""])
+    s.galleries.push(phos.Gallery { slug: "own", id: "2f1c9a34-0000-4000-8000-000000000001" })
+    s.galleries.push(phos.Gallery { slug: "copy", id: "2f1c9a34-0000-4000-8000-000000000001" })
+    s.galleries.push(phos.Gallery { slug: "odd", id: "a b" })
+    let first = clean(s.clone())
+    let seen: Set<str> = Set.new<str>()
+    for g in first.galleries { assert g.id != "" && seen.insert(g.id.clone()) }
+    assert first.galleries[4].id == "2f1c9a34-0000-4000-8000-000000000001"
+    assert std.json.encode(clean(move s)) == std.json.encode(first) && std.json.encode(clean(first.clone())) == std.json.encode(first)
+    // Neither another name nor another address nor another place in the list changes it.
+    let later = first.clone()
+    let g = later.galleries.remove(0) ?? phos.Gallery {}
+    let id = g.id.clone()
+    g.slug = "the-best"
+    g.name = "The best"
+    later.galleries.push(move g)
+    let c = clean(move later)
+    assert c.galleries[6].id == id && c.galleries[6].slug == "the-best"
+    // And a new gallery at the old address is another one.
+    c.galleries.push(phos.Gallery { slug: "best-of" })
+    assert clean(move c).galleries[7].id != id
+}
+
+test "only an address that could not be kept leads somewhere else" {
+    let long = std.text.repeat("abcdefghi-", 60)
+    long.push("end")
+    let s = clean(hall(["best-of", "-1766512345007", long.clone(), "Best Of"]))
+    assert now_at(s, "-1766512345007") is .Some(a) && a == "1766512345007"
+    assert now_at(s, long) is .Some(a) && a == s.galleries[2].slug
+    // It is not the gallery that has the address it would have liked.
+    assert now_at(s, "Best Of") is .Some(a) && a == "best-of-2"
+    for no in ["", "best-of", "-1", "Gone!"] { assert now_at(s, no) is .None }
+    // Whoever gives a gallery another address does not want it found under the old one.
+    s.galleries[0].slug = "only-for-you"
+    assert now_at(s, "best-of") is .None
+    s.galleries[1].unlisted = true
+    assert now_at(s, "-1766512345007") is .Some(_)
+    s.galleries[1].slug = "only-for-you-two"
+    assert now_at(s, "-1766512345007") is .None
 }
 
 test "clean: links that would run something are emptied" {

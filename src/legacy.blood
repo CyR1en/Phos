@@ -25,8 +25,8 @@ priv struct Found {
 }
 
 /// Reads the 1.x site in `dir`: `site.db`, or `site-config.json` when there is no database or
-/// nothing was ever saved in it. `.None` when there is neither.
-pub fn import(dir: str) -> Option<Imported> needs { std.sys.Fs, std.sys.Stdio } fails { phos.Trouble } {
+/// nothing was ever saved in it. `.None` when there is neither. `origin` is where the site is, or empty.
+pub fn import(dir: str, origin: str = "") -> Option<Imported> needs { std.sys.Fs, std.sys.Stdio } fails { phos.Trouble } {
     let found = Found {}
     let source = "site.db"
     if snapshot(dir)? is .Some(files) {
@@ -52,9 +52,12 @@ pub fn import(dir: str) -> Option<Imported> needs { std.sys.Fs, std.sys.Stdio } 
     let root: std.json.Value = std.json.Value.parse(found.config) catch {
         e => fail unreadable(source, e.format()),
     }
-    let site = site_of(root)
+    let home = home_host(origin)
+    let site = site_of(root, home)
     site.galleries = std.mem.take(mut found.galleries)
-    let strays = strays_of(root, site)
+    let notes = strays_of(root, site, home)
+    for g in mut site.galleries { g.cover = photo_ref(g.cover, home) }
+    for one in phos.store.settle_galleries(mut site) { notes.push(readdressed(one)) }
     let rehung = hang_untouched(mut site, dir)
     let settings = phos.Settings { smtp: smtp_of(if at(root, "smtp").is_object() { at(root, "smtp") } else { at(at(root, "contact"), "smtp") }) }
 
@@ -67,21 +70,36 @@ pub fn import(dir: str) -> Option<Imported> needs { std.sys.Fs, std.sys.Stdio } 
     if found.plugins > 0 { line.push(" Settings of ${found.plugins} plugins have no place here and stay in site.db.") }
     if !found.lost.is_empty() { line.push(" These pages were damaged and start over: ${std.text.join(found.lost, ", ")}.") }
     std.sys.Stdio.eprintln(line)
-    for one in strays { std.sys.Stdio.eprintln("phos: $one") }
+    for one in notes { std.sys.Stdio.eprintln("phos: $one") }
     .Some(Imported { site, settings })
 }
 
-/// A sentence for every picture that 1.x showed from an address outside its photos. Those have no place
-/// here, and nobody should have to find that out from an empty page.
-priv fn strays_of(root: std.json.Value, site: phos.Site) -> Vec<str> {
+/// A sentence for every picture that 1.x had from an address outside its photos. Those have no place
+/// here, and nobody should have to find that out from an empty page. The covers in `site` are still what 1.x
+/// stored.
+priv fn strays_of(root: std.json.Value, site: phos.Site, home: str) -> Vec<str> {
     let out: Vec<str> = []
     let about = at(root, "about")
     let was = text(at(about, "photographer"), "photo") ?? text(about, "photo") ?? ""
-    if was.trim() != "" && site.about.photo == "" { out.push("The photo on the About page was at $was, which is not one of your photos. Choose one in the admin area.") }
+    if was.trim() != "" && site.about.photo == "" { out.push("The photo on the About page was at ${brief(was)}, which is not one of your photos. Choose one in the admin area.") }
     let shared = text(at(at(root, "site"), "og"), "image") ?? text(at(root, "site"), "og_image") ?? ""
-    if shared.trim() != "" && site.identity.share_photo == "" { out.push("The picture for shared links was at $shared, which is not one of your photos. Choose one in the admin area.") }
+    if shared.trim() != "" && site.identity.share_photo == "" { out.push("The picture for shared links was at ${brief(shared)}, which is not one of your photos. Choose one in the admin area.") }
+    for g in site.galleries {
+        if g.cover.trim() != "" && photo_ref(g.cover, home) == "" { out.push("The cover of the gallery \"${brief(g.name)}\" was at ${brief(g.cover)}, which is not one of your photos. Choose one in the admin area.") }
+    }
     out
 }
+
+/// Says where a gallery is that could not stay at its address. The old one leads there, see
+/// `phos.store.now_at`.
+priv fn readdressed(one: phos.store.Readdressed) -> str {
+    let now = "The gallery \"${brief(one.name)}\" is at ${phos.view.gallery_href(one.new)} now."
+    if one.old == "" { return "$now It had no address of its own." }
+    "$now Its old address, ${brief(phos.view.gallery_href(one.old))}, cannot be kept, but still leads there."
+}
+
+/// Enough of `s` for a line in the log.
+priv fn brief(s: str) -> str { if s.len() <= 200 { s.clone() } else { "${s[0..s.floor_char_boundary(200)]}…" } }
 
 priv fn unreadable(file: str, why: str) -> phos.Trouble {
     phos.Trouble {
@@ -219,7 +237,7 @@ priv fn read_tables() -> Found needs { std.sys.Fs } fails { bsqlite.Error } {
                 slug: cell(rows, i, 1),
                 name: cell(rows, i, 2),
                 description: cell(rows, i, 3),
-                cover: photo_ref(cell(rows, i, 4)),
+                cover: cell(rows, i, 4),
             })
         }
         if tables.contains("gallery_photos") {
@@ -256,7 +274,7 @@ priv fn cell(rows: bsqlite.RowSet, row: u64, column: u64) -> str {
 // The mapping
 // ---------------------------------------------------------------------------
 
-priv fn site_of(root: std.json.Value) -> phos.Site {
+priv fn site_of(root: std.json.Value, home: str) -> phos.Site {
     let out = phos.Site {}
     let site = at(root, "site")
     carry(mut out.identity.name, site, "title", [""])
@@ -264,7 +282,7 @@ priv fn site_of(root: std.json.Value) -> phos.Site {
     // `site.db` has flat keys where the JSON file has `og`.
     let og = at(site, "og")
     out.identity.language = language(text(og, "locale") ?? text(site, "og_locale") ?? "")
-    out.identity.share_photo = photo_ref(text(og, "image") ?? text(site, "og_image") ?? "")
+    out.identity.share_photo = photo_ref(text(og, "image") ?? text(site, "og_image") ?? "", home)
     out.look.palette = palette(text(site, "theme") ?? "")
     for i in 0..count(at(site, "social")) {
         let one = item(at(site, "social"), i)
@@ -282,7 +300,7 @@ priv fn site_of(root: std.json.Value) -> phos.Site {
     // The first releases kept these next to `photographer`, not in it.
     out.about.intro = text(person, "intro") ?? text(about, "intro") ?? ""
     out.about.bio = text(person, "bio") ?? text(about, "bio") ?? ""
-    out.about.photo = photo_ref(text(person, "photo") ?? text(about, "photo") ?? "")
+    out.about.photo = photo_ref(text(person, "photo") ?? text(about, "photo") ?? "", home)
     carry(mut out.about.invite_heading, about, "ctaHeading", [])
     carry(mut out.about.invite_heading, closing, "heading", [])
     carry(mut out.about.invite_button, about, "ctaLink", [])
@@ -541,21 +559,46 @@ priv fn language(locale: str) -> str {
     if t == "" || t == "en-US" { "en" } else { t }
 }
 
-/// A photo id from what 1.x stored: an id, or the address of a photo it served. Empty when it points
-/// anywhere else.
-priv fn photo_ref(s: str) -> str {
-    let path = s.trim()
+/// Where the 1.x site was. All it ever knew about that was `PUBLIC_SITE_URL`, and its compose file set
+/// that to `http://localhost:8080` where the owner had not.
+priv fn home_host(origin: str) -> str {
+    let (host, _) = apart(origin)
+    if host == "" { "localhost:8080" } else { host }
+}
+
+/// An address as its host, with the port where that says something, and what follows. The host is empty when
+/// the address has none.
+priv fn apart(address: str) -> (str, str) {
+    let low = address.lower()
+    let at: u64 = if low.starts_with("https://") { 8 } else if low.starts_with("http://") { 7 } else if low.starts_with("//") { 2 } else { return ("", address.clone()) }
+    let end = at
+    let b: [u8] = address
+    while end < b.len() && b[end] != '/' && b[end] != '\\' && b[end] != '?' && b[end] != '#' { end += 1 }
+    let host = address[at..end].lower()
+    // The same site with and without encryption, so both of their own ports go.
+    host = host.strip_suffix(":443") ?? (host.strip_suffix(":80") ?? host.clone())
+    // Never empty, or it would pass for an address without one.
+    (if host == "" { "?" } else { host }, address[end..address.len()].clone())
+}
+
+/// A photo id from what 1.x stored: an id, or the address of a photo that the site at `home` served. Empty
+/// when it points anywhere else. Another site can have the same folders, so its address says nothing about
+/// the photos here.
+priv fn photo_ref(s: str, home: str) -> str {
+    let (host, path) = apart(s.trim())
+    if host != "" && host != home { return "" }
     // An id is taken as it is: `%20` is part of the name of a file there.
     let own = path.clone()
-    let host = if path.starts_with("https://") || path.starts_with("http://") { path.find("://") ?? 0 } else { 0 }
-    let from = if host > 0 { host + 3 + (path[host + 3..].find("/") ?? return "") } else { 0 }
-    if path[from..].starts_with("/photos/") {
+    if path.starts_with("/photos/") {
         // `/photos/full/<category>/<file>`, or another folder for each size.
-        let rest = path[from + 8..].clone().split("?").get_cloned(0) ?? ""
+        let rest = path[8..].clone().split("?").get_cloned(0) ?? ""
         let steps = rest.split("/")
-        if steps.len() == 3 { steps.remove(0) ?? "" }
+        if steps.len() == 3 {
+            let made = steps.remove(0) ?? ""
+            if without_width(made, steps[1]) is .Some(name) { steps[1] = name }
+        }
         own = unescape(std.text.join(steps, "/"))
-    } else if host > 0 || path.starts_with("/") || path.starts_with("data:") { return "" }
+    } else if host != "" || path.starts_with("/") || path.starts_with("data:") { return "" }
     let parts = own.split("/")
     if parts.len() != 2 || parts.contains("") || parts.contains(".") || parts.contains("..") { return "" }
     own
@@ -654,23 +697,42 @@ pub fn folder_named(lib: phos.Library, name: str) -> Option<str> {
 }
 
 /// The photo that an address of 1.x showed: `/photos/full/<category>/<file>`, or a copy of it in another
-/// size and format, whose name differs only in its ending.
+/// size and format, whose name differs only in its ending, and in some folders in its width.
 pub fn photo_at(lib: phos.Library, path: str) -> Option<phos.Photo> {
     let steps = (path.strip_prefix("/photos/") ?? return .None).split("/")
-    if steps.len() == 3 { steps.remove(0) ?? "" }
+    let made = if steps.len() == 3 { steps.remove(0) ?? "" } else { "" }
     if steps.len() != 2 { return .None }
     let .Some(folder) = folder_named(lib, steps[0]) else { return .None }
     let file = steps[1].clone()
-    let twins: Vec<phos.Photo> = []
+    // A photo can be called `a-1600` itself, so the name as it stands comes first.
+    let names: Vec<str> = [stem(file)]
+    if without_width(made, file) is .Some(name) { names.push(stem(name)) }
     for c in lib.categories {
         if c.slug != folder { continue }
-        for p in c.photos {
-            if p.key == "" { continue }
-            if p.file == file { return .Some(p.clone()) }
-            if stem(p.file) == stem(file) { twins.push(p.clone()) }
+        for p in c.photos { if p.file == file { return developed(p) } }
+        for name in names {
+            let twins: Vec<phos.Photo> = []
+            for p in c.photos { if stem(p.file) == name { twins.push(p.clone()) } }
+            if twins.len() == 1 { return developed(twins[0]) }
+            if !twins.is_empty() { return .None }
         }
     }
-    if twins.len() == 1 { (try twins.pop()).ok() } else { .None }
+    .None
+}
+
+/// `p`, once there is something to show of it.
+priv fn developed(p: phos.Photo) -> Option<phos.Photo> { if p.key == "" { .None } else { .Some(p.clone()) } }
+
+/// `a.avif` for the file `a-1600.avif` in the folder `avif`. That one and `hero-portrait` are the only folders
+/// where 1.x put the width into the name. Nothing for any other file.
+priv fn without_width(folder: str, file: str) -> Option<str> {
+    let name = stem(file)
+    let ending = file[name.len()..file.len()].clone()
+    let widths: Vec<str> = if folder == "avif" && ending == ".avif" { ["-1100", "-1600", "-2200", "-2880", "-3840"] }
+        else if folder == "hero-portrait" && (ending == ".webp" || ending == ".avif") { ["-860", "-1290"] }
+        else { [] }
+    for w in widths { if name.len() > w.len() && name.ends_with(w) { return .Some("${name[0..name.len() - w.len()]}$ending") } }
+    .None
 }
 
 priv fn stem(file: str) -> str { file[0..(std.text.rfind(file, ".") ?? file.len())].clone() }
