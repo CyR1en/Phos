@@ -33,7 +33,7 @@ export default function init() {
   if (now && !document.contains(now.photos[now.index].link)) shut()
   const id = wanted()
   if (!id || now) return
-  const link = linkFor(id)
+  const link = linkNow(id)
   if (link) arrive(link)
   else old(id, arrive)
 }
@@ -64,9 +64,15 @@ const laidOut = a => a.getClientRects().length > 0 || !!a.querySelector('img[src
 const linkFor = id => [...document.querySelectorAll('[data-view]')].find(a => a.dataset.view === id && laidOut(a))
 
 /**
+ * The same, but nothing for an address of 1.x: that wrote the slash after the folder as `%2F`, which Phos never does. Its
+ * names have no ending, so `a%2Fshot.jpg` is what it called the file `shot.jpg.png`, whatever is called `shot.jpg` by now.
+ */
+const linkNow = id => (/^#photo=[^/]*%2F/i.test(location.hash) ? null : linkFor(id))
+
+/**
  * Hands `then` the link of a photo that 1.x called `id`, if it is on this page: that had the folder in small letters and
  * dashes, and the file without its ending. The photo can have moved since, and another one can have its name, so the
- * server is asked which one it is.
+ * server is asked which one it is. When it knows of none, somebody may have written one of today's addresses that way.
  */
 async function old(id, then) {
   const parts = id.split('/')
@@ -75,8 +81,8 @@ async function old(id, then) {
   const answer = await fetch(copy, { method: 'HEAD' }).catch(() => null)
   const key = answer?.ok && new URL(answer.url).pathname.match(/^\/p\/([^/]+)\//)?.[1]
   // Somebody may have opened a photo meanwhile, or gone somewhere else.
-  if (!key || (now && !now.closing) || wanted() !== id) return
-  const link = [...document.querySelectorAll('[data-view]')].find(a => laidOut(a) && a.querySelector('img[srcset]')?.getAttribute('srcset').includes(`/p/${key}/`))
+  if ((now && !now.closing) || wanted() !== id) return
+  const link = key ? [...document.querySelectorAll('[data-view]')].find(a => laidOut(a) && a.querySelector('img[srcset]')?.getAttribute('srcset').includes(`/p/${key}/`)) : linkFor(id)
   if (link) then(link)
 }
 
@@ -84,7 +90,7 @@ async function old(id, then) {
 function follow() {
   // What was still to be written belongs to the entry that was just left.
   clearTimeout(addressTimer)
-  const id = wanted(), link = id && linkFor(id)
+  const id = wanted(), link = id && linkNow(id)
   // A photo that is not here cannot be shown, and the one before it is not what this address is about.
   if (!link) {
     if (now) now.back = false

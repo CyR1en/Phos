@@ -67,7 +67,7 @@ const key = name => dialog.tell('keydown', { key: name })
 const GONE = '#photo=a/gone.jpg'
 
 /** Where the server says that addresses of 1.x lead, and what was asked. */
-const led = { '/photos/thumbs/old-a/1.webp': '/p/a2jpg/480.jpg', '/photos/thumbs/old%20b/x%2Fy.webp': '/p/none/480.jpg' }, asked = []
+const led = { '/photos/thumbs/old-a/1.webp': '/p/a2jpg/480.jpg', '/photos/thumbs/old%20b/x%2Fy.webp': '/p/none/480.jpg', '/photos/thumbs/a/1.jpg.webp': '/p/a3jpg/480.jpg' }, asked = []
 let slow = 0
 globalThis.fetch = async (url, { method }) => {
   asked.push(`${method} ${url}`)
@@ -160,6 +160,17 @@ test('an address of 1.x opens the photo that the server says it meant', async ()
   key('Escape')
   await wait(TURN * 3)
   assert.equal(document.activeElement, link('a/2.jpg'))
+})
+
+test('a file that was called 1.jpg.png in 1.x is not the 1.jpg of today, and an address of today is one with its slash encoded too', async () => {
+  for (const [hash, id] of [['#photo=a%2F1.jpg', 'a/3.jpg'], ['#photo=a/1.jpg', 'a/1.jpg'], ['#photo=a%2f2.jpg', 'a/2.jpg']]) {
+    type(hash)
+    await wait(TURN * 2)
+    assert.equal(dialog.open, true, hash)
+    key('Escape')
+    await wait(TURN * 3)
+    assert.equal(document.activeElement, link(id), hash)
+  }
 })
 
 test('an address of 1.x opens nothing when nobody knows the photo, or it is on another page', async () => {
