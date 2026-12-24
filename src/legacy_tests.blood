@@ -324,6 +324,18 @@ test "a photo saved in another format takes the places of the old one" {
     assert phos.moves.catch_up(mut s, j) && hanging(s) == "wedding/a.png wedding/b.webp wedding/c.jpg wedding/d.png wedding/a.jpg |"
 }
 
+test "a photo saved in another format is found however the accents in its name are stored" {
+    // The programs of macOS write an accent as a character of its own.
+    let j = phos.moves.Journal {}
+    let s = hung("sea/\u{fc}ber.tiff sea/caf\u{e9}.avif sea/\u{e5}.bmp", "")
+    let _lines = take_in(mut s, mut j, shelf(["sea:u\u{308}ber uber.png cafe\u{301}.png Caf\u{e9}.webp a a\u{30a}.png a\u{30a}"]))
+    // Two could be the last one, so nobody guesses.
+    assert hanging(s) == "sea/u\u{308}ber.jpg sea/cafe\u{301}.png sea/\u{e5}.bmp |"
+    // Where the name is taken in the other spelling, the owner hears another one: on a Mac both would be one file.
+    let told = open_ends(hung("sea/\u{fc}ber.tiff", ""), shelf(["sea:u\u{308}ber \u{fc}ber.tiff"]))
+    assert told.len() == 1 && told[0].contains("such as \"sea/\u{fc}ber.png\"")
+}
+
 test "references follow folders whose names 1.x had changed" {
     let lib = shelf(["Street Photos:a", "wedding:b", "Été 2024:c", "Cars:d", "cars:x"])
     let s = phos.Site { moved: phos.moves.OLD_NAMES }

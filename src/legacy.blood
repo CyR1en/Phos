@@ -1188,7 +1188,7 @@ pub fn find_waiting(mut j: phos.moves.Journal, lib: phos.Library, now: i64, list
         if phos.view.category(lib, name.split("/")[0]) is .Some(c) {
             // A photo that was moved here was something else before.
             let touched = touched_since(j, all[i].at)
-            for p in c.photos { if stem(p.id) == stem(name) && !phos.library.is_unread(p.id) && !touched.contains(p.id) { copies.push(p.clone()) } }
+            for p in c.photos { if phos.library.is_same_name(stem(p.id), stem(name)) && !phos.library.is_unread(p.id) && !touched.contains(p.id) { copies.push(p.clone()) } }
         }
         let found = Match.Nothing
         if known.get_cloned(name) is .Some(one) && small_picture(one.tiny) is .Some(_) {
@@ -1197,7 +1197,7 @@ pub fn find_waiting(mut j: phos.moves.Journal, lib: phos.Library, now: i64, list
         } else {
             copies.retain { p => !used.contains(p.id) }
             let only = copies.len() == 1
-            for other in names { if other != name && !is_file_address(other) && stem(other) == stem(name) { only = false } }
+            for other in names { if other != name && !is_file_address(other) && phos.library.is_same_name(stem(other), stem(name)) { only = false } }
             if only { found = .It(copies[0].id.clone()) } else if !copies.is_empty() {
                 if asked.contains(name) { unclear.push(name) }
                 continue
@@ -1304,10 +1304,13 @@ pub fn open_ends(site: phos.Site, lib: phos.Library, done: Vec<str> = [], j: pho
 
 /// What a copy of `id` can be called. It may not be the name of a photo that is in `here`, `missing` or 1.x's list.
 priv fn free_name(id: str, here: Set<str>, missing: Vec<str>, j: phos.moves.Journal) -> str {
-    let taken = here.clone()
-    for one in missing { let _ = taken.insert(one.clone()) }
-    for n in phos.moves.known_to_1x(j) { for file in n.files { let _ = taken.insert(phos.moves.inside(n.to, file)) } }
-    for ending in [".jpg", ".png", ".jpeg"] { if !taken.contains("${stem(id)}$ending") { return "${stem(id)}$ending" } }
+    let taken: Vec<str> = missing.clone()
+    for one in here.items_view() { taken.push(one.clone()) }
+    for n in phos.moves.known_to_1x(j) { for file in n.files { taken.push(phos.moves.inside(n.to, file)) } }
+    for ending in [".jpg", ".png", ".jpeg"] {
+        let next = "${stem(id)}$ending"
+        if !taken.any({ one => phos.library.is_same_name(one, next) }) { return next }
+    }
     "${stem(id)}.webp"
 }
 

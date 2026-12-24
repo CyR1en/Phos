@@ -988,6 +988,35 @@ pub fn fold(name: str) -> str {
     out
 }
 
+/// Whether two systems have stored one and the same name: a letter with an accent can be one character, as almost everywhere,
+/// or two, as programs for macOS like to write it. Unlike `fold`, capitals stay apart, and so do letters without an accent.
+pub fn is_same_name(a: str, b: str) -> bool {
+    if a == b { return true }
+    // Whichever way it is stored, an accent is beyond ASCII.
+    !is_ascii(a) && !is_ascii(b) && apart(a) == apart(b)
+}
+
+priv fn is_ascii(s: str) -> bool {
+    let bytes: [u8] = s
+    for b in bytes { if b >= 128 { return false } }
+    true
+}
+
+/// `name` with every accent beside its Latin letter, and all of them alike.
+priv fn apart(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        if c >= 0x300 && c <= 0x36f { out.push("\u{300}"); continue }
+        let bare = if c < 0xc0 || c > 0x1eff { "-" } else { latin(c) }
+        if bare == "-" { std.text.push_scalar(mut out, c); continue }
+        let one = ""
+        std.text.push_scalar(mut one, c)
+        out.push(if one.lower() == one { bare } else { bare.upper() })
+        out.push("\u{300}")
+    }
+    out
+}
+
 /// The names in `dir` that something has: a file, a photo of `kept`, or words. Those can wait for a photo that is away and
 /// may come back. Fails when nobody can tell which those are, because some of the words cannot be read, wherever they are
 /// kept by now. Until then no photo leaves either, because it could lose its own. All as `fold` has them.

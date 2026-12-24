@@ -324,6 +324,15 @@ test "as long as a damaged file with words is there, its names are nobody's and 
     }
 }
 
+test "one name in two spellings is not taken for a similar one" {
+    for (a, b) in [("\u{fc}ber \u{c5}", "u\u{308}ber A\u{30a}"), ("caf\u{e9} cre\u{300}me", "cafe\u{301} cr\u{e8}me"), ("\u{141}\u{f3}d\u{17a}", "\u{141}o\u{301}dz\u{301}"), ("\u{6771}", "\u{6771}"), ("a.jpg", "a.jpg")] {
+        assert is_same_name(a, b) && is_same_name(b, a)
+    }
+    for (a, b) in [("\u{fc}ber", "uber"), ("\u{fc}ber", "\u{dc}ber"), ("u\u{308}ber", "\u{fc}be"), ("\u{e9}te", "et\u{e9}"), ("\u{6771}", "\u{4eac}"), ("a.jpg", "A.jpg"), ("", "\u{308}"), ("\u{2019}a", "a")] {
+        assert !is_same_name(a, b) && !is_same_name(b, a)
+    }
+}
+
 test "a name is the same however its accents are stored, and never too long" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("phos-library")?
