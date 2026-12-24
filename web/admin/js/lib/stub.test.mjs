@@ -10,7 +10,9 @@ globalThis.document = {
   hidden: false, activeElement: null, body: new Element(), documentElement: new Element(), addEventListener() {}, querySelector: () => null, querySelectorAll: () => [],
   createElement: () => new Element(), createElementNS: () => new Element(), createComment: () => new Element(), createTextNode: () => new Element(), createDocumentFragment: () => new Element(),
 }
-globalThis.addEventListener ??= () => {}
+/** Who listens to the window, by the kind of event. */
+export const heard = {}
+globalThis.addEventListener ??= (type, fn) => { (heard[type] ??= []).push(fn) }
 globalThis.removeEventListener ??= () => {}
 // Messages stay on screen for a while. The tests do not wait for them to go.
 const later = globalThis.setTimeout

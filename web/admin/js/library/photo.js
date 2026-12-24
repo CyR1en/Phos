@@ -257,7 +257,9 @@ function usesOf(id, category) {
 function gone(id, { step, close }) {
   const top = h('div', { class: 'lib-photo__top' }, iconButton({ label: 'Previous photo', icon: 'left', onClick: () => { step(-1) } }), iconButton({ label: 'Next photo', icon: 'right', onClick: () => { step(1) } }), iconButton({ label: 'Close', icon: 'close', onClick: close }))
   return [h('div', { class: 'lib-photo__view' }, top, h('div', { class: 'lib-photo__trouble' }, h('p', { class: 'head' }, 'This photo is gone'), h('p', {}, `${id.split('/')[1]} was deleted, or its file is no longer in the photos folder.`))),
-    h('div', { class: 'lib-photo__form' }, h('section', { class: 'ui-group' }, () => store.lost().length > 0 && h('p', { class: 'ui-hint' }, 'These changes of yours could not be saved. Copy what you still need, then let it go.'), lostWords()))]
+    h('div', { class: 'lib-photo__form' },
+      h('header', { class: 'lib-photo__head' }, iconButton({ label: 'Close', icon: 'close', onClick: close })),
+      h('section', { class: 'ui-group' }, () => store.lost().length > 0 && h('p', { class: 'ui-hint' }, 'These changes of yours could not be saved. Copy what you still need, then let it go.'), lostWords()))]
 }
 
 /// How far the new file is, and why it was refused.

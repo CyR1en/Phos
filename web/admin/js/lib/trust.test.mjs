@@ -2,7 +2,7 @@
 // means the photo it shows, and nothing the owner did is quietly undone by an old answer.
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { server, wait, changes } from './stub.test.mjs'
+import { server, wait, changes, heard } from './stub.test.mjs'
 import { fresh } from './phos.test.mjs'
 const { store } = await import('./store.js')
 const { api } = await import('./api.js')
@@ -152,6 +152,20 @@ test('a window older than what Phos remembers reads everything again, and lets g
   await store.resolve('theirs')
   assert.equal(hero().heading, 'Live')
   assert.equal(store.outdated.peek(), false)
+})
+
+test('a window whose pictures are gone reads everything again, but only once for each', async () => {
+  const { print } = store.photo('a/x.jpg'), states = () => server.asked.filter(r => r.path === 'state').length
+  const failed = target => Promise.all(heard.error.map(fn => fn({ target }))), img = src => ({ localName: 'img', getAttribute: () => src })
+  phos.swap('a/x.jpg'); phos.remove('a/y.jpg')
+  // As the browser says it, for each picture and size on the page.
+  await Promise.all(['/p/x/800.jpg', '/p/y/800.jpg', '/p/x/1500.jpg'].map(src => failed(img(src))))
+  assert.notEqual(store.photo('a/x.jpg').print, print)
+  assert.equal(store.photo('a/y.jpg'), undefined)
+  assert.equal(states(), 1)
+  // A picture that is missing for another reason, and what is none of Phos.
+  for (const target of [img('/p/x/800.jpg'), img('data:image/jpeg;base64,/p/z/'), img(null), { localName: 'script' }, {}]) await failed(target)
+  assert.equal(states(), 1)
 })
 
 test('a photo chosen right after undo is the one on screen, not the one that had its name before', async () => {

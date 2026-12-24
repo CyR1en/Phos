@@ -483,6 +483,19 @@ async function stillOurs() {
   return true
 }
 addEventListener('online', () => { if (owed > paid) refresh().catch(() => {}); else if (dirty) flush() })
+// A photo that was replaced or deleted in another window has no picture any more where this window looks for it. Then it reads
+// everything again, but only once for each address, because a picture can fail to load for another reason.
+const missed = new Set()
+let looking = false
+addEventListener('error', async ({ target }) => {
+  const key = target.localName === 'img' && target.getAttribute('src')?.match(/^\/p\/([^/]+)/)?.[1]
+  if (!key || missed.has(key) || !site.peek()) return
+  missed.add(key)
+  if (looking) return
+  looking = true
+  await refresh().catch(() => {})
+  looking = false
+}, true)
 
 // The server may tidy what it was sent. Take its version, but never under the owner's cursor.
 function settle(sent, cleaned) {
