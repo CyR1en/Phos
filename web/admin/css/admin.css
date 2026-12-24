@@ -68,7 +68,7 @@ main:where(.whole){padding:0}
 .row__name{flex:1;display:grid;min-width:0;padding:.5rem 0;text-align:left;text-decoration:none;border-radius:.5rem}
 .row__label{font-size:1rem;font-weight:460;letter-spacing:-.006em}
 .row__note{font-size:.8125rem;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.row[data-off] :is(.row__label,.row__note){color:color-mix(in oklab,var(--ink) 58%,var(--paper))}
+.row[data-off] :is(.row__label,.row__note){color:color-mix(in oklab,var(--ink) 62%,var(--paper))}
 .row .ui-switch{margin-left:.375rem}
 .row__add{justify-self:start;margin-top:.625rem}
 .quotes{display:grid;gap:1.25rem}.quotes:empty{display:none}

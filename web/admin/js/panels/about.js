@@ -17,10 +17,10 @@ export default {
         area({ label: 'Your story', hint: 'Leave an empty line between paragraphs. **Bold**, *italic*, [links](https://example.com) and lists with - work too.', rows: 6, limit: BIOGRAPHY, ...bind('Your story', at, 'bio') }),
         photoField({ label: 'Photo of you', ...bind('Photo of you', at, 'photo') }),
         text({ label: 'Email address on the page', type: 'email', hint: 'Leave it empty to be reached through the contact form only.', ...bind('Email address on the about page', at, 'email') }))),
-      h('div', { class: 'form ui-group', 'data-part': 'gear' }, h('h3', { class: 'ui-group__title' }, 'Gear'),
+      h('div', { class: 'form ui-group', 'data-part': 'gear' }, h('h2', { class: 'ui-group__title' }, 'Gear'),
         text({ label: 'Heading', ...bind('Gear heading', at, 'gear_heading') }),
         tags({ label: 'Cameras and lenses', placeholder: 'Add a camera or lens', hint: 'Press Enter after each one, or paste a list.', ...bind('Gear', at, 'gear') })),
-      h('div', { class: 'form ui-group', 'data-part': 'invite' }, h('h3', { class: 'ui-group__title' }, 'Invitation'),
+      h('div', { class: 'form ui-group', 'data-part': 'invite' }, h('h2', { class: 'ui-group__title' }, 'Invitation'),
         text({ label: 'Heading', ...bind('Invitation on the about page', at, 'invite_heading') }),
         text({ label: 'Button', hint: 'Leads to the contact page.', ...bind('Invitation button on the about page', at, 'invite_button') })),
       sharing({ what: 'About', at, title: () => at(store.site()).name || 'About', description: () => at(store.site()).intro, photo: () => at(store.site()).photo }))

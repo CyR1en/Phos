@@ -26,8 +26,8 @@ export function shell({ places, route }) {
   const widths = h('div', { class: 'widths', role: 'group', 'aria-label': 'Width of the page' }, ['desktop', 'tablet', 'phone'].map(name =>
     iconButton({ label: { desktop: 'Full width', tablet: 'Tablet width', phone: 'Phone width' }[name], icon: name, pressed: () => page.size() === name, onClick: () => { page.size.set(name) } })))
 
-  const inspector = h('aside', { class: 'inspector glass glass--pane', 'aria-label': 'Edit', dataset: { away: () => hidden(), sheet: 'half' } },
-    h('header', { class: 'inspector__head' },
+  const inspector = h('div', { class: 'inspector glass glass--pane', role: 'main', 'aria-label': 'Edit', dataset: { away: () => hidden(), sheet: 'half' } },
+    h('div', { class: 'inspector__head' },
       h('div', { class: 'inspector__grip', 'aria-hidden': 'true' }),
       () => head().back && h('a', { class: 'ui-icon-button inspector__back', href: head().back, 'aria-label': 'Back' }, icon('left')),
       h('h1', { class: 'inspector__title', tabindex: '-1' }, () => head().title),

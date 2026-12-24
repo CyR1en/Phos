@@ -155,7 +155,8 @@ export function lightTable(options) {
     return cell
   }
 
-  function paint(cell, item) {
+  /// `among` is the name over its group. Only photos can stand in the list, so each of them says it.
+  function paint(cell, item, among) {
     const { node, note } = cell, before = cell.item
     cell.item = item
     // Another file: the picture of the one before must not stay for as long as the new one takes to come.
@@ -168,7 +169,7 @@ export function lightTable(options) {
     node.dataset.state = item.state
     if (options.usable) node.setAttribute('aria-disabled', !options.usable(item))
     const label = item.state === 'problem' ? `${item.name}, could not be developed` : item.state === 'ready' ? item.name : `${item.name}, ${item.state === 'failed' ? 'not added' : 'being added'}`
-    node.setAttribute('aria-label', label)
+    node.setAttribute('aria-label', among ? `${label}, ${among}` : label)
     node.title = item.name
     if (cell.remove) cell.remove.setAttribute('aria-label', `Remove ${item.name}`)
     note.textContent = { problem: 'Could not be developed', failed: 'Not added', waiting: 'Waiting', developing: 'Developing' }[item.state] || ''
@@ -241,7 +242,7 @@ export function lightTable(options) {
     el.style.height = `${Math.max(0, y - (last?.cells.length ? (options.groupGap ?? 48) : 0))}px`
   }
 
-  /// groups: [{ key, head?: Node, items: [...] }]
+  /// groups: [{ key, name, head?: Node, items: [...] }]
   const update = next => untrack(() => lay(next))
   function lay(next) {
     const seen = new Set(), had = cells.size > 0
@@ -251,7 +252,7 @@ export function lightTable(options) {
       const list = group.items.map(item => {
         let cell = cells.get(item.key), fresh = !cell
         if (fresh) cells.set(item.key, cell = makeCell(item))
-        paint(cell, item)
+        paint(cell, item, group.head && group.name)
         if (fresh) cell.node.classList.add('lib-frame--new')
         else cell.node.classList.remove('lib-frame--new')
         seen.add(item.key)

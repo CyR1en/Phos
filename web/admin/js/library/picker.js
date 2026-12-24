@@ -139,7 +139,7 @@ export function pickPhotos({ title, multiple = false, selected = [], category = 
       stage.append(table.el, empty)
       const heads = new Map()
       function headFor(c) {
-        if (!heads.has(c.slug)) heads.set(c.slug, h('div', { class: 'lib-table__head', role: 'presentation' }, h('span', {})))
+        if (!heads.has(c.slug)) heads.set(c.slug, h('div', { class: 'lib-table__head', 'aria-hidden': 'true' }, h('span', {})))
         const el = heads.get(c.slug)
         el.firstChild.textContent = c.name
         return el
@@ -149,6 +149,7 @@ export function pickPhotos({ title, multiple = false, selected = [], category = 
         const list = store.library().categories.filter(c => !where() || c.slug === where()), all = jobs()
         const groups = list.map(c => ({
           key: c.slug,
+          name: c.name,
           head: where() || list.length < 2 ? null : headFor(c),
           items: itemsOf(c, all, words()),
         })).filter(g => g.items.length)

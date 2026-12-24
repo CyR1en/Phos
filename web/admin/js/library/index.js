@@ -142,7 +142,7 @@ function library(root, params) {
 
   const heads = new Map()
   const head = c => {
-    if (!heads.has(c.slug)) heads.set(c.slug, h('div', { class: 'lib-table__head', role: 'presentation' }, h('a', { href: `#/photos/${encodeURIComponent(c.slug)}`, tabindex: '-1' })))
+    if (!heads.has(c.slug)) heads.set(c.slug, h('div', { class: 'lib-table__head', 'aria-hidden': 'true' }, h('a', { href: `#/photos/${encodeURIComponent(c.slug)}`, tabindex: '-1' })))
     const el = heads.get(c.slug)
     el.firstChild.textContent = c.name
     return el
@@ -151,7 +151,7 @@ function library(root, params) {
   effect(() => {
     const lib = store.library(), all = jobs(), find = words()
     const groups = lib.categories.filter(c => !slug || c.slug === slug)
-      .map(c => ({ key: c.slug, head: slug ? null : head(c), items: itemsOf(c, all, find) })).filter(g => g.items.length)
+      .map(c => ({ key: c.slug, name: c.name, head: slug ? null : head(c), items: itemsOf(c, all, find) })).filter(g => g.items.length)
     table.update(groups)
     empty.hidden = groups.length > 0
     if (!groups.length) untrack(() => empty.replaceChildren(...emptyWords(lib, find)))

@@ -289,7 +289,7 @@ export function moved(list, from, to) {
 }
 
 export const group = (title, ...children) =>
-  h('section', { class: 'ui-group' }, title && h('h3', { class: 'ui-group__title' }, title), ...children)
+  h('section', { class: 'ui-group' }, title && h('h2', { class: 'ui-group__title' }, title), ...children)
 
 // -- Buttons -------------------------------------------------------------------------------------
 
