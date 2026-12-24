@@ -41,8 +41,29 @@ pub fn scan(photos: str, known: phos.Library) -> phos.Library needs { std.sys.Fs
         let c: Option<phos.Category> = (try scan_folder(photos, e.name, known, seen)).ok()
         if move c is .Some(found) { lib.categories.push(move found) }
     }
-    lib.categories.sort_by { a, b => if a.order == b.order { a.slug.cmp(b.slug) } else { a.order.cmp(b.order) } }
+    lib.categories.sort_by { a, b => in_order(a, b) }
     lib
+}
+
+/// Where two have the same place, a folder that is called by a number comes first, and the lower one before the
+/// higher one. After those it goes by the bytes of the names. 1.x had them so too.
+priv fn in_order(a: phos.Category, b: phos.Category) -> std.Ordering {
+    if a.order != b.order { return if a.order < b.order { .Less } else { .Greater } }
+    let (x, y) = (counted(a.slug), counted(b.slug))
+    if x != y { return if x < y { .Less } else { .Greater } }
+    a.slug.cmp(b.slug)
+}
+
+/// The number that a folder is called by, or more than any of those.
+priv fn counted(name: str) -> u64 {
+    let b: [u8] = name
+    if b.is_empty() || b.len() > 9 || (b.len() > 1 && b[0] == '0') { return std.u64.MAX }
+    let n: u64 = 0
+    for c in b {
+        if c < '0' || c > '9' { return std.u64.MAX }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    n
 }
 
 /// Where a photo is in the library that was known before.
@@ -97,7 +118,7 @@ priv fn say(mut c: phos.Category, meta: Node) {
     c.name = text_at(meta, "name")
     if c.name == "" { c.name = titled(c.slug) }
     c.description = text_at(meta, "description")
-    c.order = whole_at(meta, "order", 99)
+    c.order = number_at(meta, "order", 99.0)
     // 1.x offered every category unless its file said otherwise.
     c.offer_service = bool_at(meta, "offer_service", true)
     c.cover = ""
@@ -296,7 +317,7 @@ priv fn aim(mut p: phos.Photo, at: (f64, f64)) {
 priv fn apply_words(mut p: phos.Photo, words: Node) {
     p.title = text_at(words, "title")
     p.description = text_at(words, "description")
-    p.priority = whole_at(words, "hero_priority", 0)
+    p.priority = number_at(words, "hero_priority", 0.0).to_i64()
     p.focus_own = false
     p.focus_x = p.auto_x
     p.focus_y = p.auto_y
@@ -344,7 +365,7 @@ pub struct CategoryWords {
     /// The name of a file in the category, or empty for the first photo.
     pub cover: Option<str> = .None
     pub offer_service: Option<bool> = .None
-    pub order: Option<i64> = .None
+    pub order: Option<f64> = .None
 }
 
 /// What to change about a photo. `.None` leaves what the file says.
@@ -380,7 +401,11 @@ priv fn put_category(mut meta: Node, slug: str, words: CategoryWords) {
         if name != titled(slug) || child(meta, "name") is .Some(_) { put_text(mut meta, "name", name) }
     }
     if words.description is .Some(text) { put_text(mut meta, "description", text) }
-    if words.order is .Some(order) && order != whole_at(meta, "order", 99) { put(mut meta, "order", plain("$order")) }
+    if words.order is .Some(order) && order != number_at(meta, "order", 99.0) {
+        let text = ""
+        std.text.push_f64_trimmed(mut text, order, 6)
+        put(mut meta, "order", plain(text))
+    }
     if words.offer_service is .Some(on) && on != bool_at(meta, "offer_service", true) { put(mut meta, "offer_service", plain("$on")) }
     if words.cover is .Some(file) { put_text(mut meta, "cover", file) }
 }
@@ -392,7 +417,7 @@ priv fn put_photo(mut meta: Node, file: str, words: PhotoWords) {
     let entry = take(mut all, file) ?? empty_map()
     if words.title is .Some(text) { put_text(mut entry, "title", text) }
     if words.description is .Some(text) { put_text(mut entry, "description", text) }
-    if words.priority is .Some(n) && n != whole_at(entry, "hero_priority", 0) { put(mut entry, "hero_priority", plain("$n")) }
+    if words.priority is .Some(n) && n != number_at(entry, "hero_priority", 0.0).to_i64() { put(mut entry, "hero_priority", plain("$n")) }
     if words.focus is .Some(.Own(x, y)) {
         let was = parse_focus(text_at(entry, "focus"))
         if !(was is .Some(at) && at.0 == x && at.1 == y) { put(mut entry, "focus", plain("${percent(x)} ${percent(y)}")) }
@@ -418,17 +443,17 @@ priv fn percent(x: f64) -> str {
 }
 
 /// The place of a category among the others, as its `_meta.yaml` has it now.
-pub fn order_of(photos: str, slug: str) -> i64 needs { std.sys.Fs } fails { phos.Trouble } {
+pub fn order_of(photos: str, slug: str) -> f64 needs { std.sys.Fs } fails { phos.Trouble } {
     match move read_meta(category_dir(photos, slug)?) {
-        .Tree(t) => whole_at(t, "order", 99),
+        .Tree(t) => number_at(t, "order", 99.0),
         .Locked(e) => fail phos.store.trouble(e, "read the _meta.yaml of this category"),
-        _ => 99,
+        _ => 99.0,
     }
 }
 
 /// Makes the folder and its `_meta.yaml`, and returns the slug, which comes from `name`, is unique and none of
 /// `kept`.
-pub fn create_category(photos: str, name: str, order: i64, kept: Set<str>) -> str needs { std.sys.Fs } fails { phos.Trouble } {
+pub fn create_category(photos: str, name: str, order: f64, kept: Set<str>) -> str needs { std.sys.Fs } fails { phos.Trouble } {
     let title = tidy(name)
     if title == "" { fail phos.Trouble { message: "Give the category a name." } }
     let stem = slugify(title)
@@ -1196,9 +1221,15 @@ priv fn is_plain_name(s: str) -> bool {
     true
 }
 
-/// Leaves out what network drives and archives put next to real folders.
+/// What network drives, archives and systems put next to real folders.
+const NOT_FOLDERS: [str; 10] = [
+    "@eaDir", "@tmp", "#recycle", "#snapshot", "@Recycle", "@Recently-Snapshot", "$$RECYCLE.BIN", "System Volume Information",
+    "lost+found", "__MACOSX",
+]
+
 priv fn is_folder_name(s: str) -> bool {
-    is_plain_name(s) && !s.starts_with("@") && !s.starts_with("#") && s != "lost+found" && s != "__MACOSX"
+    for name in NOT_FOLDERS { if s == name { return false } }
+    is_plain_name(s)
 }
 
 priv fn is_photo_name(s: str) -> bool { is_plain_name(s) && has_photo_extension(s) }
@@ -1209,14 +1240,17 @@ pub fn is_unread(file: str) -> bool {
     low.ends_with(".avif") || low.ends_with(".tiff") || low.ends_with(".bmp")
 }
 
-/// All of those below `photos`, as `folder/file`.
-pub fn unread(photos: str) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = []
-    let folders: Vec<std.sys.DirEntry> = std.sys.Fs.list(photos) catch { std.sys.IoError { .. } => return out }
-    for f in folders {
-        if !(f.kind is .Dir) || !is_folder_name(f.name) { continue }
-        let files: Vec<std.sys.DirEntry> = std.sys.Fs.list(std.path.join(photos, f.name)) catch { std.sys.IoError { .. } => continue }
-        for e in files { if e.kind is .File && is_plain_name(e.name) && is_unread(e.name) { out.push("${f.name}/${e.name}") } }
+/// `lib` with all of those as well. They have no `key`.
+pub fn with_unread(photos: str, lib: phos.Library) -> phos.Library needs { std.sys.Fs } {
+    let out = lib.clone()
+    for c in mut out.categories {
+        let dir = std.path.join(photos, c.slug)
+        let files: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => continue }
+        for e in files {
+            if !(e.kind is .File) || !is_plain_name(e.name) || !is_unread(e.name) { continue }
+            let st: std.sys.Stat = std.sys.Fs.stat(std.path.join(dir, e.name)) catch { std.sys.IoError { .. } => continue }
+            c.photos.push(phos.Photo { id: "${c.slug}/${e.name}", category: c.slug.clone(), file: e.name.clone(), source_bytes: st.len, source_mtime: st.modified.ns })
+        }
     }
     out
 }
@@ -1627,12 +1661,9 @@ priv fn text_at(n: Node, key: str) -> str {
     }
 }
 
-priv fn whole_at(n: Node, key: str, fallback: i64) -> i64 {
-    let t = text_at(n, key).trim()
-    if t == "" { return fallback }
-    if (try std.num.parse_i64(t)).ok() is .Some(x) { return x }
-    let f: f64 = std.num.parse_f64(t) ?? std.f64.NAN
-    if f.is_nan() { fallback } else { f.to_i64() }
+priv fn number_at(n: Node, key: str, fallback: f64) -> f64 {
+    let x: f64 = std.num.parse_f64(text_at(n, key).trim()) ?? std.f64.NAN
+    if x.is_finite() { x } else { fallback }
 }
 
 priv fn bool_at(n: Node, key: str, fallback: bool) -> bool {

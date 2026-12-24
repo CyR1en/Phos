@@ -798,7 +798,7 @@ priv fn take_notice(app: phos.server.App, was: phos.Library, now: phos.Library) 
 /// Gives what a site from 1.x shows its place as soon as it is there. Call with the desk held.
 priv fn look_out(app: phos.server.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let (journal, lib) = Shared.with_mutex(app.state, { mut s => (s.journal.clone(), s.library.clone()) })
-    if phos.server.find_waiting(app.config.photos, mut journal, lib) { adopt(app, journal) }
+    if phos.server.find_waiting(app.config, mut journal, lib) { adopt(app, journal) }
 }
 
 /// Reads some folders again, for example after a photo came or went. True when somebody had changed them by
@@ -889,9 +889,9 @@ priv fn add_category(app: phos.server.App, wish: NewCategory) -> CategoryBody ne
     let name = named(.Some(wish.name.clone()))? ?? ""
     Shared.with_mutex(app.desk, { mut _d => {
         // New categories go last.
-        let last: i64 = 0
-        Shared.with_mutex(app.state, { mut s => { for c in s.library.categories { if c.order < 100000 { last = std.num.max(last, c.order) } } } })
-        let slug = phos.library.create_category(app.config.photos, name, last + 1, kept_folders(app)?)?
+        let last: f64 = 0.0
+        Shared.with_mutex(app.state, { mut s => { for c in s.library.categories { if c.order < 100_000.0 { last = last.max(c.order.floor()) } } } })
+        let slug = phos.library.create_category(app.config.photos, name, last + 1.0, kept_folders(app)?)?
         let made = phos.library.scan_category(app.config.photos, slug, phos.Library {})?
         Shared.with_mutex(app.state, { mut s => {
             s.library.categories.push(made.clone())
@@ -918,12 +918,12 @@ priv fn order(app: phos.server.App, wish: Order, at: Option<i64> = .None) -> Lib
         }
         for c in lib.categories { if !sorted.contains(c.slug) { sorted.push(c.slug.clone()) } }
         // As the files have it now, because somebody may have changed one by hand.
-        let was: Vec<i64> = []
+        let was: Vec<f64> = []
         for slug in sorted { was.push(phos.library.order_of(photos, slug)?) }
         let moved = Shared.with_mutex(app.state, { mut s => phos.moves.last(s.journal) })
-        phos.store.save_places(dir, phos.store.Places { moved, places: [phos.store.Place { slug: sorted[i].clone(), place: i.to_i64() + 1 } for i in 0..sorted.len()] })?
+        phos.store.save_places(dir, phos.store.Places { moved, places: [phos.store.Place { slug: sorted[i].clone(), place: i.to_f64() + 1.0 } for i in 0..sorted.len()] })?
         for i in 0..sorted.len() {
-            let place = i.to_i64() + 1
+            let place = i.to_f64() + 1.0
             if was[i] == place { continue }
             phos.library.edit_category(photos, sorted[i], phos.library.CategoryWords { order: .Some(place) }) catch {
                 why => {
@@ -937,9 +937,9 @@ priv fn order(app: phos.server.App, wish: Order, at: Option<i64> = .None) -> Lib
         Shared.with_mutex(app.state, { mut s => {
             // Only the order: photos may have finished developing since `lib` was read.
             for c in mut s.library.categories {
-                for i in 0..sorted.len() { if sorted[i] == c.slug { c.order = i.to_i64() + 1 } }
+                for i in 0..sorted.len() { if sorted[i] == c.slug { c.order = i.to_f64() + 1.0 } }
             }
-            s.library.categories.sort_by { a, b => a.order.cmp(b.order) }
+            s.library.categories.sort_by { a, b => if a.order < b.order { .Less } else if a.order > b.order { .Greater } else { .Equal } }
             s.library_changed()
         } })
     } })
@@ -948,7 +948,7 @@ priv fn order(app: phos.server.App, wish: Order, at: Option<i64> = .None) -> Lib
 
 /// Goes back to the order before, in which the categories `sorted` had the places `was`. Only the first `n` have others
 /// by now.
-priv fn put_back(app: phos.server.App, moved: i64, sorted: Vec<str>, was: Vec<i64>, n: u64) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn put_back(app: phos.server.App, moved: i64, sorted: Vec<str>, was: Vec<f64>, n: u64) needs { std.sys.Fs, std.sys.Stdio } {
     try {
         phos.store.save_places(app.config.dir, phos.store.Places { moved, places: [phos.store.Place { slug: sorted[i].clone(), place: was[i] } for i in 0..n] })?
         for i in 0..n { phos.library.edit_category(app.config.photos, sorted[i], phos.library.CategoryWords { order: .Some(was[i]) })? }

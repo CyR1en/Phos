@@ -192,27 +192,53 @@ test "opening the store imports once and remembers" {
     }
 }
 
-/// Categories with photos: `folder: a b` for each.
+/// Categories with photos: `folder:a b` for each. Without an ending they are JPEGs. `a=120@7` is 120 bytes long and was
+/// written in the second 7.
 priv fn shelf(rows: [str]) -> phos.Library {
     let lib = phos.Library {}
     for row in rows {
         let parts = row.split(":")
         let c = phos.Category { slug: parts.get_cloned(0) ?? "" }
-        for file in (parts.get_cloned(1) ?? "").split(" ") {
-            if file != "" { c.photos.push(phos.Photo { id: "${c.slug}/$file.jpg", category: c.slug.clone(), file: "$file.jpg", key: "k$file", widths: [480, 800] }) }
+        for one in (parts.get_cloned(1) ?? "").split(" ") {
+            if one == "" { continue }
+            let marks = one.replace("@", "=").split("=")
+            let file = marks[0].clone()
+            let name = if file.ends_with(".tiff") || file.ends_with(".avif") || file.ends_with(".png") { file.clone() } else { "$file.jpg" }
+            c.photos.push(phos.Photo {
+                id: "${c.slug}/$name", category: c.slug.clone(), file: name, key: if phos.library.is_unread(name) { "" } else { "k$file" }, widths: [480, 800],
+                source_bytes: std.num.parse_u64(marks.get_cloned(1) ?? "") ?? 0, source_mtime: (std.num.parse_i64(marks.get_cloned(2) ?? "") ?? 0) * 1_000_000_000,
+            })
         }
         lib.categories.push(move c)
     }
     lib
 }
 
+/// The list that 1.x would have written of `lib` in the second `written`. All its photos look like `tiny`.
+priv fn list_of(lib: phos.Library, written: i64 = 100, tiny: str = "") -> Shown {
+    let out = Shown { written: written * 1_000_000_000 }
+    for c in lib.categories {
+        let all: Vec<Listed> = [Listed { file: p.file.clone(), bytes: p.source_bytes, time: p.source_mtime, ratio: 1.5, tiny: tiny.clone() } for p in c.photos]
+        out.folders.insert(old_slug(c.slug), move all)
+    }
+    out
+}
+
+priv fn unread_in(lib: phos.Library) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in lib.categories { for p in c.photos { if phos.library.is_unread(p.file) { out.push(p.id.clone()) } } }
+    out
+}
+
 /// What the start does with a site from 1.x. Returns the lines for the log.
-priv fn take_in(mut s: phos.Site, mut j: phos.moves.Journal, lib: phos.Library) -> Vec<str> {
-    learn_names(mut j, lib)
-    let lines = match_names(mut s, mut j, lib)
-    for one in find_waiting(mut j, lib, 1) { lines.push(one.clone()) }
+priv fn take_in(mut s: phos.Site, mut j: phos.moves.Journal, lib: phos.Library, list: Shown = Shown {}) -> Vec<str> {
+    learn_names(mut j, lib, list)
+    let lines = match_names(mut s, mut j, lib, list)
+    for one in find_waiting(mut j, lib, 1, list) { lines.push(one.clone()) }
     let _any = phos.moves.catch_up(mut s, j)
-    for one in open_ends(s, lib, []) { lines.push(one.clone()) }
+    let done = unread_in(lib)
+    for w in j.waiting { done.retain { id => id != w.name } }
+    for one in open_ends(s, lib, done, j) { lines.push(one.clone()) }
     lines
 }
 
@@ -259,7 +285,8 @@ test "what turns up after the import finds its places in every document" {
         let version = old.clone()
         let lines = take_in(mut version, mut j, shelf(shelves))
         assert hanging(version) == "street-photos/a.jpg street-photos/b.jpg cars/c.jpg | street-photos"
-        assert lines.len() == 1 && lines[0].starts_with("3 photos of the 1.x site are not in the photos folder")
+        assert lines.len() == 2 && lines[1].starts_with("3 photos of the 1.x site are not in the photos folder")
+        assert lines[0].contains(if shelves.is_empty() { "check PHOTOS_PATH" } else { "No folder here has the photos of this category of the 1.x site: \"street-photos\"." })
         assert version.moved == 0 && !j.waiting.is_empty()
         assert find_waiting(mut j, shelf(shelves), 40).is_empty()
         let late = shelf(["other:x", "cars:c", "Street Photos:a b"])
@@ -285,14 +312,17 @@ test "a photo saved in another format takes the places of the old one" {
     assert lines[0] == "Where the 1.x site showed wedding/c.avif, there is wedding/c.jpg now."
     // Only the one that has to be converted is waited for. The others come back as what they were.
     assert j.waiting.len() == 1 && j.waiting[0].name == "wedding/a.tiff"
-    let told = open_ends(s, lib, ["wedding/a.tiff"])
+    let all = shelf(["wedding:b c a.tiff"])
+    let told = open_ends(s, all)
     assert told.len() == 2 && told[0].contains("wedding/b.webp, wedding/d.png, wedding/a.jpg") && !told[0].contains("tiff")
-    assert told[1].contains("cannot read: wedding/a.tiff.") && told[1].contains("such as \"wedding/a.jpg\"")
-    assert open_ends(s, lib, ["wedding/a.tiff"], ["wedding/a.tiff"]) == [told[0].clone()]
-    // The site showed `a.jpg` beside `a.tiff`, so it is no copy of that one.
-    let said = find_waiting(mut j, shelf(["wedding:a b c d"]), 50)
-    assert said.len() == 1 && said[0].contains("showed as wedding/a.tiff") && j.waiting.is_empty()
+    // `a.jpg` is another photo, though it is away.
+    assert told[1].contains("cannot read: wedding/a.tiff.") && told[1].contains("such as \"wedding/a.png\"")
+    assert open_ends(s, all, ["wedding/a.tiff"]) == [told[0].clone()]
+    // The site showed `a.jpg` beside `a.tiff`, so it is no copy of that one. That still waits for its own.
+    assert find_waiting(mut j, shelf(["wedding:a b c d a.tiff"]), 50).is_empty() && j.waiting.len() == 1
     assert !phos.moves.catch_up(mut s, j) && hanging(s) == "wedding/a.tiff wedding/b.webp wedding/c.jpg wedding/d.png wedding/a.jpg |"
+    assert find_waiting(mut j, shelf(["wedding:a a.png b c d a.tiff"]), 60) == ["Where the 1.x site showed wedding/a.tiff, there is wedding/a.png now."] && j.waiting.is_empty()
+    assert phos.moves.catch_up(mut s, j) && hanging(s) == "wedding/a.png wedding/b.webp wedding/c.jpg wedding/d.png wedding/a.jpg |"
 }
 
 test "references follow folders whose names 1.x had changed" {
@@ -312,7 +342,8 @@ test "references follow folders whose names 1.x had changed" {
     assert s.home.scenes[0].mobile[0].photo == "Street Photos/a.jpg" && s.home.scenes[0].mobile[0].x == 3.0
     assert s.home.words.items[0].photo == "Street Photos/a.jpg"
     assert s.moved == 0
-    assert lines.len() == 1 && lines[0].starts_with("3 photos of the 1.x site are not in the photos folder: gone/e.jpg, odd, Été 2024/later.jpg.")
+    assert lines.len() == 3 && lines[2].starts_with("3 photos of the 1.x site are not in the photos folder: gone/e.jpg, odd, Été 2024/later.jpg.")
+    assert lines[0].starts_with("The 1.x site called the folders Cars, cars the same, so it showed only one of them.") && lines[1].contains("1.x site: \"gone\"")
 }
 
 test "where two folders fit, only the one that has the photo is taken" {
@@ -323,7 +354,7 @@ test "where two folders fit, only the one that has the photo is taken" {
     let lines = take_in(mut s, mut phos.moves.Journal {}, lib)
     assert std.text.join(s.home.hero.photos, " ") == "Street Photos/a.jpg street_photos/b.jpg street-photos/both.jpg street-photos/none.jpg"
     assert s.home.collections.items[0].slug == "street-photos"
-    assert lines.len() == 2 && lines[0].contains("more than one folder could be meant: Street Photos, street_photos.")
+    assert lines.len() == 3 && lines[0].contains("more than one folder could be meant: Street Photos, street_photos.")
 }
 
 test "photo ids and the addresses of 1.x" {
@@ -358,9 +389,11 @@ test "addresses of 1.x find their folder and their photo" {
     let lib = shelf(["Street Photos:a b.c", "wedding:x", "Two:1", "two:2"])
     let j = phos.moves.Journal {}
     learn_names(mut j, lib)
-    assert folder_named(lib, "street-photos") is .Some(f) && f == "Street Photos"
-    assert folder_named(lib, "two") is .Some(f) && f == "two"
-    assert folder_named(lib, "nope") is .None && folder_named(lib, "") is .None
+    for one in [phos.moves.Journal {}, j.clone()] {
+        assert folder_named(lib, one, "street-photos") is .Some(f) && f == "Street Photos"
+        assert folder_named(lib, one, "two") is .Some(f) && f == "two"
+        assert folder_named(lib, one, "nope") is .None && folder_named(lib, one, "") is .None
+    }
     assert photo_at(lib, j, "/photos/full/street-photos/a.jpg") is .Some(p) && p.key == "ka"
     assert photo_at(lib, j, "/photos/thumbs/street-photos/b.c.webp") is .Some(p) && p.key == "kb.c"
     assert photo_at(lib, j, "/photos/wedding/x.jpg") is .Some(p) && p.key == "kx"
@@ -535,7 +568,7 @@ test "a photo is only taken for a converted one when it can be nothing else" {
     // Taking one away makes nobody any wiser, and a photo that moves in was something else before.
     happened(mut j, 20, "cars/e.jpg", "Street Photos/e.jpg")
     let later = shelf(["Street Photos:b c d e", "cars:"])
-    assert find_waiting(mut j, later, 30).len() == 1 && j.waiting.is_empty()
+    assert find_waiting(mut j, later, 30).is_empty() && j.waiting.len() == 1
     assert !phos.moves.catch_up(mut s, j) && hanging(s) == want
     let again = old.clone()
     let _lines = take_in(mut again, mut j, later)
@@ -587,6 +620,160 @@ test "two folders that 1.x called the same are told apart only where that is cer
         let again = old.clone()
         let _more = take_in(mut again, mut j, shelf(["new_york:both other", "Cars:both only", "cars:both"]))
         assert hanging(again) == "new_york/other.jpg cars/both.jpg Cars/only.jpg | cars"
+    }
+}
+
+test "the list of 1.x says which folder it showed" {
+    // It went by the bytes of their names and showed the last one, whatever the others are called.
+    let shown = shelf(["new_york:both=10@1 best=20@1", "street_photos:a=30@1 b=40@1"])
+    let list = list_of(shown)
+    let others = shelf(["new-york:both=11@2 draft=21@2", "Street Photos:a=31@2 b=41@2"])
+    let old = hung("new-york/both.jpg new-york/best.jpg new-york/draft.jpg street-photos/a.jpg street-photos/b.jpg", "new-york street-photos")
+    let want = "new_york/both.jpg new_york/best.jpg new_york/draft.jpg street_photos/a.jpg street_photos/b.jpg | new_york street_photos"
+    let all = shown.clone()
+    for c in others.categories { all.categories.push(c.clone()) }
+    let j = phos.moves.Journal {}
+    let s = old.clone()
+    let lines = take_in(mut s, mut j, all, list)
+    assert hanging(s) == want
+    assert lines.len() == 3 && lines[0].contains("the folders new_york, new-york the same") && lines[1].contains("the folders street_photos, Street Photos the same") && lines[2].contains("folder: new_york/draft.jpg.")
+    assert folder_named(all, j, "new-york") is .Some(f) && f == "new_york"
+    assert photo_at(all, j, "/photos/full/new-york/both.jpg") is .Some(p) && p.id == "new_york/both.jpg"
+    assert photo_at(all, j, "/photos/full/new-york/draft.jpg") is .None
+    // The right ones are away. Nothing is taken from the others, not even by a later import. One of them has the name
+    // that 1.x used, so nobody can say what a document means by it.
+    let k = phos.moves.Journal {}
+    let t = old.clone()
+    let said = take_in(mut t, mut k, others, list)
+    assert hanging(t) == "street-photos/a.jpg street-photos/b.jpg | street-photos"
+    assert said[0].contains("showed as new-york/both.jpg, new-york/best.jpg, new-york/draft.jpg, new-york, so nothing was taken")
+    assert folder_named(others, k, "new-york") is .None && photo_at(others, k, "/photos/full/new-york/both.jpg") is .None
+    let again = old.clone()
+    let _more = take_in(mut again, mut k, others, list)
+    assert hanging(again) == hanging(t) && find_waiting(mut k, others, 40, list).is_empty()
+    let found = find_waiting(mut k, all, 50, list)
+    assert found == ["The category \"street-photos\" of the 1.x site is the folder \"street_photos\"."]
+    assert phos.moves.catch_up(mut t, k) && hanging(t) == "street_photos/a.jpg street_photos/b.jpg | street_photos"
+    assert photo_at(all, k, "/photos/thumbs/street-photos/a.webp") is .Some(p) && p.id == "street_photos/a.jpg"
+}
+
+test "a folder is known again by its photos, also when they were copied or saved again" {
+    let list = list_of(shelf(["cars:a=10@1 b=20@2 c.tiff=90@3"]))
+    let old = hung("cars/a.jpg", "")
+    for (there, known) in [
+        ("cars:a=10@50 b=20@50", true),               // copied without their times
+        ("cars:a=11@1 b=21@2", true),                 // saved again with their times
+        ("cars:a=11@200 b=21@200 new=5@200", true),   // saved again after the list
+        ("cars:a=11@50 b=20@2 more=9@4", true),       // one was changed, and one is new
+        ("cars:a=11@50 b=21@50", false),              // other photos that were there all the time
+        ("cars:x=7@50", false), ("cars:", false), ("Cars!:a=11@50 b=21@50", false),
+    ] {
+        let j = phos.moves.Journal {}
+        let s = old.clone()
+        let lib = shelf([there.clone()])
+        let _lines = take_in(mut s, mut j, lib, list)
+        assert "$there ${photo_at(lib, j, "/photos/full/cars/a.jpg") is .Some(_)}" == "$there $known"
+        assert "$there ${hanging(s)}" == "$there ${if known || !there.starts_with("cars:") { "cars/a.jpg |" } else { " |" }}"
+        // Nobody else gets the names that it had, whether they are there or not.
+        let kept = phos.moves.known_to_1x(j)
+        assert "$there ${kept[0].files.len()}" == "$there 3" && (kept[0].to == "cars/" || !known)
+    }
+}
+
+test "the list of 1.x says whether a photo is a copy of another one" {
+    let one = "data:image/webp;base64,UklGRmYAAABXRUJQVlA4IFoAAAAQBACdASoUAA0APxF2sVAsJ6SisAgBgCIJbACdMoR3ACkPV65potAAAAD+nVjfrw0rFVOrxTr4SZd8lXlzTFI0sEZxPdPPZXkmXE7Q/G6x8EgnJn9608AAAAA="
+    let copy = "data:image/webp;base64,UklGRmQAAABXRUJQVlA4IFgAAAAQBACdASoUAA0APxF2sVAsJ6SisAgBgCIJbACdMoR3ACkPV65aC34AAAD+nVjfrw0rFVOrxTr4SZd8lXlzTFI0sEZxPdPPZXkmXE7Q/G6MKkqHVk2WiIQA"
+    let other = "data:image/webp;base64,UklGRmQAAABXRUJQVlA4IFgAAADwAwCdASoUAA0APxF4slEsJ6SisAgBgCIJbACdACFw0kniTsDcsIgAAP65BS4sldFxTPPLhrv1l3KPFTF3I0YE7/gouHUHaQUPrCBrJnqqM8Evna1UwAAA"
+    let first = Listed { ratio: 1.5, tiny: one.clone() }
+    for (ratio, tiny, same) in [(1.5f64, copy.clone(), true), (1.52, copy.clone(), true), (1.0, copy.clone(), false), (1.5, other.clone(), false)] {
+        assert same_picture(first, Listed { ratio, tiny: tiny.clone() }) == same
+    }
+    for no in ["", "data:image/webp;base64,", "data:image/webp;base64,%%%", "data:image/webp;base64,UklGRg=="] {
+        assert !same_picture(Listed { ratio: 1.5, tiny: no.clone() }, Listed { ratio: 1.5, tiny: no.clone() })
+    }
+    let lib = shelf(["sea:harbour.tiff=9@1 harbour.png=8@2 rest=7@3"])
+    let old = hung("sea/harbour.tiff sea/rest.jpg", "")
+    for (tiny, same) in [(copy, true), (other, false)] {
+        let list = list_of(lib, 100, one)
+        let all = list.folders.get_cloned("sea") ?? []
+        all[1].tiny = tiny.clone()
+        list.folders.insert("sea", move all)
+        let j = phos.moves.Journal {}
+        let s = old.clone()
+        let lines = take_in(mut s, mut j, lib, list)
+        if same {
+            // Somebody saved it while 1.x was running, and that showed both.
+            assert lines.is_empty() && hanging(s) == "sea/harbour.png sea/rest.jpg |" && j.waiting.is_empty()
+            assert photo_at(lib, j, "/photos/thumbs/sea/harbour.webp") is .Some(p) && p.id == "sea/harbour.png"
+            continue
+        }
+        assert hanging(s) == "sea/harbour.tiff sea/rest.jpg |" && lines.len() == 1 && lines[0].contains("such as \"sea/harbour.jpg\"")
+        assert photo_at(lib, j, "/photos/full/sea/harbour.tiff") is .None && photo_at(lib, j, "/photos/thumbs/sea/harbour.webp") is .None
+        assert find_waiting(mut j, shelf(["sea:harbour.tiff=9@1 harbour.png=8@2 harbour=6@200 rest=7@3"]), 50, list).len() == 1
+        assert phos.moves.catch_up(mut s, j) && hanging(s) == "sea/harbour.jpg sea/rest.jpg |"
+    }
+}
+
+test "folders that are all away at the first import are found when they are there" {
+    let lib = shelf(["Street Photos:a=1@1 b=2@1", "cars:x=3@1 y=4@1", "写真:n=5@1", "İstanbul:i=6@1", "\u{212a}elvin:k=7@1"])
+    let old = hung("street-photos/a.jpg", "")
+    for list in [list_of(lib), Shown {}] {
+        let j = phos.moves.Journal {}
+        let s = old.clone()
+        let _lines = take_in(mut s, mut j, shelf([]), list)
+        assert find_waiting(mut j, shelf([]), 5, list).is_empty()
+        // Written down and read again, as at the next start.
+        j = std.json.decode<phos.moves.Journal>(std.json.encode(j))?
+        assert find_waiting(mut j, lib, 9, list).contains("The category \"street-photos\" of the 1.x site is the folder \"Street Photos\".") && j.waiting.is_empty()
+        assert phos.moves.catch_up(mut s, j) && hanging(s) == "Street Photos/a.jpg |"
+        for (at, id) in [("street-photos/b", "Street Photos/b"), ("cars/x", "cars/x"), ("cars/y", "cars/y"), ("/n", "写真/n"), ("i-stanbul/i", "İstanbul/i"), ("kelvin/k", "\u{212a}elvin/k")] {
+            assert "$at ${(photo_at(lib, j, "/photos/full/$at.jpg") ?? phos.Photo {}).id}" == "$at $id.jpg"
+        }
+    }
+}
+
+test "a biography of 1.x reads the same in Markdown" {
+    for (plain, now) in [
+        ("I was born in Oslo.\n\nRates: 5 * 3 = 15 * 1, a_b_c & [sic] \"yes\" (1).", "I was born in Oslo.\n\nRates: 5 * 3 = 15 * 1, a_b_c & [sic] \"yes\" (1)."),
+        ("    Set in.\r\n \r\n\r\n2019. That is when\n   I left *everything* behind.  \nSo.", "Set in.\n\n2019\\. That is when\nI left \\*everything\\* behind.\nSo."),
+        ("- one\n- two", "\\- one\n\\- two"), ("# Me\n===", "\\# Me\n\\==="), ("> said\n\n1) first", "\\> said\n\n1\\) first"), ("---", "\\---"),
+        ("[me]: https://example.com\n\n[me] and [this](https://example.com)", "[me\\]: https://example.com\n\n[me\\] and [this\\](https://example.com)"),
+        ("a\\*b &amp; `x` ~~y~~ <b>", "a\\\\*b \\&amp; \\`x\\` \\~\\~y\\~\\~ <b>"), ("| a | b |\n|---|---|\n| 1 | 2 |", "\\| a \\| b \\|\n\\|---\\|---\\|\n\\| 1 \\| 2 \\|"),
+        ("", ""), (" \n ", ""),
+    ] {
+        assert as_markdown(plain) == now
+        // Every paragraph is one, with the same words and nothing else in it.
+        let paragraphs: Vec<str> = [one.trim().clone() for one in plain.replace("\r\n", "\n").replace("\n \n", "\n\n").split("\n\n") if one.trim() != ""]
+        let html = read_as(as_markdown(plain))
+        assert html.split("<p>").len() == paragraphs.len() + 1 && html.split("<").len() == paragraphs.len() * 2 + 1
+        let words = html.replace("<p>", "").replace("</p>", "").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+        assert std.text.join(words.split_whitespace(), " ") == std.text.join(plain.split_whitespace(), " ")
+    }
+}
+
+test "quotes that an early site showed are still shown" {
+    for (words, on) in [("{\"testimonials\":[{\"quote\":\"Mine\"}]}", true), ("{\"enabled\":false,\"testimonials\":[{\"quote\":\"Mine\"}]}", false), ("{\"testimonials\":[]}", false), ("{}", false)] {
+        let home = phos.Home {}
+        home_of(mut home, std.json.Value.parse("{\"testimonials\":$words}")?)
+        for s in home.sections { if s.kind == "words" { assert s.enabled == on } }
+    }
+}
+
+test "the list of 1.x is read as that wrote it" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-legacy")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        assert read_list(t.path()).folders.len() == 0
+        for damaged in ["", "{", "[]", "{\"files\":7}", "{\"files\":{\"none\":{}}}"] {
+            std.sys.write_text(std.path.join(t.path(), "photos-cache.json"), damaged)?
+            assert read_list(t.path()).folders.len() == 0
+        }
+        std.sys.write_text(std.path.join(t.path(), "photos-cache.json"), r#"{"version":2,"files":{"/n.jpg":{},"cars/a b.jpg":{"mtimeMs":1792897043531.4194,"size":546026,"width":3000,"height":2000,"blur":"data:x"},"cars/c.jpg":{"mtimeMs":"x","size":-1}}}"#)?
+        let list = read_list(t.path())
+        let cars = list.folders.get_cloned("cars") ?? []
+        assert list.written > 0 && list.folders.len() == 2 && (list.folders.get_cloned("") ?? []).len() == 1 && cars.len() == 2
+        assert cars[0].file == "a b.jpg" && cars[0].bytes == 546026 && cars[0].ratio == 1.5 && cars[0].tiny == "data:x" && (cars[0].time - 1792897043531419400).abs() < 1_000
+        assert cars[1].bytes == 0 && cars[1].time == 0 && cars[1].ratio == 0.0
     }
 }
 

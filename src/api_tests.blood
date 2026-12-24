@@ -720,7 +720,7 @@ test "a category gets its place when it is back" {
         let _dogs = add_category(first, NewCategory { name: "Dogs" })?
         let _sorted = order(first, Order { slugs: ["cars", "dogs", "wedding"] })?
         // A stop came before any of the new places was written down, and then a folder is away.
-        let places = [phos.store.Place { slug: "wedding", place: 1 }, phos.store.Place { slug: "dogs", place: 2 }, phos.store.Place { slug: "cars", place: 3 }]
+        let places = [phos.store.Place { slug: "wedding", place: 1.0 }, phos.store.Place { slug: "dogs", place: 2.0 }, phos.store.Place { slug: "cars", place: 3.0 }]
         phos.store.save_places("/config", phos.store.Places { places: places.to_vec() })?
         std.sys.Fs.rename("/photos/wedding", "/photos/.away")?
         let app = start()?

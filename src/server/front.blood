@@ -113,25 +113,31 @@ priv fn visit(app: App, req: http.Request) -> http.Response needs { std.sys.Cloc
     if path.starts_with("/admin/") { return admin(app, path) }
     if path == "/favicon.svg" || path == "/logo.svg" { return brand(app, req, path) }
     if path == "/robots.txt" || path == "/sitemap.xml" { return feed(app, req, path) }
+    // Search engines still ask for the two that 1.x had.
+    if path == "/sitemap-index.xml" || path == "/sitemap-0.xml" { return redirect(308, "/sitemap.xml") }
     let cat = query(req, "cat")
     let preview = query(req, "preview") == "draft" && phos.api.signed_in(app, req)
+    // A server of files, such as the one in front of 1.x, takes doubled slashes for one, needs none at the end, and
+    // knows the file that a page is in.
+    let plain = plainly(path)
+    let there = if plain.ends_with("/") { plain.clone() } else { "$plain/" }
     // A new gallery in the draft has its address already.
     let (away, real) = Shared.with_mutex(app.state, { mut s => {
-        if preview && s.draft is .Some(d) { (old_address(path, cat, d, s.library, s.journal), is_page("$path/", d, s.library)) }
-        else { (old_address(path, cat, s.live, s.library, s.journal), is_page("$path/", s.live, s.library)) }
+        let site = if preview && s.draft is .Some(d) { d } else { s.live }
+        // 1.x had folders without a name, whose photos had doubled slashes in their address.
+        let away: Option<str> = if path.starts_with("/photos/") { old_address(path, cat, site, s.library, s.journal) } else { .None }
+        if away is .None { away = old_address(plain, cat, site, s.library, s.journal) }
+        (away, is_page(there, site, s.library))
     } })
+    let rest = std.text.from_utf8_lossy(req.query())
     if away is .Some(now) {
         // A photo can be moved or replaced at any time, so no browser may remember where it was.
-        return redirect(if now.starts_with("/p/") { 302 } else { 308 }, with_rest(now, std.text.from_utf8_lossy(req.query())))
+        return redirect(if now.starts_with("/p/") { 302 } else { 308 }, with_rest(now, rest))
     }
     let wish = Wish { path: path.clone(), cat: move cat, sent: query(req, "sent") == "1", preview }
-    if !path.ends_with("/") {
-        let there = "$path/"
-        if real {
-            // `is_page` only knows plain paths, so this can never point at another site.
-            let rest = std.text.from_utf8_lossy(req.query())
-            return redirect(308, if rest == "" { "${encoded(there)}" } else { "${encoded(there)}?$rest" })
-        }
+    if there != path {
+        // `is_page` only knows plain paths, so this can never point at another site.
+        if real { return redirect(308, if rest == "" { encoded(there) } else { "${encoded(there)}?$rest" }) }
         wish.path = "/404/"
     }
     let (status, file) = page(app, wish)
@@ -141,16 +147,24 @@ priv fn visit(app: App, req: http.Request) -> http.Response needs { std.sys.Cloc
     file.reply(req, status, REVALIDATE)
 }
 
+/// `path` with single slashes, and without the name of the file that a page is in.
+priv fn plainly(path: str) -> str {
+    let out = path.clone()
+    while out.contains("//") { out = out.replace("//", "/") }
+    if out.ends_with("/index.html") { out[0..out.len() - 10].clone() } else { out }
+}
+
 /// Where an address of Phos 1.x leads today, encoded, or nothing when it is not one. The galleries moved,
 /// some of them had an address that is none here, folders are called by their own names now, and photos have
 /// other addresses. `journal` says where a photo went since 1.x showed it.
 pub fn old_address(path: str, cat: str, site: phos.Site, lib: phos.Library, journal: phos.moves.Journal) -> Option<str> {
-    if path == "/portfolio" || path == "/portfolio/" {
-        return .Some(if cat == "" { "/galleries/" } else { phos.view.category_href(phos.legacy.folder_named(lib, cat) ?? cat) })
+    if path == "/portfolio" || path == "/portfolio/" || path == "/photo/all" || path == "/photo/all/" {
+        return .Some(if cat != "" { phos.view.category_href(phos.legacy.folder_named(lib, journal, cat) ?? cat) } else if path.starts_with("/photo/") { "/photos/all/" } else { "/galleries/" })
     }
     if path == "/photos/all" || path == "/photos/all/" {
-        let .Some(folder) = phos.legacy.folder_named(lib, cat) else { return .None }
-        return if folder == cat { .None } else { .Some(phos.view.category_href(folder)) }
+        if phos.view.category(lib, cat) is .Some(_) { return .None }
+        let .Some(folder) = phos.legacy.folder_named(lib, journal, cat) else { return .None }
+        return .Some(phos.view.category_href(folder))
     }
     if path.starts_with("/photos/") {
         let .Some(p) = phos.legacy.photo_at(lib, journal, path) else { return .None }
@@ -161,7 +175,7 @@ pub fn old_address(path: str, cat: str, site: phos.Site, lib: phos.Library, jour
     if slug == "" || slug.contains("/") { return .None }
     let known = is_page("/galleries/$slug/", site, lib)
     if !known && phos.store.now_at(site, slug) is .Some(now) { return .Some(phos.view.gallery_href(now)) }
-    if !known && phos.legacy.folder_named(lib, slug) is .Some(folder) { return .Some(phos.view.album_href(site, folder)) }
+    if !known && phos.legacy.folder_named(lib, journal, slug) is .Some(folder) { return .Some(phos.view.album_href(site, folder)) }
     if old != "" { .Some(phos.view.gallery_href(slug)) } else { .None }
 }
 

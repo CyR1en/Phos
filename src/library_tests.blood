@@ -55,7 +55,7 @@ test "scan reads folders, words and files" {
         assert lib.recipe == phos.develop.RECIPE
         assert lib.categories.len() == 2
         let w = lib.categories[0].clone()
-        assert w.slug == "wedding" && w.name == "Wedding Photography" && w.order == 1
+        assert w.slug == "wedding" && w.name == "Wedding Photography" && w.order == 1.0
         assert !w.offer_service
         assert w.cover == "wedding/sample-03.jpeg"
         assert w.photos.len() == 4
@@ -70,7 +70,7 @@ test "scan reads folders, words and files" {
         assert w.photos[1].file == "sample-02.JPG"
         assert w.photos[3].priority == 2
         let g = lib.categories[1].clone()
-        assert g.slug == "golden_hour" && g.name == "Golden Hour" && g.order == 99 && g.offer_service
+        assert g.slug == "golden_hour" && g.name == "Golden Hour" && g.order == 99.0 && g.offer_service
         assert g.cover == ""
     }
 }
@@ -102,6 +102,29 @@ test "scan keeps what was developed until the file or the recipe changes" {
     }
 }
 
+test "categories come in the order that 1.x gave them" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let places: Vec<(str, str)> = [
+            ("autumn", "1.5"), ("boats", "1"), ("coast", "\"2\""), ("last", "1e3"), ("first", "-3"), ("sea", ".5"), ("void", "null"), ("text", "soon"),
+            ("9", ""), ("10", ""), ("007", ""), ("2024 b", ""), ("2024", ""), ("#tag", ""), ("@home", ""), ("A", ""),
+        ]
+        for (folder, place) in places { put_file(std.path.join(t.path(), folder), "_meta.yaml", if place == "" { "name: x\n" } else { "order: $place\n" })? }
+        let lib = scan(t.path(), phos.Library {})?
+        let names: Vec<str> = [c.slug.clone() for c in lib.categories]
+        assert std.text.join(names, "|") == "first|sea|boats|autumn|coast|9|10|2024|#tag|007|2024 b|@home|A|text|void|last"
+        // A place between two others is no change, and one that is put back stays where it was.
+        let path = std.path.join(t.path(), "autumn/_meta.yaml")
+        edit_category(t.path(), "autumn", CategoryWords { order: .Some(order_of(t.path(), "autumn")?) })?
+        assert std.sys.Fs.read_text(path)? == "order: 1.5\n"
+        edit_category(t.path(), "autumn", CategoryWords { order: .Some(4.0) })?
+        assert std.sys.Fs.read_text(path)? == "order: 4\n"
+        edit_category(t.path(), "autumn", CategoryWords { order: .Some(1.5) })?
+        assert std.sys.Fs.read_text(path)? == "order: 1.5\n"
+    }
+}
+
 test "scan survives bad files, folders and YAML" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("phos-library")?
@@ -116,13 +139,13 @@ test "scan survives bad files, folders and YAML" {
         std.sys.Fs.symlink("/etc/passwd", std.path.join(root, "empty/link.jpg"))?
         std.sys.Fs.symlink("/etc", std.path.join(root, "etc"))?
         put_file(std.path.join(root, "locked"), "a.jpg", "a")?
-        put_file(std.path.join(root, "@eaDir"), "a.jpg", "a")?
+        for skipped in ["@eaDir", "#recycle", "$$RECYCLE.BIN"] { put_file(std.path.join(root, skipped), "a.jpg", "a")? }
         let lib = scan(root, phos.Library {})?
         let seen = ""
         for c in lib.categories { seen.push("${c.slug}:${c.name}:${c.photos.len()} ") }
         assert seen == "broken:Broken:1 empty:Empty:1 list:List:0 locked:Locked:1 types:2024:0 "
         assert lib.categories[1].photos[0].problem.contains("empty")
-        assert lib.categories[4].order == 99
+        assert lib.categories[4].order == 99.0
         let gone: Result<phos.Library, phos.Trouble> = try scan(std.path.join(root, "nowhere"), phos.Library {})
         assert gone is .Err(_)
     }
@@ -136,7 +159,7 @@ test "an edit changes what was asked for and nothing else" {
         sample(root)?
         let before = meta_text(root, "wedding")?
         // What the file says already is no reason to write it.
-        edit_category(root, "wedding", CategoryWords { name: .Some("Wedding Photography"), order: .Some(1), offer_service: .Some(false), cover: .Some("sample-03.jpeg") })?
+        edit_category(root, "wedding", CategoryWords { name: .Some("Wedding Photography"), order: .Some(1.0), offer_service: .Some(false), cover: .Some("sample-03.jpeg") })?
         edit_photo(root, "wedding/sample-01.jpg", PhotoWords { title: .Some("Outdoor Ceremony"), priority: .Some(0), focus: .Some(.Own(20.0, 80.0)) })?
         assert meta_text(root, "wedding")? == before
 
@@ -184,7 +207,7 @@ test "words written by hand since the last scan survive an edit" {
         std.sys.write_text(std.path.join(root, "wedding/_meta.yaml"), by_hand)?
         edit_photo(root, "wedding/sample-04.webp", PhotoWords { title: .Some("From the admin area") })?
         read_words(root, mut c)?
-        assert c.order == 7 && c.photos[0].title == "By hand" && c.photos[3].title == "From the admin area"
+        assert c.order == 7.0 && c.photos[0].title == "By hand" && c.photos[3].title == "From the admin area"
         // What was text stays text, although it looks like a number.
         let text = meta_text(root, "wedding")?
         assert text.contains("mood: \"0034\"\n") && text.contains("count: \"0034\"\n")
@@ -263,11 +286,11 @@ test "a _meta.yaml that is not YAML is kept before a new one is written" {
         let root = t.path()
         for _ in 0..2u64 {
             put_file(std.path.join(root, "a"), "_meta.yaml", "name: [oops")?
-            edit_category(root, "a", CategoryWords { name: .Some("New"), order: .Some(3) })?
+            edit_category(root, "a", CategoryWords { name: .Some("New"), order: .Some(3.0) })?
         }
         assert files(std.path.join(root, "a"))? == "_meta.damaged-1.yaml _meta.damaged-2.yaml _meta.yaml"
         assert std.sys.Fs.read_text(std.path.join(root, "a/_meta.damaged-1.yaml"))? == "name: [oops"
-        assert scan(root, phos.Library {})?.categories[0].order == 3
+        assert scan(root, phos.Library {})?.categories[0].order == 3.0
     }
 }
 
@@ -316,14 +339,14 @@ test "categories: create, name clashes, remove" {
         let t = std.r#test.TempDir.with_prefix("phos-library")?
         defer std.r#test.TempDir.close_quiet(move t)
         let root = std.path.join(t.path(), "photos")
-        assert create_category(root, "  Golden Hour — Paris! ", 1, nothing())? == "golden-hour-paris"
-        assert create_category(root, "Golden hour, Paris", 2, nothing())? == "golden-hour-paris-2"
-        assert create_category(root, "東京", 3, nothing())? == "category"
+        assert create_category(root, "  Golden Hour — Paris! ", 1.0, nothing())? == "golden-hour-paris"
+        assert create_category(root, "Golden hour, Paris", 2.0, nothing())? == "golden-hour-paris-2"
+        assert create_category(root, "東京", 3.0, nothing())? == "category"
         let lib = scan(root, phos.Library {})?
         assert lib.categories.len() == 3
-        assert lib.categories[0].name == "Golden Hour — Paris!" && lib.categories[0].order == 1
+        assert lib.categories[0].name == "Golden Hour — Paris!" && lib.categories[0].order == 1.0
         assert lib.categories[2].name == "東京"
-        let none: Result<str, phos.Trouble> = try create_category(root, " \n ", 4, nothing())
+        let none: Result<str, phos.Trouble> = try create_category(root, " \n ", 4.0, nothing())
         assert none is .Err(e) && e.status == 400
         let bin = relocate(root, "category/", "")?
         assert scan(root, phos.Library {})?.categories.len() == 2
@@ -677,7 +700,11 @@ test "photos that 1.x could read and Phos cannot are found" {
         let t = std.r#test.TempDir.with_prefix("phos-library")?
         defer std.r#test.TempDir.close_quiet(move t)
         for (dir, file) in [("a", "one.TIFF"), ("a", "two.jpg"), ("a", ".three.bmp"), ("b", "four.avif"), (".c", "five.bmp")] { put_file(std.path.join(t.path(), dir), file, "x")? }
-        assert unread(t.path()) == ["a/one.TIFF", "b/four.avif"]
+        let lib = with_unread(t.path(), scan(t.path(), phos.Library {})?)
+        let found: Vec<phos.Photo> = []
+        for c in lib.categories { for p in c.photos { if is_unread(p.file) { found.push(p.clone()) } } }
+        assert found.len() == 2 && found[0].id == "a/one.TIFF" && found[1].id == "b/four.avif" && found[1].category == "b"
+        assert found[0].source_bytes == 1 && found[0].source_mtime > 0 && lib.categories[0].photos.len() == 2
     }
 }
 
@@ -917,7 +944,7 @@ test "an edit leaves the tags of everything else alone" {
         put_file(std.path.join(root, "a"), "one.jpg", "1")?
         put_file(std.path.join(root, "a"), "_meta.yaml", "usage: !!int \"0034\"\nactive: !!bool \"true\"\ncredit: !creator Ada\norder: !!int \"7\"\nname: !!null \"\"\nphotos:\n  one.jpg: !print\n    title: !creator By hand\n    hero_priority: !!int \"5\"\n")?
         let c = scan(root, phos.Library {})?.categories[0].clone()
-        assert c.order == 7 && c.name == "A" && c.photos[0].title == "By hand" && c.photos[0].priority == 5
+        assert c.order == 7.0 && c.name == "A" && c.photos[0].title == "By hand" && c.photos[0].priority == 5
         // A value that is set anew is what the owner typed, and no longer what the tag said about the old one.
         edit_photo(root, "a/one.jpg", PhotoWords { description: .Some("New"), priority: .Some(6) })?
         assert meta_text(root, "a")? == "usage: !!int \"0034\"\nactive: !!bool \"true\"\ncredit: !creator Ada\norder: !!int \"7\"\nname: !!null \"\"\nphotos:\n  one.jpg: !print\n    title: !creator By hand\n    hero_priority: 6\n    description: New\n"

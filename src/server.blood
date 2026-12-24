@@ -42,20 +42,22 @@ pub fn prepare(move config: phos.config.Config) -> App
     let live = opened.live.clone()
     let draft = opened.draft.clone()
     let old = live.moved == phos.moves.OLD_NAMES
-    let unread: Vec<str> = if old { phos.library.unread(config.photos) } else { [] }
-    if named_by_1x(mut live, mut journal, library, unread) is .Some(lines) {
+    // What 1.x would have seen in the photos folder, and what it showed.
+    let all = if old { phos.library.with_unread(config.photos, library) } else { phos.Library {} }
+    let list = if old { phos.legacy.read_list(config.dir) } else { phos.legacy.Shown {} }
+    if old && named_by_1x(mut live, mut journal, all, list) is .Some(lines) {
         news = true
         for line in lines { log(line) }
     }
     if draft is .Some(d) {
         let mine = d.clone()
-        if named_by_1x(mut mine, mut journal, library, unread) is .Some(lines) {
+        if named_by_1x(mut mine, mut journal, if old { all.clone() } else { library.clone() }, list) is .Some(lines) {
             news = true
             for line in lines { log(line) }
             draft = .Some(move mine)
         }
     }
-    if find_waiting(config.photos, mut journal, library) { news = true }
+    if find_waiting(config, mut journal, library) { news = true }
     // Before any document, because a document says how much of the journal it has followed.
     if news { phos.store.save_moves(config.dir, journal)? }
     if !phos.moves.reaches(journal, live.moved) { log("site.json is older than the list of moves in moves.json. Look through the photos on your pages: some may be others now.") }
@@ -66,9 +68,10 @@ pub fn prepare(move config: phos.config.Config) -> App
         let _first = phos.store.publish(config.dir, before, mut live)?
     } else if live_changed || live.moved != opened.live.moved { phos.store.save_live(config.dir, live)? }
     if old {
-        let done = unread.clone()
+        let done: Vec<str> = []
+        for c in all.categories { for p in c.photos { if phos.library.is_unread(p.file) { done.push(p.id.clone()) } } }
         for w in journal.waiting { done.retain { id => id != w.name } }
-        for line in phos.legacy.open_ends(live, library, unread, done) { log(line) }
+        for line in phos.legacy.open_ends(live, all, done, journal) { log(line) }
     }
     phos.store.file_if_missing(config.dir, live)
     if draft is .Some(d) {
@@ -158,19 +161,19 @@ pub fn settled(config: phos.config.Config, mut journal: phos.moves.Journal) -> b
 }
 
 /// Lets a document from 1.x, whose names nobody has looked at yet, call its photos what they are called here.
-/// Returns lines for the log, or nothing at all when it is not one. `unread` are the photos on disk that Phos
-/// cannot read.
-pub fn named_by_1x(mut site: phos.Site, mut journal: phos.moves.Journal, lib: phos.Library, unread: Vec<str> = []) -> Option<Vec<str>> {
+/// Returns lines for the log, or nothing at all when it is not one. `list` is what 1.x showed.
+pub fn named_by_1x(mut site: phos.Site, mut journal: phos.moves.Journal, lib: phos.Library, list: phos.legacy.Shown = phos.legacy.Shown {}) -> Option<Vec<str>> {
     if site.moved != phos.moves.OLD_NAMES { return .None }
-    phos.legacy.learn_names(mut journal, lib, unread)
-    .Some(phos.legacy.match_names(mut site, mut journal, lib, unread))
+    phos.legacy.learn_names(mut journal, lib, list)
+    .Some(phos.legacy.match_names(mut site, mut journal, lib, list))
 }
 
 /// Looks for what a site from 1.x shows and was not there so far. True when `journal` is another one after that.
-pub fn find_waiting(photos: str, mut journal: phos.moves.Journal, lib: phos.Library) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+pub fn find_waiting(config: phos.config.Config, mut journal: phos.moves.Journal, lib: phos.Library) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     if journal.waiting.is_empty() { return false }
     let (waiting, names, moves) = (journal.waiting.len(), journal.old_names.len(), journal.moves.len())
-    for line in phos.legacy.find_waiting(mut journal, lib, std.sys.Clock.wall().ns / 1_000_000, phos.library.unread(photos)) { log(line) }
+    let all = phos.library.with_unread(config.photos, lib)
+    for line in phos.legacy.find_waiting(mut journal, all, std.sys.Clock.wall().ns / 1_000_000, phos.legacy.read_list(config.dir)) { log(line) }
     journal.waiting.len() != waiting || journal.old_names.len() != names || journal.moves.len() != moves
 }
 

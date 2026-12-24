@@ -151,7 +151,7 @@ pub struct Places {
 @derive(std.Json)
 pub struct Place {
     pub slug: str = ""
-    pub place: i64 = 0
+    pub place: f64 = 0.0
 }
 
 /// Keeps `places` until they are written down. None at all is nothing to keep.

@@ -67,12 +67,17 @@ pub struct OldName {
     pub at: i64 = 0
     pub from: str = ""
     pub to: str = ""
-    /// The photos that were in the folder when it was found.
+    /// The photos that 1.x showed in the folder, if its own list says so. Else those that were there when it was found.
     pub files: Vec<str> = []
+    pub listed: bool = false
 }
 
 /// The `to` of a name that could mean more than one thing. No photo and no folder has this id.
 pub const NOBODY: str = "?"
+
+/// The name of the `Waiting` that stands for every folder of 1.x: there was none at all at the first import, and no list
+/// that says what they were called.
+pub const ALL: str = "*/"
 
 /// What 1.x had and is not there, by the name it had as of the entry `at`.
 @derive(std.Json)
@@ -166,7 +171,7 @@ pub fn known_to_1x(j: Journal) -> Vec<OldName> {
         }
         // An older copy of the journal was put back, and what happened in between is lost.
         let sure = reaches(j, n.at)
-        let one = OldName { at: now, from: n.from.clone(), to: if sure { followed(n.to, news, places) } else { NOBODY } }
+        let one = OldName { at: now, from: n.from.clone(), to: if sure { followed(n.to, news, places) } else { NOBODY }, listed: n.listed }
         for file in n.files {
             let to = if sure { followed(inside(n.to, file), news, places) } else { NOBODY }
             let from = "${n.from}$file"

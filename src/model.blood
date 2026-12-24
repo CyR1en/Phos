@@ -279,7 +279,8 @@ pub struct Category {
     pub description: str = ""
     /// Photo id. Empty means the first photo.
     pub cover: str = ""
-    pub order: i64 = 99
+    /// Its place among the others. One can be put between two others by hand, such as at 1.5.
+    pub order: f64 = 99.0
     pub offer_service: bool = false
     pub photos: Vec<Photo> = []
 }

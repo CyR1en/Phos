@@ -283,8 +283,23 @@ test "addresses of 1.x lead to their new place" {
             let r = server.get(pair.0)
             assert "${pair.0} ${r.status} ${header(r, "location")}" == "${pair.0} 308 ${pair.1}"
         }
+        // What a server of files takes for the same, and what 1.x had besides.
+        for pair in [
+            ("/index.html", "/"), ("/about/index.html", "/about/"), ("/galleries/index.html?a=1", "/galleries/?a=1"), ("/galleries/best-of/index.html", "/galleries/best-of/"),
+            ("//galleries//best-of//", "/galleries/best-of/"), ("/portfolio/index.html", "/galleries/"), ("/photo/all/", "/photos/all/"), ("/photo/all", "/photos/all/"),
+            ("/photo/all/?cat=street-photos&a=1", "/photos/all/?cat=Street%20Photos&a=1"), ("/photos/all/index.html?cat=cars", "/photos/all/?cat=cars"),
+            ("/photos/all/index.html?cat=street-photos", "/photos/all/?cat=Street%20Photos"), ("/sitemap-index.xml", "/sitemap.xml"), ("/sitemap-0.xml", "/sitemap.xml"),
+        ] {
+            let r = server.get(pair.0)
+            assert "${pair.0} ${r.status} ${header(r, "location")}" == "${pair.0} 308 ${pair.1}"
+        }
+        // None of that leads to another site.
+        for at in ["//evil.com/", "///evil.com/index.html", "//evil.com", "/nope/index.html", "/index.html/", "/admin2//"] {
+            let r = server.get(at)
+            assert "$at ${r.status} ${header(r, "location")}" == "$at 404 "
+        }
         // Where a photo is can change, so nobody is told to remember it.
-        for at in ["/photos/full/street-photos/a%201.jpg", "/photos/thumb/street-photos/a%201.jpg"] {
+        for at in ["/photos/full/street-photos/a%201.jpg", "/photos/thumb/street-photos/a%201.jpg", "/photos//full/street-photos//a%201.jpg"] {
             let r = server.get(at)
             assert "$at ${r.status} ${header(r, "location")}" == "$at 302 /p/k1/2560.jpg"
         }

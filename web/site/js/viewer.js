@@ -32,17 +32,21 @@ export default function init() {
   // The page body was replaced (admin preview): what was open is gone.
   if (now && !document.contains(now.photos[now.index].link)) shut()
   const id = wanted()
-  if (id && !now) {
-    const link = linkFor(id)
-    if (!link) return
-    // Give Back something to return to, unless this entry is already ours after a reload.
-    if (history.state?.phos !== 'view') {
-      const here = location.pathname + location.search
-      history.replaceState(history.state, '', here)
-      history.pushState({ phos: 'view' }, '', here + hash(link.dataset.view))
-    }
-    open(link)
+  if (!id || now) return
+  const link = linkFor(id)
+  if (link) arrive(link)
+  else old(id, arrive)
+}
+
+/** The page was opened with a photo in its address. */
+function arrive(link) {
+  // Give Back something to return to, unless this entry is already ours after a reload.
+  if (history.state?.phos !== 'view') {
+    const here = location.pathname + location.search
+    history.replaceState(history.state, '', here)
+    history.pushState({ phos: 'view' }, '', here + hash(link.dataset.view))
   }
+  open(link)
 }
 
 // -- Address -----------------------------------------------------------------
@@ -57,15 +61,23 @@ function wanted() {
 /** A scene has one arrangement for phones and one for larger screens; only one of them is laid out. */
 const laidOut = a => a.getClientRects().length > 0 || !!a.querySelector('img[srcset]')?.getClientRects().length
 
-/** The link of a photo, also for an address from 1.x: that has the folder in small letters and dashes, and the file without its ending. */
-function linkFor(id) {
-  const all = [...document.querySelectorAll('[data-view]')], same = all.filter(a => a.dataset.view === id)
-  const [folder, file] = id.split('/'), was = same.length ? same : all.filter(a => {
-    const [f, n] = a.dataset.view.split('/')
-    return n.replace(/\.[^.]+$/, '') === file && (f === folder || f.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') === folder)
-  })
-  // Two photos that differ only in their ending had one address.
-  return new Set(was.map(a => a.dataset.view)).size === 1 ? was.find(laidOut) : undefined
+const linkFor = id => [...document.querySelectorAll('[data-view]')].find(a => a.dataset.view === id && laidOut(a))
+
+/**
+ * Hands `then` the link of a photo that 1.x called `id`, if it is on this page: that had the folder in small letters and
+ * dashes, and the file without its ending. The photo can have moved since, and another one can have its name, so the
+ * server is asked which one it is.
+ */
+async function old(id, then) {
+  const parts = id.split('/')
+  if (parts.length !== 2 || !parts[1]) return
+  const copy = `/photos/thumbs/${parts.map(encodeURIComponent).join('/')}.webp`
+  const answer = await fetch(copy, { method: 'HEAD' }).catch(() => null)
+  const key = answer?.ok && new URL(answer.url).pathname.match(/^\/p\/([^/]+)\//)?.[1]
+  // Somebody may have opened a photo meanwhile, or gone somewhere else.
+  if (!key || (now && !now.closing) || wanted() !== id) return
+  const link = [...document.querySelectorAll('[data-view]')].find(a => laidOut(a) && a.querySelector('img[srcset]')?.getAttribute('srcset').includes(`/p/${key}/`))
+  if (link) then(link)
 }
 
 /** Back, Forward, or an edited address. */
@@ -81,6 +93,7 @@ function follow() {
     setTimeout(() => { if (!now) history.scrollRestoration = 'auto' }, 200)
     // Some browsers go back to where the page was before the viewer opened. Stay with the photo.
     if (keep !== null) { const y = keep; keep = null; scrollTo({ top: y, behavior: 'instant' }) }
+    if (id) old(id, open)
     return
   }
   // A viewer on its way out is not turned round: the photo opens again.

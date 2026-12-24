@@ -32,7 +32,7 @@ class Element {
 function set(name, ...ids) {
   const box = new Element({ dataset: { viewSet: name } })
   return ids.map(id => {
-    const img = new Element({ alt: '', complete: false, getAttribute: a => ({ srcset: '/p/k/480.jpg 480w', width: 300, height: 200 })[a] })
+    const img = new Element({ alt: '', complete: false, getAttribute: a => ({ srcset: `/p/${id.replace(/\W/g, '')}/480.jpg 480w`, width: 300, height: 200 })[a] })
     img.parentNode = new Element()
     return new Element({ dataset: { view: id }, closest: what => (what === '[data-view-set]' ? box : null), querySelector: () => img, querySelectorAll: () => [img], set: name })
   })
@@ -65,6 +65,15 @@ const type = hash => { entries.splice(here + 1, 9, { state: null, hash }); go(he
 const click = id => tell('click', { target: { closest: () => link(id) }, preventDefault() {} })
 const key = name => dialog.tell('keydown', { key: name })
 const GONE = '#photo=a/gone.jpg'
+
+/** Where the server says that addresses of 1.x lead, and what was asked. */
+const led = { '/photos/thumbs/old-a/1.webp': '/p/a2jpg/480.jpg', '/photos/thumbs/old%20b/x%2Fy.webp': '/p/none/480.jpg' }, asked = []
+let slow = 0
+globalThis.fetch = async (url, { method }) => {
+  asked.push(`${method} ${url}`)
+  await wait(slow)
+  return { ok: url in led, url: 'http://phos.test' + (led[url] ?? url) }
+}
 
 entries = [{ state: null, hash: GONE }]
 here = 0
@@ -139,4 +148,38 @@ test('a photo of another set takes the place of the one that is open', async () 
   go(0)
   await wait(TURN * 3)
   closed(GONE, 'b/1.jpg')
+})
+
+test('an address of 1.x opens the photo that the server says it meant', async () => {
+  asked.length = 0
+  // The photo has another name and another folder now, and one of the others is called as it was.
+  type('#photo=old-a%2F1')
+  await wait(TURN * 2)
+  assert.deepEqual(asked, ['HEAD /photos/thumbs/old-a/1.webp'])
+  assert.equal(dialog.open, true)
+  key('Escape')
+  await wait(TURN * 3)
+  assert.equal(document.activeElement, link('a/2.jpg'))
+})
+
+test('an address of 1.x opens nothing when nobody knows the photo, or it is on another page', async () => {
+  asked.length = 0
+  for (const hash of ['#photo=old-a%2F2', '#photo=old b%2Fx', '#photo=a', '#photo=a%2F', '#photo=a%2Fb%2Fc', '#photo=%']) {
+    type(hash)
+    await wait(TURN)
+    assert.equal(dialog.open, false, hash)
+  }
+  assert.deepEqual(asked, ['HEAD /photos/thumbs/old-a/2.webp', 'HEAD /photos/thumbs/old%20b/x.webp'])
+})
+
+test('an answer that comes late changes nothing any more', async () => {
+  slow = TURN * 2
+  type('#photo=old-a%2F1')
+  type('#photo=a/3.jpg')
+  await wait(TURN * 4)
+  assert.equal(entries[here].hash, '#photo=a/3.jpg')
+  key('Escape')
+  await wait(TURN * 3)
+  closed(entries[here].hash, 'a/3.jpg')
+  slow = 0
 })
