@@ -3,7 +3,8 @@ namespace phos.view
 /// A text with more letters than this is set in two columns where it stands above the photos.
 priv const MUCH: u64 = 320
 
-/// Selected photographs hung from one line, like prints drying in a darkroom.
+/// Selected photographs hung from one line, like prints drying in a darkroom. In a narrow window they
+/// are a strip of one height.
 pub fn work_section(mut h: http.HtmlBuf, home: phos.Home, lib: phos.Library) {
     let ids = if home.work.photos.is_empty() { home_mixed(lib, home.hero.photos, 8) } else { home.work.photos.clone() }
     let total: u64 = 0
@@ -58,6 +59,9 @@ pub fn work_section(mut h: http.HtmlBuf, home: phos.Home, lib: phos.Library) {
 
 priv fn home_frame(mut h: http.HtmlBuf, p: phos.Photo, tall: f64, middle: f64) {
     let r = home_ratio(p)
+    // The strip of a narrow window shows also the longest panorama whole.
+    let own = ratio(p)
+    let shape = if own == r { "" } else { ";--own:${num(own)}" }
     // How high the caption stands under the photo, in windows between 300 and 1600 points high. home.css puts it beside the
     // photo where that is more than there is.
     let record = ""
@@ -66,8 +70,8 @@ priv fn home_frame(mut h: http.HtmlBuf, p: phos.Photo, tall: f64, middle: f64) {
     }
     let wide = tall * r
     let cap = "calc(${height_in(p.title, "1rem", "1.22rem", wide * 0.18, wide)} + ${height_in(record, "1rem", "1.14rem", wide * 0.18, wide)})"
-    h.raw("<li class=\"work__frame\" style=\"--h:${num(tall)};--r:${num(r)};--at:${pct(middle)};--cap:$cap;--run:${num(run_length(p.title))}\"><figure><a class=\"work__photo\"${view_attrs(p, "")}>")
-    img(mut h, p, Img { sizes: "(min-width: 60rem) ${num(tall * r * 1.12)}vh, 80vw", class: "work__img" })
+    h.raw("<li class=\"work__frame\" style=\"--h:${num(tall)};--r:${num(r)}$shape;--at:${pct(middle)};--cap:$cap;--run:${num(run_length(p.title))}\"><figure><a class=\"work__photo\"${view_attrs(p, "")}>")
+    img(mut h, p, Img { sizes: "(min-width: 60rem) ${num(tall * r * 1.12)}vh, ${num(54.0 * own)}vh", class: "work__img" })
     h.raw("</a>")
     let e = p.exposure
     let engraved = [e.focal.clone(), e.aperture.clone(), e.shutter.clone(), e.iso.clone()]

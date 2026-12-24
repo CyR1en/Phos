@@ -55,21 +55,38 @@
 .work__record { display: flex; flex-wrap: wrap; column-gap: 1.1em; color: var(--ink-2); white-space: nowrap; }
 .work__all { flex: none; align-self: flex-end; display: inline-block; margin-inline: var(--space) 6vw; padding-block: .6rem; margin-block-end: 2.2rem; width: min-content; overflow-wrap: normal; letter-spacing: -.034em; font-size: var(--step-title, 2.5rem); line-height: 1.05; font-weight: 300; color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .16em; }
 
+/* In a narrow window the photos are a strip like those of the galleries page: whole, all of one height and close together, so
+   that nothing hangs over a hole. The words above and below stay where they are while it is pushed along, and so does a caption
+   while its photo is wider than the window. */
 @media (max-width: 59.99rem) {
-  /* The heading stays put above the line, and frames keep to the width of the phone. */
-  .work { --space: 1.75rem; padding-block-start: 5rem; }
-  .work__strip { display: grid; grid-template-columns: max-content max-content; padding-block-start: 0; }
-  .work__strip::before { position: relative; inset: auto; grid-area: 2 / 1 / 3 / -1; align-self: start; margin-inline: calc(-1 * var(--gutter, 1.25rem)); }
-  .work__lead { grid-column: 1 / -1; position: sticky; left: var(--gutter, 1.25rem); justify-self: start; align-self: start; width: calc(100vw - 2 * var(--gutter, 1.25rem)); padding: 0 0 2.25rem; }
-  .work__heading { --size: clamp(3.4rem, 17vw, 8rem); --room-w: calc(100vw - 2 * var(--gutter, 1.25rem)); --room-h: 50svh; }
-  .work__frames { grid-area: 2 / 1; }
-  .work__all { grid-area: 2 / 2; }
-  .work__frame { --tall: min(calc(var(--h) * 1svh), calc(80vw / var(--r))); }
-  .work__all { align-self: start; margin-block: 0; padding-block-start: 1.5rem; font-size: 2.5rem; }
+  .work { --wide: calc(100vw - 2 * var(--gutter, 1.25rem)); padding-block: 5rem calc(var(--section, 8rem) / 2); }
+  .work__strip { display: grid; grid-template-columns: max-content; padding-block-start: 0; }
+  .work__strip::before { content: none; }
+  .work__lead, .work__all { position: sticky; left: var(--gutter, 1.25rem); justify-self: start; width: var(--wide); box-sizing: border-box; }
+  .work__lead { padding: 0 0 2rem; }
+  .work__heading { --size: clamp(2.75rem, 14.2vw, 8rem); --room-w: var(--wide); --room-h: 50svh; }
+  .work__frames { gap: var(--gap, .5rem); }
+  .work__frame { --tall: min(54svh, 48rem); width: calc(var(--tall) * var(--own, var(--r))); }
+  .work__photo { aspect-ratio: var(--own, var(--r)); }
+  .work__frame:first-child { scroll-snap-align: start; }
+  .work__frame:last-child { scroll-snap-align: end; }
+  .work__frame:only-child { scroll-snap-align: none; }
+  .work__img { left: 0; width: 100%; }
+  .work__caption { position: sticky; left: var(--gutter, 1.25rem); width: fit-content; max-width: min(100%, var(--wide)); box-sizing: border-box; padding-inline-end: 1rem; }
+  .work__all { margin: 0; padding-block: 1.5rem .5rem; font-size: var(--step-head, 1.75rem); line-height: 1.2; }
+}
+/* How far along the strip is: a faint line as wide as the text, with a clear part that moves on it. Where
+   there is nothing to push along the timeline does not run, and the line stays away. */
+@supports (animation-timeline: scroll()) {
+  @media screen and (max-width: 59.99rem) {
+    .work__strip::before, .work__strip::after { content: ""; position: sticky; left: var(--gutter, 1.25rem); top: auto; inset-inline-end: auto; grid-area: 3 / 1; justify-self: start; width: var(--wide); height: 1px; margin-block-start: 1.75rem; background: var(--line); opacity: 0; animation: work-pushed linear both; animation-timeline: scroll(nearest inline); }
+    .work__strip::after { --part: calc(var(--wide) / max(2, var(--count, 2))); z-index: 1; width: var(--part); background: var(--ink); animation-name: work-along; }
+    .work__all { grid-row: 4; }
+  }
 }
 
 @supports (animation-timeline: view()) and (animation-range: contain 0% contain 100%) {
-  @media screen and (prefers-reduced-motion: no-preference) {
+  @media screen and (min-width: 60rem) and (prefers-reduced-motion: no-preference) {
     html[data-motion="full"] .work__img { animation: work-drift linear both; animation-timeline: view(inline); animation-range: cover 0% cover 100%; }
   }
   @media screen and (min-width: 60rem) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
@@ -116,6 +133,8 @@
 @property --above { syntax: "<number>"; inherits: true; initial-value: 0; }
 @property --beside { syntax: "<number>"; inherits: true; initial-value: 0; }
 @keyframes work-travel { to { transform: translate3d(calc(100vw - 100%), 0, 0); } }
+@keyframes work-pushed { from, to { opacity: 1; } }
+@keyframes work-along { from { opacity: 1; } to { opacity: 1; transform: translate3d(calc(var(--wide) - var(--part)), 0, 0); } }
 @keyframes work-drift { from { transform: translate3d(6%, 0, 0); } to { transform: translate3d(-6%, 0, 0); } }
 
 /* Collections: full-screen photographs, stacked --------------------------------------------- */
@@ -211,6 +230,20 @@
   .offer__photo { grid-column: 2; grid-row: 1 / span 2; width: 100%; max-height: 62svh; }
 }
 
+/* In a narrow window they are an index: a row for each, with its photo at the end, and all names as large as the longest word
+   of them allows (--most, services.blood). Where that is a long one the names stand above, with the whole width to themselves. */
+@media (max-width: 59.99rem) {
+  .offer__list { --photo: min(max(6.5rem, 36vw), 16rem, 50svh); --full: calc(100vw - 2 * var(--gutter, 1.25rem)); --name: calc(var(--full) - var(--photo) - 1.25rem); margin-block-start: 2.25rem; border-block-end: 1px solid var(--line); }
+  .offer__item { padding: 0; border-block-start: 1px solid var(--line); }
+  .offer__link { grid-template-columns: minmax(0, 1fr) var(--photo); grid-template-rows: auto 1fr; gap: .6rem 1.25rem; padding-block: 1.25rem; }
+  .offer__name { font-size: max(1.0625rem, min(9.5vw, 5rem, var(--name) / var(--most, 1))); line-height: 1.02; }
+  .offer__about { color: var(--ink-2); font-size: var(--step-small, .9375rem); line-height: 1.4; }
+  .offer__photo, .offer__item:nth-child(even) .offer__photo { grid-column: 2; grid-row: 1 / span 2; width: 100%; max-height: none; aspect-ratio: 4 / 5; margin: 0; }
+  .offer__list--long { --name: var(--full); }
+  .offer__list--long .offer__name { grid-column: 1 / -1; }
+  .offer__list--long .offer__item .offer__photo { grid-row: 2; }
+}
+
 /* `home.js` adds `is-print` for a mouse or trackpad on a wide screen: one tall print, and the names
    run across it. Inside the print lies a white copy of the names, exactly over the real ones, so
    the letters change with the ground they stand on. */
@@ -230,7 +263,7 @@
 .offer__print { position: absolute; z-index: 1; top: 9svh; right: calc(var(--gutter, 1.25rem) + 4vw); height: 82%; max-height: 82svh; aspect-ratio: 4 / 5; overflow: clip; pointer-events: none; background: #000; will-change: transform; }
 .offer__far { position: absolute; inset: -6%; will-change: transform; }
 .offer__shot { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: var(--focus, 50% 50%); }
-.offer__far::after { content: ""; position: absolute; inset: 0; z-index: 9; background: linear-gradient(to top, rgb(0 0 0 / calc(.5 + var(--bright, 0) * .1)), rgb(0 0 0 / calc(.12 + var(--bright, 0) * .36)) 70%); }
+.offer__far::after { content: ""; position: absolute; inset: 0; z-index: 9; background: linear-gradient(to top, rgb(0 0 0 / calc(.5 + var(--bright, 0) * .1)), rgb(0 0 0 / calc(.12 + var(--bright, 0) * .55)) 70%); }
 .offer__copy { position: absolute; inset: 0 auto auto 0; z-index: 1; will-change: transform; }
 
 /* Words: one voice at a time, next to a print ------------------------------------------------ */
@@ -327,7 +360,9 @@
   .intro--long .intro__text, .words__quote, .words__quote--short, .words__quote--long { --size: 9vw; }
   .work__heading, .stack__heading, .stack__all { --size: 14vw; }
   .stack__name { font-size: max(14px, 5.6vw, min(14vw, var(--free))); }
-  .offer__name { --size: 14vw; }
+  .offer__list { --name: var(--full); }
+  .offer__link { grid-template-columns: minmax(0, 1fr); }
+  .offer__list .offer__item .offer__photo { grid-area: auto; }
   .offer__heading, .words__heading { --size: 10vw; }
   .invite__heading, .invite__heading--middle, .invite__heading--long { --size: 12vw; }
   .stack__panel { min-height: 100svh; }

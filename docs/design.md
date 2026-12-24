@@ -141,10 +141,11 @@ are no buttons, and the longest quote sets the height.
 | --- | --- |
 | The visitor's device is set to dark or light | The site follows, unless you fixed one in Look |
 | The window is narrower than 768 px | A scene uses its phone arrangement |
+| The window is narrower than 960 px | The selected work is a strip to push along, whole photos of one height, with a line that shows how far along it is. The services are an index: a row for each, with its photo at the end. Names with a very long word stand above the photos |
 | The device asks for less motion, or Look is set to still | Everything stands still as a composed page, without long empty stretches |
 | Look is set to calm | Gentle fades stay. Travel and pinned sections go |
 | The device asks for less transparency, or glass is set to solid | Glass becomes an opaque surface |
-| The browser has no scroll-driven animations | A small script moves the first screen and the scenes. Other sections stand still |
+| The browser has no scroll-driven animations | A small script moves the first screen and the scenes. Other sections stand still, and the strip of the selected work has no line under it |
 | Words do not fit the window | The first screen gets taller, the words of the selected work stand above its photos, and a long caption stands beside its photo |
 | JavaScript is off | All photos, words and links are there |
 | A photo is not loaded yet | Its blurred version and colour hold the place |

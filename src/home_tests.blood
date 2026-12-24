@@ -148,6 +148,30 @@ test "selected work tells the style sheet how high its words stand" {
     assert long.contains("work__text work__text--much lede quiet") && !work("", "Short.").contains("work__text--much")
 }
 
+priv fn offers(lib: phos.Library) -> str {
+    phos.view.home(phos.Site { home: phos.Home { sections: only("services") } }, lib, phos.view.Ask { path: "/" })
+}
+
+test "the services say how long the longest word of all their names is" {
+    let lib = library()
+    lib.categories[1].name = "Unternehmenskommunikation"
+    // Only names that are on offer count.
+    assert offers(lib).contains("<ul class=\"offer__list\" style=\"--most:${phos.view.num(phos.view.word_length("Wedding"))}\">")
+    // One that has no room beside a photo puts all names above theirs.
+    lib.categories[1].offer_service = true
+    assert offers(lib).contains("<ul class=\"offer__list offer__list--long\" style=\"--most:${phos.view.num(phos.view.word_length("Unternehmenskommunikation"))}\">")
+}
+
+test "a photo of an extreme shape keeps it in the strip of a narrow window" {
+    let lib = library()
+    lib.categories[0].photos[1].width = 8000
+    lib.categories[0].photos[1].height = 2000
+    let html = phos.view.home(phos.Site { home: phos.Home { work: phos.Work { photos: ["wedding/b.jpg"] }, sections: only("work") } }, lib, phos.view.Ask { path: "/" })
+    // On the line of a wide one it takes no more than three times its height.
+    assert html.contains(";--r:3;--own:4;") && html.contains("vh, 216vh\"")
+    assert !frame("Dawn").contains("--own")
+}
+
 test "words without an end are marked, and ordinary long ones are not" {
     assert work("W".repeat(500), "").contains("work__heading--long")
     assert !work("Unternehmenskommunikation und Hochzeitsfotografie", "").contains("work__heading--long")

@@ -77,7 +77,10 @@ pub fn lines_in_room(text: str, room: f64) -> u64 { if text.trim() == "" { 0 } e
 
 /// For the `style` of a heading: `--word` is how wide its longest word runs, in the size of the type. `.whole` in base.css
 /// makes the type no larger than what lets that word stay on one line. Some headings are set a little wider than `.display`.
-pub fn longest_word(text: str) -> str { "--word:${num(std.num.max(least(pieces_of(text), 1000) * LOOSE, 1.0))}" }
+pub fn longest_word(text: str) -> str { "--word:${num(word_length(text))}" }
+
+/// How wide the longest word of `text` runs, in the size of the type.
+pub fn word_length(text: str) -> f64 { std.num.max(least(pieces_of(text), 1000) * LOOSE, 1.0) }
 
 /// How wide `text` runs on one line, in the size of the type.
 pub fn run_length(text: str) -> f64 { std.num.max(least(pieces_of(text), 1) * SPARE, 1.0) }

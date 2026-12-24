@@ -1,7 +1,12 @@
 namespace phos.view
 
+/// Names with a longer word than this, in the size of the type, have no room beside a photo on a small phone.
+priv const BESIDE: f64 = 8.0
+
 /// What can be booked: large names, each with a photo. On wide screens `home.js` gathers the photos
-/// into one tall print behind the names, which shows the one you point at.
+/// into one tall print behind the names, which shows the one you point at. In a narrow window they are
+/// an index: `--most`, the longest word of all names, keeps those at one size, and where that word is
+/// long they stand above the photos.
 pub fn services_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library) {
     let words = site.home.services
     let any = false
@@ -11,7 +16,10 @@ pub fn services_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library)
     h.text(if words.heading == "" { "Services" } else { words.heading })
     h.raw("</h2>")
     if words.text != "" { h.elem("p", [("class", "offer__text")], words.text) }
-    h.raw("</header><ul class=\"offer__list\">")
+    let names: Vec<str> = []
+    for c in lib.categories { if c.offer_service && home_cover_of(lib, c).is_some() { names.push(c.name.clone()) } }
+    let most = word_length(std.text.join(names, " "))
+    h.raw("</header><ul class=\"offer__list${if most > BESIDE { " offer__list--long" } else { "" }}\" style=\"--most:${num(most)}\">")
     for c in lib.categories {
         if !c.offer_service { continue }
         let .Some(p) = home_cover_of(lib, c) else { continue }
@@ -19,7 +27,7 @@ pub fn services_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library)
         h.text(c.name)
         h.raw("</span>")
         if c.description != "" { h.elem("span", [("class", "offer__about")], c.description) }
-        img(mut h, p, Img { sizes: "(min-width: 60rem) 100vw, 88vw", class: "offer__photo", alt: .Some("") })
+        img(mut h, p, Img { sizes: "(min-width: 60rem) 100vw, ${num(36.0 * std.num.max(1.0, home_ratio(p) / 0.8))}vw", class: "offer__photo", alt: .Some("") })
         h.raw("</a></li>")
     }
     h.raw("</ul></div></section>\n")
