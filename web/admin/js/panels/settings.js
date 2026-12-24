@@ -228,10 +228,16 @@ const PAGES = {
       ['Originals take up', () => size(photos().reduce((n, p) => n + (p.source_bytes || 0), 0))],
       ['Developed', () => { const d = store.developing(); return d.done < d.total ? `${d.done} of ${d.total}` : 'All of them' }],
     ]
-    const troubled = () => photos().filter(p => p.problem)
+    // Photos with the same trouble, and what it is.
+    const list = (title, why) => h('div', null, () => {
+      const alike = new Map()
+      for (const p of photos()) if (p[why]) alike.set(p[why], [...(alike.get(p[why]) ?? []), h('a', { href: `#/photos/${p.id.split('/').map(encodeURIComponent).join('/')}` }, p.file)])
+      return alike.size > 0 && [h('p', null, title), h('ul', { class: 'facts__bad' }, [...alike].map(([text, links]) => h('li', null, h('span', { class: 'facts__names' }, links), h('span', { class: 'ui-hint' }, text))))]
+    })
     return [
       h('dl', { class: 'facts' }, facts.map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v)))),
-      h('div', null, () => troubled().length > 0 && [h('p', null, 'These photos could not be developed:'), h('ul', { class: 'facts__bad' }, troubled().map(p => h('li', null, h('b', null, p.file), h('span', { class: 'ui-hint' }, p.problem))))]),
+      list('These photos could not be developed:', 'problem'),
+      list('Look at the colours of these photos:', 'note'),
       h('p', { class: 'ui-hint' }, 'Photos you copy into the photos folder yourself are found when you look again.'),
       h('div', { class: 'form__buttons' }, button({ label: 'Look for new photos', icon: 'refresh', onClick: async () => { const r = await api.post('library/rescan'); await store.setLibrary(r); toast('The photos folder has been read again') } })),
     ]

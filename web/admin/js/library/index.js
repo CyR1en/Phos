@@ -202,8 +202,10 @@ function tray() {
     if (busy) seen = 1
     else if (seen) {
       seen = 0
-      const bad = done.filter(j => untrack(() => store.photo(j.id))?.problem).length, good = done.length - bad
+      const here = untrack(() => done.map(j => store.photo(j.id))), good = here.filter(p => !p?.problem).length, noted = here.filter(p => p?.note)
       if (good) untrack(() => toast(`${plural(good, 'photo')} added`))
+      // Such as one that was saved for print. The owner has the right file at hand now.
+      if (noted.length) untrack(() => toast(`${noted[0].file}: ${noted[0].note}${noted.length > 1 ? ` ${noted.length === 2 ? 'Another one is' : `${noted.length - 1} others are`} like that, see Storage in Settings.` : ''}`, { about: 'note', time: 12000 }))
     }
   })
   return h('div', { class: 'lib-tray', role: 'status' }, () => {

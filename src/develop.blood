@@ -22,6 +22,8 @@ priv const MAX_PIXELS: u64 = 67_108_864
 priv struct Refused { why: str }
 
 priv const DAMAGED: str = "This file is damaged or incomplete. Export the photo again and replace it."
+/// The image library multiplies the inks and does not hand them over, so their profile cannot be applied.
+priv const PRINTED: str = "Saved for print, in CMYK, so the colours look different here. Export it as sRGB and replace the file."
 priv const NOT_SAVED: str = "The developed photo could not be saved. Check that the server has free space, then rescan."
 
 /// Develops `photo` from `<photos>/<id>` into `<cache>/<key>/<width>.jpg` and returns it with every
@@ -30,15 +32,15 @@ pub fn develop(photos: str, cache: str, photo: phos.Photo) -> phos.Photo needs {
     develop_or_refuse(photos, cache, photo) catch {
         Refused { why } => phos.Photo {
             width: 0, height: 0, key: "", widths: [], sizes: [], sums: [], tone: "#808080", palette: [], luma: 0.5, luma_bottom: 0.5
-            blur: "", exposure: phos.Exposure {}, problem: why, ..photo.clone()
+            blur: "", exposure: phos.Exposure {}, problem: why, note: "", ..photo.clone()
         },
     }
 }
 
-/// How the source is to be read: its size on file, how to turn it, and whether half of that size
-/// is all we need.
+/// How the source is to be read: its size on file, how to turn it, whether its colours are inks, and whether
+/// half of that size is all we need.
 @derive(Copy)
-priv struct Plan { w: u32, h: u32, turn: u64, jpeg: bool, alpha: bool, half: bool }
+priv struct Plan { w: u32, h: u32, turn: u64, jpeg: bool, alpha: bool, inks: bool, half: bool }
 
 priv fn develop_or_refuse(photos: str, cache: str, photo: phos.Photo) -> phos.Photo needs { std.sys.Fs } fails { Refused } {
     if photo.id.split("/").contains("..") || photo.id.starts_with("/") || photo.id.is_empty() {
@@ -97,7 +99,7 @@ priv fn develop_or_refuse(photos: str, cache: str, photo: phos.Photo) -> phos.Ph
         focus_x: fx, focus_y: fy, auto_x: ax, auto_y: ay
         exposure: read_exposure(notes.exif)
         source_bytes: seen_bytes, source_mtime: seen_at, source_changed: seen_changed, touched: false
-        problem: ""
+        problem: "", note: if plan.inks { PRINTED.clone() } else { "" }
         ..photo.clone()
     }
 }
@@ -221,7 +223,7 @@ priv fn inspect(bytes: [u8]) -> Plan fails { Refused } {
     if area > (if jpeg { MAX_JPEG_PIXELS } else { MAX_PIXELS }) {
         fail Refused { why: "This photo is ${head.w} × ${head.h}, which is more than can be developed. Export a ${if jpeg { "smaller" } else { "" }} JPEG and replace it.".replace("  ", " ") }
     }
-    Plan { w: head.w, h: head.h, turn: 1, jpeg, alpha: head.has_alpha, half: false }
+    Plan { w: head.w, h: head.h, turn: 1, jpeg, alpha: head.has_alpha, inks: jpeg && head.channels == 4, half: false }
 }
 
 priv fn other_format(b: [u8]) -> str {

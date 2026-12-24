@@ -348,6 +348,8 @@ pub struct Photo {
     pub touched: bool = false
     /// Why the photo could not be developed, or empty.
     pub problem: str = ""
+    /// What the owner should know about how it looks, though it was developed. Or empty.
+    pub note: str = ""
 }
 
 /// What the camera recorded. Every field is ready to print and empty when unknown.

@@ -90,6 +90,10 @@ It also reads the colour of the light, five colours of the palette, the brightne
 sit, a point of focus, a tiny blurred version, and what the camera recorded: lens, aperture, shutter
 speed and ISO.
 
+Phos keeps to the colours that a photo has by its profile, such as sRGB, Display P3 or Adobe RGB. One that was saved
+for print, in CMYK, looks different: the inks are turned into colours without their profile. The log and the admin
+area name such photos. Export them as sRGB and replace the file.
+
 Developed photos are JPEG, because Blood has no AVIF or lossy WebP encoder yet. They are kept in the
 cache folder, a volume named `developed` in the compose file. You can delete it at any time. When you take a photo out
 of its folder by hand, its smaller copies stay there in case its disk is only away, though nobody can open them.

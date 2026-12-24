@@ -618,6 +618,23 @@ test "PNG and WebP photos develop, see-through parts on white" {
     }
 }
 
+test "a photo that was saved for print says that its colours are others here" {
+    let printed: Vec<u8> = []
+    provide { std.sys.Host } { printed = std.sys.Fs.read("tests/fixtures/print.jpg")? }
+    provide { std.sys.MemFs } {
+        let p = shoot("one.jpg", printed.clone())?
+        assert p.problem == "" && p.width == 48 && p.key != "" && p.note.contains("Saved for print") && p.note.contains("replace the file")
+        // Whoever scans the folder again keeps that, and a new file takes it away. So does one that cannot be read.
+        let kept = phos.Photo {}
+        phos.library.take_over(mut kept, p)
+        assert kept.note == p.note
+        for bytes in [image.jpeg_encode(sunset(48, 32), 90)?, image.png_encode(sunset(48, 32))?, [1, 2, 3]] {
+            std.sys.Fs.write("/photos/${p.id}", bytes.clone())?
+            assert develop("/photos", "/cache", phos.Photo { source_bytes: 0, ..p.clone() }).note == ""
+        }
+    }
+}
+
 test "what a program appended to a photo does not matter, and a PNG that breaks off is damaged" {
     provide { std.sys.MemFs } {
         let png = image.png_encode(sunset(200, 120))?

@@ -5,7 +5,7 @@ import { store, photoUrl } from '../lib/store.js'
 import { saver, shown } from '../lib/saver.js'
 import { lostWords } from '../lib/lost.js'
 import { PHOTO_TITLE, PHOTO_TEXT } from '../lib/limits.js'
-import { button, iconButton, text, area, number, select, toast } from '../lib/ui.js'
+import { button, iconButton, icon, text, area, number, select, toast } from '../lib/ui.js'
 import { openDialog } from './dialog.js'
 import { photoName } from './table.js'
 import { path, movePhotos, deletePhotos, patchCategory, galleryMenu, failed } from './actions.js'
@@ -195,6 +195,7 @@ function page(photo, { step, close, remove, here, order, again }) {
   const form = h('div', { class: 'lib-photo__form' },
     h('header', { class: 'lib-photo__head' }, h('h2', { class: 'lib-photo__name' }, () => title().trim() || photo.file), h('span', { class: 'quiet', role: 'status' }, () => saved()), iconButton({ label: 'Close', icon: 'close', onClick: close })),
     () => store.lost().length > 0 && h('section', { class: 'ui-group' }, h('p', { class: 'ui-hint' }, 'These changes of yours could not be saved. Copy what you still need, then let it go.'), lostWords()),
+    photo.note && h('section', { class: 'ui-group' }, h('p', { class: 'mail__full' }, icon('warning'), h('span', {}, photo.note))),
     h('section', { class: 'ui-group' },
       text({ label: 'Title', value: title, onInput: change('title', title), placeholder: photoName({ ...photo, title: '' }), limit: PHOTO_TITLE }),
       area({ label: 'Description', value: description, onInput: change('description', description), rows: 2, limit: PHOTO_TEXT, hint: 'Say what is in the photo. Screen readers read this aloud to people who cannot see it, and search engines use it.' })),

@@ -310,6 +310,7 @@ pub fn take_over(mut p: phos.Photo, from: phos.Photo) {
         p.source_changed = from.source_changed
     }
     p.problem = from.problem.clone()
+    p.note = from.note.clone()
     if !p.focus_own {
         p.focus_x = p.auto_x
         p.focus_y = p.auto_y

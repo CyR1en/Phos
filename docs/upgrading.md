@@ -42,7 +42,8 @@ photos and their descriptions carry over.
    passwords keeps you waiting too.
 4. Get your photos ready. Convert TIFF, BMP and AVIF photos to JPEG, see [below](#tiff-bmp-and-avif), because Phos 2
    shows JPEG, PNG and WebP. And look into folders that have nearly the same name, see
-   [further below](#folders-that-1x-took-for-one).
+   [further below](#folders-that-1x-took-for-one). A photo that was saved for print, in CMYK, will look different.
+   Phos names such photos in its log, so you can export them again as sRGB now or later.
 5. Make sure that all your photo folders are there. Leave `photos-cache.json` in the config folder: from this list
    of 1.9 Phos knows which photos 1.x showed and what it called them. Then update and start:
 
