@@ -4,9 +4,9 @@ import { store, photoUrl } from '../lib/store.js'
 import { saver } from '../lib/saver.js'
 import { CATEGORY_NAME, CATEGORY_TEXT } from '../lib/limits.js'
 import { button, iconButton, icon, toggle, toast, menu, sortable, sheet, limited, overNote } from '../lib/ui.js'
-import { lightTable, plural } from './table.js'
+import { lightTable, plural, picks } from './table.js'
 import { itemsOf, dropZone, sizeSlider, rememberedSize, pickPhotos } from './picker.js'
-import { jobs, addTo, chooseFiles, retry, dismiss, newName } from './upload.js'
+import { jobs, addTo, chooseFiles, retry, dismiss, stopWaiting, notAdded, newName } from './upload.js'
 import { categoryPath, movePhotos, deletePhotos, deleteCategory, orderCategories, moveMenu, galleryMenu } from './actions.js'
 import { openPhoto } from './photo.js'
 import galleries from './galleries.js'
@@ -26,7 +26,7 @@ function library(root, params) {
   const category = () => saver.view(categoryPath(slug), store.library().categories.find(c => c.slug === slug))
   if (slug && !untrack(category)) { toast('That category no longer exists.'); go(''); return }
 
-  const chosen = signal([]), words = signal(''), aimed = signal(''), size = rememberedSize('phos-table-size', 230)
+  const chosen = picks(), words = signal(''), aimed = signal(''), size = rememberedSize('phos-table-size', 230)
   const stage = h('div', { class: 'lib__stage' })
   const add = async (files, to) => {
     const keys = await addTo(files, to || slug)
@@ -40,10 +40,12 @@ function library(root, params) {
   const table = lightTable({
     label: slug ? untrack(category).name : 'All photos', size, selection: chosen, press: 'open', stage, scroller: stage,
     onOpen: open,
-    onRemove: async items => { if (await deletePhotos(items.map(i => i.id).filter(Boolean))) chosen.set([]) },
+    onRemove: (_, photos) => drop(photos),
     canDrop: (target, items) => items.some(i => i.id && !i.id.startsWith(`${target.dataset.drop}/`)),
-    onDrop: async (target, ids, as) => { chosen.set([]); await movePhotos(ids, target.dataset.drop, as) },
+    onDrop: async (target, photos, as) => { chosen.set([]); await movePhotos(photos, target.dataset.drop, as) },
   })
+  // They stay chosen only when the owner said no.
+  const drop = async photos => { if (photos.length && await deletePhotos(photos) !== null) chosen.set([]) }
 
   // -- Heading ---------------------------------------------------------------
 
@@ -85,14 +87,14 @@ function library(root, params) {
       }, toggle({ label: 'Offered as a service', value: () => !!category()?.offer_service, onInput: on => { put({ offer_service: on }) } })))
   }
   async function chooseCover() {
-    const c = untrack(category), ids = await pickPhotos({ title: `Cover of ${c.name}`, selected: [c.cover], category: slug, only: true, automatic: 'Let Phos choose' })
-    if (ids) saver.change(categoryPath(slug), { cover: ids[0] ?? '' }, { wait: 0 })
+    const c = untrack(category), photos = await pickPhotos({ title: `Cover of ${c.name}`, selected: [c.cover], category: slug, only: true, automatic: 'Let Phos choose' })
+    if (photos) saver.change(categoryPath(slug), { cover: photos[0]?.id ?? '', cover_print: photos[0]?.print }, { wait: 0 })
   }
 
   const search = h('input', { class: 'lib-line', type: 'search', placeholder: 'Search', 'aria-label': 'Search by title or file name', on: { input: () => words.set(search.value.trim()), keydown: e => { if (e.key === 'ArrowDown') { e.preventDefault(); table.focus() } } } })
   const more = slug && iconButton({ label: 'More', icon: 'more', onClick: e => {
-    const list = store.library.peek().categories.map(c => c.slug), at = list.indexOf(slug)
-    const shift = by => { const next = [...list]; next.splice(at + by, 0, ...next.splice(at, 1)); orderCategories(next) }
+    const list = store.library.peek().categories.map(c => c.slug), at = list.indexOf(slug), as = store.moved.peek()
+    const shift = by => { const next = [...list]; next.splice(at + by, 0, ...next.splice(at, 1)); orderCategories(next, as) }
     menu(e.currentTarget, [
       { label: 'Add a folder', icon: 'upload', onClick: () => { choose(true) } },
       { label: 'Change cover', icon: 'photos', disabled: !untrack(category).photos.length, onClick: () => { chooseCover() } },
@@ -171,9 +173,9 @@ function library(root, params) {
 
   const bar = h('div', { class: 'lib-bar lib-bar--dock glass', role: 'toolbar', 'aria-label': 'Chosen photos', hidden: () => !chosen().length },
     h('span', { class: 'lib-bar__count', role: 'status' }, () => plural(chosen().length, 'photo')),
-    button({ label: 'Move', onClick: e => { moveMenu(e.currentTarget || e.target.closest('button'), chosen.peek(), () => chosen.set([])) } }),
-    button({ label: 'Add to gallery', onClick: e => { galleryMenu(e.currentTarget || e.target.closest('button'), chosen.peek(), () => chosen.set([])) } }),
-    button({ label: 'Delete', onClick: async () => { if (await deletePhotos(chosen.peek())) chosen.set([]) } }),
+    button({ label: 'Move', onClick: e => { moveMenu(e.currentTarget || e.target.closest('button'), chosen.photos(), () => chosen.set([])) } }),
+    button({ label: 'Add to gallery', onClick: e => { galleryMenu(e.currentTarget || e.target.closest('button'), chosen.photos(), () => chosen.set([])) } }),
+    button({ label: 'Delete', onClick: () => drop(chosen.photos()) }),
     iconButton({ label: 'Clear', icon: 'close', onClick: () => { chosen.set([]) } }))
 
   stage.append(header, table.el, empty)
@@ -207,14 +209,17 @@ function tray() {
     }
   })
   return h('div', { class: 'lib-tray', role: 'status' }, () => {
-    const list = jobs(), bad = list.filter(j => j.phase === 'failed'), live = list.filter(j => j.phase !== 'failed')
+    const list = jobs(), bad = list.filter(j => j.phase === 'failed'), away = list.filter(j => j.phase === 'away'), live = list.filter(j => j.phase !== 'failed' && j.phase !== 'away')
     const left = live.filter(j => j.phase !== 'done').length, parts = []
     if (left) parts.push(h('p', { class: 'lib-tray__now glass' }, h('span', {}, left === 1 ? (live.find(j => j.phase !== 'done').phase === 'developing' ? 'Developing the last photo' : 'Adding 1 photo') : `Adding ${plural(left, 'photo')}`),
       h('i', { style: { scale: () => `${live.reduce((n, j) => n + (j.phase === 'done' ? 1 : j.sent() * .8), 0) / live.length} 1` } })))
+    if (away.length) parts.push(h('div', { class: 'lib-tray__bad glass glass--pane' },
+      h('div', { class: 'lib-tray__head' }, h('strong', {}, 'Phos does not answer'), button({ label: 'Try again', onClick: () => retry() }), button({ label: 'Stop waiting', onClick: stopWaiting })),
+      h('p', { class: 'quiet' }, `${away.length === 1 ? `${away[0].name} is` : `${away.length} photos are`} sent again as soon as it does, and not added twice.`)))
     if (bad.length) parts.push(h('div', { class: 'lib-tray__bad glass glass--pane' },
-      h('div', { class: 'lib-tray__head' }, h('strong', {}, bad.length === 1 ? 'One file was not added' : `${bad.length} files were not added`),
+      h('div', { class: 'lib-tray__head' }, h('strong', {}, bad.every(j => j.unsure) ? (bad.length === 1 ? 'One file may be missing' : `${bad.length} files may be missing`) : bad.length === 1 ? 'One file was not added' : `${bad.length} files were not added`),
         bad.some(j => j.again) && button({ label: 'Try again', onClick: () => retry() }), iconButton({ label: 'Dismiss', icon: 'close', onClick: () => dismiss() })),
-      h('ul', {}, bad.map(j => h('li', {}, h('span', {}, j.name), h('span', { class: 'quiet' }, j.error))))))
+      h('ul', {}, bad.map(j => h('li', {}, h('span', {}, j.name), h('span', { class: 'quiet' }, j.unsure ? notAdded(j) : j.error))))))
     return parts
   })
 }

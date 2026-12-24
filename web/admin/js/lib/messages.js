@@ -56,14 +56,16 @@ export function mark(id, read) {
 }
 
 let turn = 0
+const going = new Set()                  // deleted for good, but the server has not said so yet
+const kept = () => [...deleted.peek().values()].filter(m => !going.has(m.id))   // Undo can still bring these back
 /** Hides messages, and deletes them as soon as their Undo is gone from the screen. Several in a row share one Undo. */
 export function remove(m) {
   const mine = ++turn
   batch(() => { deleted.update(all => new Map(all).set(m.id, m)); if (!m.read) count(-1) })
-  const n = deleted.peek().size
+  const n = kept().length
   toast(n === 1 ? `Message from ${m.name || m.email} deleted` : `${n} messages deleted`, {
     time: 8000,
-    action: { label: 'Undo', onClick: () => batch(() => { const back = waiting(); deleted.set(new Map()); count(back) }) },
+    action: { label: 'Undo', onClick: () => batch(() => { const back = kept(); deleted.update(all => without(all, back.map(m => m.id))); count(back.filter(m => !m.read).length) }) },
     // A newer toast about deleted messages carries these too.
     onClose: acted => { if (!acted && mine === turn) settle() },
   })
@@ -72,22 +74,25 @@ export function remove(m) {
 /** Sends what is still waiting. Also before signing out and when the page closes. */
 export async function settle() {
   turn++
-  const now = [...deleted.peek().values()]
-  await Promise.all(now.map(async m => {
-    try {
-      const r = await api.del(path(m.id))
-      batch(() => {
-        loaded.update(all => all?.filter(x => x.id !== m.id) ?? null)
-        deleted.update(all => without(all, [m.id]))
-        unread(r.unread)
-        full.set(false)
-      })
-    } catch (error) {
-      if (error.status === 404) return loaded.update(all => all?.filter(x => x.id !== m.id) ?? null)
-      // Still there, so it is shown again.
-      batch(() => { deleted.update(all => without(all, [m.id])); if (!m.read) count(1) })
-      toast(`The message from ${m.name || m.email} is still in your inbox. ${error.message}`, { kind: 'error' })
-    }
-  }))
+  await Promise.all(kept().map(send))
+}
+async function send(m) {
+  going.add(m.id)
+  const gone = r => batch(() => {
+    going.delete(m.id)
+    loaded.update(all => all?.filter(x => x.id !== m.id) ?? null)
+    deleted.update(all => without(all, [m.id]))
+    unread(r?.unread)
+    full.set(false)
+  })
+  try { gone(await api.del(path(m.id))) } catch (error) {
+    // Deleted already, perhaps by this window before the answer got lost.
+    if (error.status === 404) return gone()
+    // Nobody knows whether it is still there, so it is said again until somebody does.
+    if (error.status === 0) return void setTimeout(() => send(m), 4000)
+    // Still there, so it is shown again.
+    batch(() => { going.delete(m.id); deleted.update(all => without(all, [m.id])); if (!m.read) count(1) })
+    toast(`The message from ${m.name || m.email} is still in your inbox. ${error.message}`, { kind: 'error' })
+  }
 }
 addEventListener('pagehide', settle)

@@ -6,7 +6,7 @@ import { group, text, area, icon } from '../lib/ui.js'
 /** Ties a field to the site: text({ label: 'Heading', ...bind('Hero heading', s => s.home.hero, 'heading') }). */
 export const bind = (label, at, key) => ({
   value: () => at(store.site())?.[key],
-  onInput: v => store.edit(label, s => { const o = at(s); if (o) o[key] = v }),
+  onInput: (v, photos) => store.edit(label, s => { const o = at(s); if (o) o[key] = v }, photos),
 })
 
 // The photo fields belong to the library. Until they load, a quiet space holds their place.

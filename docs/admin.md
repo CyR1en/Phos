@@ -66,16 +66,24 @@ where it is wrong, or let Phos choose again.
 "Replace the file" puts a newer version of a photo in its place. Name, description and every place on
 your site stay. When you move a photo to another category, your pages follow.
 
+What you do with a photo is about the picture you saw. If its file was replaced in the meantime, in another
+window or in the folder, Phos does not move, delete or change the new picture, and does not put it into
+your site. It shows you the new one and says which photo it was, so that you can choose again.
+
 You can drop new files on a gallery. They go into a category first and then into the gallery, in the order
-you chose them.
+you chose them. If the connection breaks on the way, Phos sends the file again as soon as it can, and adds
+it only once. "Stop waiting" ends that. The photo may have arrived all the same, so look before you add it
+again.
 
 Before you delete a photo, Phos lists where it is used and which of those places visitors see now. Where you
 chose nothing, Phos picks a photo itself; the list says so, and another one takes that place. If the photo
-is shown somewhere else by the time you answer, Phos asks again. Deleting moves files to `.trash` in your
+is shown somewhere else by the time you answer, Phos asks again. It does the same when a category you want
+to delete holds other photos by then than the question said. Deleting moves files to `.trash` in your
 photos folder. Nothing is erased. See [Photos](photos.md).
 
-If a photo is deleted in another window while you write about it, your words cannot be saved any more. Phos
-says so and keeps them until you have copied them or let them go. You can publish again after that.
+If a photo is deleted or its file is replaced elsewhere while you write about it, your words cannot be saved
+any more. Phos says so and keeps them until you have copied them or let them go. You can publish again after
+that.
 
 ## Look
 
@@ -101,10 +109,12 @@ A file that cannot be drawn is refused, and the logo you have stays.
 
 ## Publishing
 
-Publish makes the draft live at once. Phos keeps the last 50 published versions. In Settings, under
+Publish makes the draft live at once, as it is when you click. What you change or add while Phos is still
+publishing stays in your next draft. Phos keeps the last 50 published versions. In Settings, under
 "Earlier versions", you can put one back into your draft and look at it before you publish. Phos tells you
 when photos of that version were deleted since then, or when their files are not in the photos folder right
-now.
+now. The list also says which version visitors see. If that one could not be kept, for example because the
+disk is full, it says that too.
 
 Only what you have seen is published. If the site was changed in another window meanwhile, Phos asks which
 version to keep. If those changes have reached your window after you chose Publish, nothing is published
@@ -112,7 +122,8 @@ either: have a look, then choose again. The same goes for discarding your change
 earlier version.
 
 While photos are still on their way into a gallery or a scene, Phos asks whether to publish without them or
-to wait until they are there.
+to wait until they are there and can be shown. Either way it publishes the site as it was when you chose. If
+one of the photos cannot be used, Phos asks again.
 
 Some things do not wait for Publish: photos, their descriptions and categories, the logo and icon, and
 the mail server.

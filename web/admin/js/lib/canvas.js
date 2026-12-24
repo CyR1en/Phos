@@ -72,6 +72,7 @@ export function canvas({ onPick }) {
   let page = ''
   let live = null            // { frame, doc, win, regions, hover, picked }
   let loading = null
+  let again = 0
   let stale = false
   let picked = ''
   let paused = false
@@ -177,17 +178,22 @@ export function canvas({ onPick }) {
       const frame = h('iframe', { class: 'canvas__page', src: url, tabindex: '-1', title: 'Your site, with changes that are not published yet', 'data-coming': true })
       box.append(frame)
       const doc = await ready(frame)
-      const side = { frame, doc, win: frame.contentWindow, regions: [] }
-      if (doc?.body) {
-        dress(side)
-        apply(side)
-        if (keep && live) restore(side, place(live))
-        await settled(side)
-        // Entrances were already seen: go straight to their end.
-        if (keep) for (const a of doc.getAnimations()) if (a.timeline instanceof side.win.DocumentTimeline) try { a.finish() } catch {}
-        if (keep && live) restore(side, place(live))
-        outline(side, side.picked, side.regions.find(r => r.id === picked))
+      // Nothing came, or not a page of the site: what is there stays, and the page is asked for again until it comes.
+      if (!doc?.body?.dataset.page) {
+        frame.remove()
+        clearTimeout(again)
+        again = setTimeout(() => { if (paused) c.behind = true; else load(page === shown) }, 4000)
+        return false
       }
+      const side = { frame, doc, win: frame.contentWindow, regions: [] }
+      dress(side)
+      apply(side)
+      if (keep && live) restore(side, place(live))
+      await settled(side)
+      // Entrances were already seen: go straight to their end.
+      if (keep) for (const a of doc.getAnimations()) if (a.timeline instanceof side.win.DocumentTimeline) try { a.finish() } catch {}
+      if (keep && live) restore(side, place(live))
+      outline(side, side.picked, side.regions.find(r => r.id === picked))
       const old = live
       live = side
       // A part that was switched on from its own form comes into view.
@@ -198,9 +204,10 @@ export function canvas({ onPick }) {
       c.swaps++
       c.last = performance.now()
     })()
-    try { await loading } catch (error) { console.error(error) } finally { loading = null }
+    let came = true
+    try { came = await loading } catch (error) { console.error(error) } finally { loading = null }
     if (stale) { stale = false; return load(page === shown) }
-    shown = page
+    if (came !== false) shown = page
   }
   let shown = ''
 

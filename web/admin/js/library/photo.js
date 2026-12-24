@@ -46,9 +46,9 @@ export function openPhoto(id, { ids = () => [id], onClose, linked } = {}) {
   const near = by => { for (let at = here + by; at >= 0 && at < order.length; at += by) if (store.photo.peek(order[at])) return at; return -1 }
   const step = by => { const at = near(by); if (at >= 0) show(at) }
   const leave = () => { const at = near(1) < 0 ? near(-1) : near(1); if (at >= 0) show(at); else close() }
-  const remove = async id => {
+  const remove = async photo => {
     deleting = true
-    const done = await deletePhotos([id])
+    const done = await deletePhotos([photo])
     deleting = false
     if (done) leave()
     else if (!current.peek()) turn.update(n => n + 1)
@@ -125,7 +125,8 @@ function page(photo, { step, close, remove, here, order, again }) {
   const change = (key, s) => value => { s.set(value); saver.change(at, { [key]: value }) }
   const saved = () => ({ saving: 'Saving', saved: 'Saved', failed: 'Not saved' })[saver.state(at)] ?? ''
   // Another file, or the same one after another try: a new picture, a new shape, or new words about what is wrong with it.
-  effect(() => { const now = store.photo(id); if (!now || now.key !== photo.key || now.problem !== photo.problem) untrack(again) })
+  // Everything that is done here goes along with `photo`, so it is about the picture that is on screen.
+  effect(() => { const now = store.photo(id); if (!now || now.print !== photo.print || now.key !== photo.key || now.problem !== photo.problem) untrack(again) })
   // Leaving is the moment to save, not to wait for more.
   onStop(() => { saver.flush(at) })
   saver.forget(at)          // "Saved" is about this visit
@@ -177,12 +178,13 @@ function page(photo, { step, close, remove, here, order, again }) {
     if (!chosen) return
     refused.set('')
     try {
-      if (!now) throw new Error('This photo was deleted in another window.')
-      await replacePhoto(now, chosen.file)
+      if (!now) throw new Error('The file was not replaced. This photo was deleted in another window.')
+      await replacePhoto({ id: now, print: photo.print }, chosen.file)
       toast(`${name} has a new file`)
     } catch (error) {
-      if (shown) refused.set(error.message)
-      else toast(`${name} keeps its old file. ${error.message}`, { kind: 'error' })
+      // When another file is there by now, this page is drawn again to show it.
+      if (shown && error.status !== 412) refused.set(error.message)
+      else toast(`${name}: ${error.message}`, { kind: 'error', time: 12000 })
     }
   }
 
@@ -209,13 +211,13 @@ function page(photo, { step, close, remove, here, order, again }) {
         h('p', {}, e.taken && h('span', {}, day(e.taken)), photo.width ? h('span', {}, `${photo.width} × ${photo.height}`) : null, photo.source_bytes ? h('span', {}, bytes(photo.source_bytes)) : null, h('span', {}, photo.file)))),
     h('section', { class: 'ui-group' }, h('h3', { class: 'ui-group__title' }, 'Where it is used'), usesOf(id, () => cat()?.name)),
     h('section', { class: 'ui-group' },
-      select({ label: 'Category', value: home, options: () => store.library().categories.map(c => ({ value: c.slug, label: c.name })), onInput: async to => { home.set(to); if (!await movePhotos([id], to)) home.set(photo.category) } }),
+      select({ label: 'Category', value: home, options: () => store.library().categories.map(c => ({ value: c.slug, label: c.name })), onInput: async to => { home.set(to); if (!await movePhotos([photo], to)) home.set(photo.category) } }),
       h('div', { class: 'lib-photo__acts' },
-        ready && button({ label: () => (cat()?.cover === id ? 'Is the category cover' : 'Use as category cover'), disabled: () => cat()?.cover === id, onClick: () => patchCategory(photo.category, { cover: id }) }),
-        ready && button({ label: 'Add to gallery', onClick: ev => { galleryMenu(ev.currentTarget, [id]) } }),
+        ready && button({ label: () => (cat()?.cover === id ? 'Is the category cover' : 'Use as category cover'), disabled: () => cat()?.cover === id, onClick: () => patchCategory(photo.category, { cover: id, cover_print: photo.print }) }),
+        ready && button({ label: 'Add to gallery', onClick: ev => { galleryMenu(ev.currentTarget, [photo]) } }),
         // A photo that could not be developed has this button in the middle of the page.
         !photo.problem && button({ label: 'Replace the file', onClick: replace, disabled: () => replacing().has(id) }),
-        button({ label: 'Delete photo', kind: 'danger', onClick: () => remove(id) })),
+        button({ label: 'Delete photo', kind: 'danger', onClick: () => remove(photo) })),
       !photo.problem && progress(id, refused)))
   return [h('div', { class: 'lib-photo__view' }, top, ready ? print : trouble(photo, { replace, refused })), form]
 }
@@ -229,7 +231,12 @@ function usesOf(id, category) {
     try {
       const r = await api.post('uses', { photos: [id], category: '' })
       if (mine === serial) batch(() => { uses.set(r); wrong.set('') })
-    } catch (error) { if (mine === serial) wrong.set(error.message) }
+    } catch (error) {
+      if (mine !== serial) return
+      wrong.set(error.message)
+      clearTimeout(timer)
+      timer = setTimeout(ask, 4000)
+    }
   }
   // Asked again when something was saved, once for several changes in a row.
   effect(() => { store.savedTick(); clearTimeout(timer); timer = setTimeout(ask, untrack(uses) ? 400 : 0) })
@@ -247,15 +254,17 @@ function usesOf(id, category) {
 /// Instead of a photo that was deleted while it was open here, with what the owner had typed about it.
 function gone(id, { step, close }) {
   const top = h('div', { class: 'lib-photo__top' }, iconButton({ label: 'Previous photo', icon: 'left', onClick: () => { step(-1) } }), iconButton({ label: 'Next photo', icon: 'right', onClick: () => { step(1) } }), iconButton({ label: 'Close', icon: 'close', onClick: close }))
-  return [h('div', { class: 'lib-photo__view' }, top, h('div', { class: 'lib-photo__trouble' }, h('p', { class: 'head' }, 'This photo is gone'), h('p', {}, `${id.split('/')[1]} was deleted in another window, or its file is no longer in the photos folder.`))),
+  return [h('div', { class: 'lib-photo__view' }, top, h('div', { class: 'lib-photo__trouble' }, h('p', { class: 'head' }, 'This photo is gone'), h('p', {}, `${id.split('/')[1]} was deleted, or its file is no longer in the photos folder.`))),
     h('div', { class: 'lib-photo__form' }, h('section', { class: 'ui-group' }, () => store.lost().length > 0 && h('p', { class: 'ui-hint' }, 'What you changed could not be saved any more. Copy what you still need.'), lostWords()))]
 }
 
 /// How far the new file is, and why it was refused.
 const progress = (id, refused) => h('div', { class: 'lib-swap', role: 'status' }, () => {
-  const sent = replacing().get(id)
-  if (sent) return [h('p', { class: 'ui-hint' }, () => (sent() < 1 ? `Sending the new file, ${Math.round(sent() * 100)}%` : 'Developing the new file')), h('i', { style: { scale: () => `${sent()} 1` }, 'aria-hidden': 'true' })]
-  return refused() && h('p', { class: 'ui-over' }, `The file was not replaced. ${refused()}`)
+  const now = replacing().get(id)
+  if (!now) return refused() && h('p', { class: 'ui-over' }, refused())
+  const { sent, away, stop } = now
+  if (away()) return [h('p', { class: 'ui-hint' }, 'Phos does not answer. The new file is sent again as soon as it does.'), button({ label: 'Stop waiting', onClick: stop })]
+  return [h('p', { class: 'ui-hint' }, () => (sent() < 1 ? `Sending the new file, ${Math.round(sent() * 100)}%` : 'Developing the new file')), h('i', { style: { scale: () => `${sent()} 1` }, 'aria-hidden': 'true' })]
 })
 
 /// What went wrong with a photo that could not be developed, and what to do about it.
@@ -266,6 +275,6 @@ function trouble(photo, { replace, refused }) {
     h('div', { class: 'lib-photo__acts' },
       button({ label: 'Replace the file', kind: 'primary', onClick: replace, disabled: () => replacing().has(photo.id) }),
       button({ label: 'Try again', disabled: () => replacing().has(photo.id), onClick: async () => {
-        try { await store.setLibrary(await api.post(`${path(photo.id)}/develop`)) } catch (error) { failed(error) }
+        try { await store.setLibrary(await api.post(`${path(photo.id)}/develop`, undefined, { print: photo.print })) } catch (error) { failed(error); if (error.status === 412) store.refresh().catch(() => {}) }
       } })), progress(photo.id, refused))
 }

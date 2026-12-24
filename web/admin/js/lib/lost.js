@@ -1,5 +1,5 @@
-// What the owner changed about something that is gone. It cannot be saved any more, so it is shown here to be copied, and
-// stays until the owner lets it go.
+// What the owner changed about a photo that is gone, or that is another picture by now. It cannot be saved any more, so it is
+// shown here to be copied, and stays until the owner lets it go.
 import { h } from './dom.js'
 import { store } from './store.js'
 import { saver } from './saver.js'
@@ -29,6 +29,6 @@ export const lostWords = () => h('ul', { class: 'lost' }, () => store.lost().map
 }))
 
 export const showLost = () => sheet({
-  title: 'Not saved', content: close => h('div', {}, h('p', { class: 'ui-sheet__text' }, () => (store.lost().length ? 'You changed this about something that is gone by now. Copy what you still need, then let it go.' : 'Nothing is left here.')), lostWords()),
+  title: 'Not saved', content: close => h('div', {}, h('p', { class: 'ui-sheet__text' }, () => (store.lost().length ? 'You changed this about something that is gone or replaced by now. Copy what you still need, then let it go.' : 'Nothing is left here.')), lostWords()),
   actions: close => [button({ label: 'Close', onClick: close })],
 })

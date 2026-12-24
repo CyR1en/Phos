@@ -11,7 +11,7 @@ import { store } from '../lib/store.js'
 import { toast, say } from '../lib/ui.js'
 import { pickPhotos, following } from '../library/picker.js'
 import * as G from './geometry.js'
-import { addFiles, arrived, jobs } from '../library/upload.js'
+import { addFiles, arrived, jobs, notAdded } from '../library/upload.js'
 import { fillScene, hangs } from '../panels/scenes.js'
 import { joined, original } from './layouts.js'
 import { createStage } from './stage.js'
@@ -72,11 +72,12 @@ function sceneEditor(id) {
     },
 
     // -- Changing the scene
-    edit(label, fn) { store.edit(label, site => { const s = site.home.scenes.find(s => s.id === id); if (s) fn(s) }) },
-    commit(label, next, { settle } = {}) {
+    // `photos` that the owner chose for it, and `by` which uploads they came: see store.edit.
+    edit(label, fn, photos, by) { store.edit(label, site => { const s = site.home.scenes.find(s => s.id === id); if (s) fn(s) }, photos, by) },
+    commit(label, next, { settle, photos } = {}) {
       ed.ours = !settle
       const d = device.peek()
-      ed.edit(label, s => { s[d] = next })
+      ed.edit(label, s => { s[d] = next }, photos)
       ed.ours = false
     },
     patch(change, label) {
@@ -147,37 +148,37 @@ function sceneEditor(id) {
       const l = { photo: photoId, x: 0, y: 0, w: 30, h: 30, z: 10, radius: 0, crop_x: 50, crop_y: 50, crop_zoom: 1, hidden: false, ...place }
       return G.patched(l, { ...G.photoShape(l, ed.aspect(photoId), G.SCREENS[d]), crop_x: p?.focus_x ?? 50, crop_y: p?.focus_y ?? 50, ...at })
     },
-    insert(ids, at, d = device.peek()) {
+    insert(photos, at, d = device.peek(), by) {
       // Read from the site and not from the table: files can arrive after the owner left, or turned to the other screen.
-      const had = store.site.peek().home.scenes.find(s => s.id === id)?.[d]; if (!had || !ids.length) return
-      const next = joined(had, ids, d, { layer: ed.layer, aspect: ed.aspect, at })
+      const ids = photos.map(p => p.id), had = store.site.peek().home.scenes.find(s => s.id === id)?.[d]; if (!had || !ids.length) return
+      const put = list => joined(list, ids, d, { layer: ed.layer, aspect: ed.aspect, at }), next = put(had)
       const count = Math.min(ids.length, had.filter(l => !l.photo).length + G.MAX_LAYERS - had.length)
       if (count < ids.length) toast(`A scene holds ${G.MAX_LAYERS} photos. ${count ? `${several(count)} of ${ids.length} fitted.` : 'Remove some before you add others.'}`, { kind: 'error' })
       if (!count) return
       batch(() => {
         const here = d === device.peek()
         if (here) { mode.set('edit'); preview.leave() }
-        ed.edit(`Add ${several(count)}`, s => { s[d] = next })
+        ed.edit(`Add ${several(count)}`, s => { s[d] = put(s[d]) }, photos, by)
         if (here) chosen.set(next.flatMap((l, i) => l.photo === had[i]?.photo ? [] : [i]))
       })
       const other = d === 'mobile' ? 'desktop' : 'mobile', as = store.moved.peek()
-      if (count === ids.length) toast(`Added ${several(count)} for ${LARGE[d]}`, { action: { label: `Add for ${LARGE[other]} too`, onClick: () => store.today(ids, as, now => ed.edit(`Add ${several(count)} for ${LARGE[other]}`, s => { s[other] = joined(s[other], now.filter(Boolean), other, { layer: ed.layer, aspect: ed.aspect }) })) } })
+      if (count === ids.length) toast(`Added ${several(count)} for ${LARGE[d]}`, { action: { label: `Add for ${LARGE[other]} too`, onClick: () => store.still(photos, as, now => ed.edit(`Add ${several(count)} for ${LARGE[other]}`, s => { s[other] = joined(s[other], now.map(p => p.id), other, { layer: ed.layer, aspect: ed.aspect }) }, now)) } })
     },
     /** Hangs the owner's photos in the empty places, on both devices. */
     fill() { store.edit('Fill the scene with photos', s => fillScene(s.home.scenes.find(x => x.id === id), store.library.peek())); say('Filled with your photos'); stage.focus(-1) },
     async add() {
-      const ids = await pickPhotos({ title: `Add photos for ${LARGE[device.peek()]}`, multiple: true, selected: [] })
-      if (ids?.length) ed.insert(ids)
+      const photos = await pickPhotos({ title: `Add photos for ${LARGE[device.peek()]}`, multiple: true, selected: [] })
+      if (photos?.length) ed.insert(photos)
     },
     async replace() {
       const i = chosen.peek()[0], l = layers.peek()[i]; if (!l) return
-      const name = ed.name(i), old = following([l.photo]), ids = await pickPhotos({ title: l.photo ? `Swap ${name} for` : 'Choose a photo for this place', multiple: false, selected: [l.photo] }), next = ids?.[0], [was] = old.now()
+      const name = ed.name(i), old = following([l.photo]), photos = await pickPhotos({ title: l.photo ? `Swap ${name} for` : 'Choose a photo for this place', multiple: false, selected: [l.photo] }), next = photos?.[0]?.id, [was] = old.now()
       old.stop()
       if (!next || next === was) return
       // Another window may have changed the scene meanwhile. Only the place that was meant gets the photo.
       if (layers.peek()[i]?.photo !== was) return toast('The scene was changed in another window meanwhile, so nothing was replaced. Choose the place again.', { kind: 'error' })
       const p = store.photo(next)
-      ed.commit(l.photo ? `Swap ${name}` : 'Choose a photo', layers.peek().map((x, k) => k === i ? { ...x, photo: next, crop_x: p?.focus_x ?? 50, crop_y: p?.focus_y ?? 50, crop_zoom: 1 } : x))
+      ed.commit(l.photo ? `Swap ${name}` : 'Choose a photo', layers.peek().map((x, k) => k === i ? { ...x, photo: next, crop_x: p?.focus_x ?? 50, crop_y: p?.focus_y ?? 50, crop_zoom: 1 } : x), { photos })
     },
     /** Files dropped on the table go to the library first, into the category the scene draws from. */
     async receive(files, at) {
@@ -188,11 +189,11 @@ function sceneEditor(id) {
       const d = device.peek(), done = toast(`Adding ${several(images.length)} to ${all.find(c => c.slug === slug)?.name || slug}`, { time: 60000 })
       // Through the same queue as everywhere else, which asks before the page closes and shows under Photos what did not arrive.
       const keys = addFiles(images.map(file => ({ file })), slug, { scene: true })
-      await arrived(keys, ids => {
+      await arrived(keys, photos => {
         done()
         const lost = keys.map(key => jobs.peek().find(j => j.key === key)).find(j => j?.phase === 'failed')
-        if (lost) toast(`${lost.name} was not added. ${lost.error}`, { kind: 'error' })
-        ed.insert(ids, at, d)
+        if (lost) toast(notAdded(lost), { kind: 'error' })
+        ed.insert(photos, at, d, keys)
       })
     },
     addScene() {

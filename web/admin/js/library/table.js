@@ -1,7 +1,8 @@
 // The light table: photos in justified rows, at a height the owner chooses.
 // The library, the picker, galleries and photo list fields all lay their photos on this one.
-import { h, effect, untrack, scope } from '../lib/dom.js'
+import { h, signal, effect, untrack, scope } from '../lib/dom.js'
 import { store, photoUrl } from '../lib/store.js'
+import { toast } from '../lib/ui.js'
 
 const TICK = 'M5 12.5 10 17.5 19 7'
 const CROSS = 'M6 6 18 18 M18 6 6 18'
@@ -37,6 +38,44 @@ export const photoItem = (photo, key = photo.id) => ({
   state: photo.problem ? 'problem' : photo.key ? 'ready' : 'developing',
 })
 
+/// What the owner has chosen on a table: a signal of ids, in the order they were chosen. `photos()` has them as { id, print },
+/// each as the picture it was at that moment. One whose file is replaced later is not what they chose any more, so it is let go,
+/// but for those that `stays(id)` is true for, because they do not come from the table.
+export function picks(start = [], stays = () => false) {
+  const ids = signal([]), seen = new Map(), look = id => { const p = store.photo.peek(id); return { print: p?.print, key: p?.key } }
+  const chosen = () => ids()
+  chosen.peek = ids.peek
+  chosen.set = next => {
+    for (const id of seen.keys()) if (!next.includes(id)) seen.delete(id)
+    for (const id of next) if (!seen.has(id)) seen.set(id, look(id))
+    ids.set(next)
+  }
+  chosen.print = id => seen.get(id)?.print
+  chosen.photos = () => ids.peek().map(id => ({ id, print: chosen.print(id) }))
+  /// The photos have other names from now on.
+  chosen.follow = names => {
+    const now = [...seen].map(([id, was]) => [names.get(id), was]).filter(([id]) => id)
+    seen.clear()
+    for (const [id, was] of now) seen.set(id, was)
+    ids.set(ids.peek().map(id => names.get(id)).filter(Boolean))
+  }
+  chosen.check = () => {
+    const other = []
+    for (const [id, was] of seen) {
+      const now = look(id)
+      if (!now.print || now.print === was.print) continue
+      if (stays(id) || now.print === store.print(id, was.print)) seen.set(id, now)
+      // Which file it had before it was developed, only the server knows.
+      else if (was.key) other.push(id)
+    }
+    if (!other.length) return
+    chosen.set(ids.peek().filter(id => !other.includes(id)))
+    toast(`${other.length === 1 ? `${other[0].split('/')[1]} is not chosen any more, because its file was` : `${other.length} photos are not chosen any more, because their files were`} replaced just now. Choose again if you still want ${other.length === 1 ? 'it' : 'them'}.`, { kind: 'error', time: 9000 })
+  }
+  chosen.set(start)
+  return chosen
+}
+
 /// Places photos in rows of equal height that fill the width. The last row keeps its own size.
 export function justify(ratios, width, target, gap) {
   const boxes = []
@@ -71,11 +110,12 @@ const spread = (list, from, to) => list.slice(Math.min(from, to), Math.max(from,
  *   label        what the table holds, for screen readers
  *   size         signal: wanted row height in px
  *   gap          px between photos
- *   selection    signal: ids, in the order they were chosen
+ *   selection    see picks
  *   press        what a plain click does: 'open' (toggles while something is selected) or 'toggle'
  *   usable(item) whether a photo can be chosen at all
  *   numbered     show the order of choosing instead of a tick
- *   onOpen(item), onRemove(items), onReorder(keys, index), onDrop(target, ids, as)      `as`: as of when the ids are meant
+ *   onOpen(item), onRemove(items, photos), onReorder(keys, index), onDrop(target, photos, as)
+ *                photos: [{ id, print }], as they were on screen. `as`: as of when they are meant
  *   canDrop(target) -> bool      targets carry `data-drop`
  *   removable    a button on each photo that calls onRemove
  *   stage        element whose empty space starts a marquee, scroller: element that scrolls
@@ -118,6 +158,13 @@ export function lightTable(options) {
   function paint(cell, item) {
     const { node, note } = cell, before = cell.item
     cell.item = item
+    // Another file: the picture of the one before must not stay for as long as the new one takes to come.
+    if (before.photo && item.photo && before.photo.print !== item.photo.print && (cell.img || cell.local)) {
+      cell.img?.remove(); cell.local?.remove()
+      cell.img = cell.local = null
+      cell.wanted = 0
+      cell.paper.style.backgroundImage = ''
+    }
     node.dataset.state = item.state
     if (options.usable) node.setAttribute('aria-disabled', !options.usable(item))
     const label = item.state === 'problem' ? `${item.name}, could not be developed` : item.state === 'ready' ? item.name : `${item.name}, ${item.state === 'failed' ? 'not added' : 'being added'}`
@@ -254,6 +301,8 @@ export function lightTable(options) {
       }
     }
   }
+  /// What the owner had in front of them: the picture they chose, or the one that is there now.
+  const seenAs = items => items.filter(i => i.id).map(({ id, photo }) => ({ id, print: selection?.print(id) ?? photo?.print }))
   const can = cell => !!cell?.item.id && (options.usable?.(cell.item) ?? true)
   function toggle(cell) {
     if (!selection || !can(cell)) return
@@ -324,8 +373,8 @@ export function lightTable(options) {
     } else if (e.key === 'Escape' && chosen().length) { e.preventDefault(); e.stopPropagation(); return selection.set([]) }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && options.onRemove) {
       e.preventDefault()
-      const ids = chosen()
-      return options.onRemove(ids.length ? order.filter(c => ids.includes(c.item.id)).map(c => c.item) : [cell.item])
+      const ids = chosen(), items = ids.length ? order.filter(c => ids.includes(c.item.id)).map(c => c.item) : [cell.item]
+      return options.onRemove(items, seenAs(items))
     } else return
     e.preventDefault()
     if (!next) return
@@ -397,7 +446,7 @@ export function lightTable(options) {
     if (items.length > 1) ghost.append(h('span', { class: 'lib-table__count mark' }, String(items.length)))
     // Inside an open dialog the ghost has to live in the same layer.
     ;(el.closest('dialog') || document.body).append(ghost)
-    const keysMoving = items.map(i => i.key)
+    const keysMoving = items.map(i => i.key), photos = seenAs(items)
     keysMoving.forEach(k => cells.get(k)?.node.classList.add('lib-frame--lifted'))
     let target = null, slot = null
     const move = (x, y) => {
@@ -428,7 +477,7 @@ export function lightTable(options) {
         keysMoving.forEach(k => cells.get(k)?.node.classList.remove('lib-frame--lifted'))
         setTimeout(() => { dragged = false })
         if (!ok) return
-        if (target) options.onDrop(target, items.map(i => i.id).filter(Boolean), as)
+        if (target) options.onDrop(target, photos, as)
         // Photos moved in another window while these hung in the air: the places here are other ones now.
         else if (slot && options.onReorder && as === store.moved.peek()) options.onReorder(keysMoving, slot.index)
       },
@@ -497,7 +546,7 @@ export function lightTable(options) {
   const watch = new ResizeObserver(() => requestAnimationFrame(() => { if (el.isConnected && el.clientWidth !== width) layout() }))
   watch.observe(el)
   // Chosen photos stay chosen when they are moved, here or in another window.
-  if (selection) stops.push(effect(mark), store.keep({ names: () => selection.peek(), follow: names => selection.set(selection.peek().map(id => names.get(id)).filter(Boolean)) }))
+  if (selection) stops.push(effect(mark), store.keep({ names: selection.peek, follow: selection.follow }), effect(() => { store.library(); untrack(selection.check) }))
   if (size) stops.push(effect(() => { size(); if (order.length) untrack(() => layout()) }))
 
   return {

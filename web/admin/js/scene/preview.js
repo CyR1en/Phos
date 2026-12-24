@@ -41,7 +41,7 @@ export function createPreview(ed) {
     const scene = ed.scene()
     if (!scene) return
     clearTimeout(timer)
-    timer = setTimeout(async () => {
+    const draw = async () => {
       const mine = ++asked
       try {
         const html = await api.post('scene/preview', scene)
@@ -49,8 +49,14 @@ export function createPreview(ed) {
         latest = html
         failed.set('')
         if (page) put(html)
-      } catch (error) { if (mine === asked) failed.set(error.message) }
-    }, latest ? 220 : 0)
+      } catch (error) {
+        if (mine !== asked) return
+        failed.set(error.message)
+        // No answer, or trouble that passes: the same scene again, until it is there.
+        if (!error.status || error.status >= 500) timer = setTimeout(draw, 4000)
+      }
+    }
+    timer = setTimeout(draw, latest ? 220 : 0)
   })
 
   // Not scrollHeight: prints that fly past the window make the document taller for a moment.

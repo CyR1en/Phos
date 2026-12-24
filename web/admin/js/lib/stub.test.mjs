@@ -11,6 +11,7 @@ globalThis.document = {
   createElement: () => new Element(), createElementNS: () => new Element(), createComment: () => new Element(), createTextNode: () => new Element(), createDocumentFragment: () => new Element(),
 }
 globalThis.addEventListener ??= () => {}
+globalThis.removeEventListener ??= () => {}
 // Messages stay on screen for a while. The tests do not wait for them to go.
 const later = globalThis.setTimeout
 globalThis.setTimeout = (fn, ms, ...rest) => { const timer = later(fn, ms, ...rest); if (ms > 1000) timer.unref(); return timer }
@@ -19,13 +20,15 @@ globalThis.location ??= { hash: '', origin: 'http://phos.test', pathname: '/admi
 globalThis.localStorage ??= { getItem: () => null, setItem() {} }
 
 /**
- * Requests in the order they came: { method, path, body, revision, moved, answer(status, body) }. `on(request)` may answer at once.
- * `moved` is as of when the request means the names in it.
+ * Requests in the order they came: { method, path, body, revision, moved, print, again, file, answer(status, body) }. `on(request)`
+ * may answer at once, and answer(0) breaks the connection. `moved` is as of when the request means the names in it, `print` which
+ * picture, and `again` says that the file may have arrived before.
  */
 export const server = { asked: [], on: null }
 globalThis.fetch = (url, init = {}) => new Promise((resolve, reject) => {
   const request = {
     method: init.method ?? 'GET', path: String(url).replace(/^\/api\//, ''), body: init.body && JSON.parse(init.body), revision: init.headers?.['If-Match'], moved: init.headers?.['X-Phos-Moved'],
+    print: init.headers?.['X-Phos-Print'], again: init.headers?.['X-Phos-Again'], file: init.file,
     answer: (status, body) => (status ? resolve({ ok: status < 300, status, headers: { get: () => 'application/json' }, text: async () => JSON.stringify(body) }) : reject(new TypeError('offline'))),
   }
   server.asked.push(request)

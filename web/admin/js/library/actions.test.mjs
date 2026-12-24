@@ -4,7 +4,8 @@ import '../lib/stub.test.mjs'
 import { server } from '../lib/stub.test.mjs'
 import { fresh, text } from '../lib/phos.test.mjs'
 const { store } = await import('../lib/store.js')
-const { slugFor, missedIn, movePhotos, createGallery, orderCategories } = await import('./actions.js')
+const { slugFor, missedIn, movePhotos, deletePhotos, createGallery, orderCategories } = await import('./actions.js')
+const { picks } = await import('./table.js')
 const { placeOf } = await import('./uses.js')
 
 test('addresses are free, and never empty', () => {
@@ -50,10 +51,10 @@ test('every place the server can name has words and a way to it', () => {
 
 const start = async options => { const phos = fresh(options); await store.load(); server.asked = []; return phos }
 test('what was chosen before another window moved it is still the photo that moves', async () => {
-  const phos = await start({ photos: ['a/x.jpg', 'a/y.jpg'], categories: ['a', 'b', 'c'] }), { who } = phos.photos[0], as = store.moved.peek()
+  const phos = await start({ photos: ['a/x.jpg', 'a/y.jpg'], categories: ['a', 'b', 'c'] }), { who } = phos.photos[0], as = store.moved.peek(), chosen = [store.photo('a/x.jpg')]
   phos.move('a/x.jpg', 'b'); const other = phos.add('a/x.jpg').who
   await store.refresh()
-  assert.equal(await movePhotos(['a/x.jpg'], 'c', as), true)
+  assert.equal(await movePhotos(chosen, 'c', as), true)
   assert.equal(phos.who('c/x.jpg'), who)
   assert.equal(phos.who('a/x.jpg'), other)
   assert.equal(store.photo('c/x.jpg').who, who)
@@ -79,4 +80,37 @@ test('a new order of categories is not taken back by an older library, and goes 
   held.refuse(400, { error: 'No.' })
   await new Promise(done => setTimeout(done, 5))
   assert.equal(names(), 'ab')
+})
+
+test('only the picture that was on screen is moved, and the others go on', async () => {
+  const phos = await start({ photos: ['a/x.jpg', 'a/y.jpg', 'a/z.jpg'] }), chosen = ['a/x.jpg', 'a/y.jpg', 'a/z.jpg'].map(id => store.photo(id))
+  phos.swap('a/y.jpg')
+  assert.equal(await movePhotos(chosen, 'b'), true)
+  assert.deepEqual(phos.photos.map(p => p.id), ['b/x.jpg', 'a/y.jpg', 'b/z.jpg'])
+  assert.equal(store.photo('a/y.jpg').print, phos.photos[1].print, 'and the owner sees what is there now')
+  assert.deepEqual(server.asked.filter(r => /move$/.test(r.path)).map(r => r.print), chosen.map(p => p.print))
+  assert.deepEqual(phos.bare, [])
+})
+
+test('a photo that became another picture is not deleted, and nobody is asked about it', async () => {
+  const phos = await start({ photos: ['a/x.jpg'] }), photo = store.photo('a/x.jpg')
+  phos.swap('a/x.jpg')
+  assert.equal(await deletePhotos([photo]), false)
+  assert.equal(phos.photos.length, 1)
+  assert.deepEqual(server.asked.filter(r => r.path === 'delete'), [])
+  assert.equal(store.photo('a/x.jpg').print, phos.photos[0].print)
+})
+
+test('what is chosen on a table is the picture it was then, follows its photo, and is let go when the file is replaced', async () => {
+  const phos = await start({ photos: ['a/x.jpg', 'a/y.jpg', 'a/z.jpg'] }), { print } = store.photo('a/x.jpg')
+  const chosen = picks(['a/x.jpg', 'a/y.jpg', 'a/z.jpg'], id => id === 'a/z.jpg'), stop = store.keep({ names: chosen.peek, follow: chosen.follow })
+  phos.move('a/x.jpg', 'b'); phos.add('a/x.jpg'); await store.refresh()
+  assert.deepEqual(chosen.photos()[0], { id: 'b/x.jpg', print })
+  phos.swap('a/y.jpg'); phos.swap('a/z.jpg'); await store.refresh(); chosen.check()
+  assert.deepEqual(chosen(), ['b/x.jpg', 'a/z.jpg'])
+  // Replaced by this window itself: the owner knows.
+  const now = phos.swap('b/x.jpg').print
+  store.inherit('b/x.jpg', print, now); await store.refresh(); chosen.check()
+  assert.deepEqual(chosen.photos()[0], { id: 'b/x.jpg', print: now })
+  stop()
 })

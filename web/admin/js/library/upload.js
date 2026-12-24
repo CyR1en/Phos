@@ -12,8 +12,10 @@ const READS = /\.(jpe?g|png|webp)$/i
 const IGNORE = /^(\.|_meta\.yaml$|thumbs\.db$|desktop\.ini$)/i
 
 /// Every photo being added, in the order they were chosen:
-/// { key, file, name, category, moved, phase, sent: signal 0..1, error, again, preview, ratio, id, gallery, scene, hung, turn }
-/// phase: waiting, sending, developing, done, failed. `id` is '' until the photo is in the library of this window.
+/// { key, file, name, category, moved, phase, sent: signal 0..1, error, again, tried, unsure, preview, ratio, id, print, gallery, scene, hung, turn }
+/// phase: waiting, sending, away, developing, done, failed. `id` is '' until the photo is in the library of this window, and
+/// `print` is the picture it is. `away`: no answer came, so nobody knows whether the file arrived. It is sent again as soon as the
+/// server can be reached. `unsure`: the owner did not want to wait for that. `tried`: it may have arrived before.
 /// `gallery` is the id of the one that gets the photo as soon as it is there, `scene` says that a scene does, and `hung` that
 /// this is settled. `moved` is as of when the category was chosen.
 export const jobs = signal([])
@@ -41,7 +43,7 @@ export function addFiles(files, category, { gallery = '', scene = false } = {}) 
   const fresh = []
   for (const { file } of files) {
     if (IGNORE.test(file.name)) continue
-    const job = { key: `job:${++serial}`, turn: serial, file, name: file.name, category, moved: store.moved.peek(), gallery, scene, hung: false, phase: 'waiting', sent: signal(0), error: '', again: true, preview: '', ratio: 1.5, id: '' }
+    const job = { key: `job:${++serial}`, turn: serial, file, name: file.name, category, moved: store.moved.peek(), gallery, scene, hung: false, phase: 'waiting', sent: signal(0), error: '', again: true, tried: false, unsure: false, preview: '', ratio: 1.5, id: '', print: '' }
     const error = refused(file)
     if (error) Object.assign(job, { phase: 'failed', again: false, error })
     fresh.push(job)
@@ -113,7 +115,7 @@ function pump() {
     const job = jobs.peek().find(j => j.phase === 'waiting')
     if (!job) return
     running++
-    patch(job.key, { phase: 'sending', error: '' })
+    patch(job.key, { phase: 'sending', error: '', unsure: false })
     send(job).finally(() => { running--; pump() })
   }
 }
@@ -121,14 +123,42 @@ function pump() {
 async function send(job) {
   job.sent.set(0)
   try {
-    const answer = await api.upload(photoPath(`${job.category}/${job.name}`), job.file, { moved: job.moved, onProgress: part => job.sent.set(part) })
+    const answer = await api.upload(photoPath(`${job.category}/${job.name}`), job.file, { moved: job.moved, repeated: job.tried, onProgress: part => job.sent.set(part) })
     job.sent.set(1)
+    patch(job.key, { print: answer.photo.print })
     if (answer.moved === store.moved.peek()) batch(() => { land(job, answer.photo.id); store.setLibrary(answer) })
     else landLater(job, answer)
   } catch (error) {
-    patch(job.key, { phase: 'failed', again: ![404, 410, 413, 415].includes(error.status), error: error.message })
+    if (error.status) return patch(job.key, { phase: 'failed', tried: true, unsure: job.tried && says(error), again: ![404, 410, 413, 415].includes(error.status), error: error.message })
+    if (!jobs.peek().some(j => j.phase === 'away')) toast('Phos does not answer. Photos that were on their way are sent again as soon as it does, and none is added twice.', { kind: 'error' })
+    patch(job.key, { phase: 'away', tried: true })
+    reachable().then(() => { if (find(job.key)?.phase === 'away') retry(job.key) })
   }
 }
+/// An answer that is about the server at this moment. It says nothing about a file that was sent before.
+const says = ({ status }) => status === 410 || status === 429 || status >= 500
+let reaching = null
+/// Resolves when the server answers again. Looks every few seconds, and at once when the browser is back online.
+function reachable() {
+  return (reaching ??= (async () => {
+    for (;;) {
+      await new Promise(done => {
+        const go = () => { clearTimeout(timer); removeEventListener('online', go); done() }, timer = setTimeout(go, 4000)
+        addEventListener('online', go)
+      })
+      // Whatever it says is an answer.
+      const error = await api.get('session').then(() => null, e => e)
+      if (error?.status !== 0) return void (reaching = null)
+    }
+  })())
+}
+/// The owner does not want to wait any longer for the ones that nobody knows about.
+export function stopWaiting() {
+  jobs.update(list => list.map(j => (j.phase === 'away' ? { ...j, phase: 'failed', unsure: true, error: 'No answer came. Look for it under Photos. Trying again does not add it twice.' } : j)))
+}
+/// What became of one that is not there, as a sentence.
+export const notAdded = job => (job.unsure ? `It is not certain that ${job.name} was added.` : job.id ? `${job.name} could not be developed.` : `${job.name} was not added.`) + ` ${job.error}`
+
 function land(job, id) {
   if (id) keys.set(id, job.key)
   patch(job.key, id ? { id, phase: 'developing' } : { phase: 'done', hung: true })
@@ -149,8 +179,14 @@ async function landLater(job, { photo, moved }) {
 
 /// Still on its way into a gallery or a scene.
 const open = j => !!(j.gallery || j.scene) && !j.hung && j.phase !== 'failed'
-// With those that failed, so that whoever waits for them can say so.
-store.join({ unsaved: () => false, flush: async () => {}, trouble: () => '', coming: () => jobs().filter(j => (j.gallery || j.scene) && !j.hung) })
+// With those that failed, so that whoever waits for them can say so. One that somebody waits for is not there before visitors
+// can see it, so it has to be developed too, and has failed when that is not possible.
+store.join({ unsaved: () => false, flush: async () => {}, trouble: () => '', coming: asked => jobs().filter(j => j.gallery || j.scene).flatMap(j => {
+  const photo = j.hung && asked?.has(j.key) && store.photo(j.id)
+  if (j.hung && (!photo || (photo.key && !photo.problem))) return []
+  const now = !photo ? j : photo.problem ? { ...j, phase: 'failed', error: photo.problem } : { ...j, phase: 'developing' }
+  return [{ ...now, said: notAdded(now) }]
+}) })
 
 let hanging = false
 async function hangAll() {
@@ -178,7 +214,7 @@ function hang(job) {
       if (photos.includes(job.id)) return
       const at = photos.findIndex(p => later.has(p))
       photos.splice(at < 0 ? photos.length : at, 0, job.id)
-    })
+    }, [job], [job.key])
   }
   patch(job.key, { hung: true })
   return there
@@ -187,20 +223,42 @@ effect(() => { jobs(); store.site(); store.conflict(); untrack(hangAll) })
 // The order is known until nothing that was chosen earlier can come any more. What failed can be tried again.
 effect(() => { for (const id of [...orders.keys()]) if (!jobs().some(j => j.gallery === id && !j.hung && (j.phase !== 'failed' || j.again))) orders.delete(id) })
 
-/// Files on their way into the place of a photo: id -> signal 0..1, how much of it was sent.
+/// Files on their way into the place of a photo: id -> { sent: signal 0..1, away: signal, true while the server does not answer, stop() }.
 export const replacing = signal(new Map())
 /// Puts another file in the place of a photo, which keeps its words and every place it is used in. Its ending
 /// follows the new file. The old photo stays untouched when the new file cannot be used, and the reason is thrown.
 /// Once the server has the file, nothing is thrown any more: looking at the result can wait, and must not sound like a failure.
-export async function replacePhoto(id, file) {
+/// When no answer comes the same file is sent again until there is one, or until the owner stops that. Then `unsure` is thrown.
+export async function replacePhoto({ id, print }, file) {
   const error = refused(file)
-  if (error) throw new Error(`${file.name}: ${error}`)
-  const sent = signal(0), at = photoPath(id), moved = store.moved.peek()
-  const show = on => replacing.update(all => new Map(on ? [...all, [id, sent]] : [...all].filter(([, s]) => s !== sent)))
+  if (error) throw new Error(`The file was not replaced. ${file.name}: ${error}`)
+  let stopped, lost = false
+  const unsure = why => Object.assign(new Error(`It is not certain whether the file was replaced. ${why} Look at the photo when Phos can be reached again. You can replace it with the same file once more.`), { unsure: true })
+  const sent = signal(0), away = signal(false), at = photoPath(id), moved = store.moved.peek(), stop = new Promise(done => { stopped = done }), entry = { sent, away, stop: () => stopped(true) }
+  const show = on => replacing.update(all => new Map(on ? [...all, [id, entry]] : [...all].filter(([, e]) => e !== entry)))
   show(true)
   try {
-    const answer = await saver.hold([at], () => api.upload(`${at}?replace=1`, file, { moved, onProgress: part => sent.set(part) }))
-    await store.setLibrary(answer)
+    await saver.hold([at], async () => {
+      for (;;) {
+        try {
+          const answer = await api.upload(`${at}?replace=1`, file, { moved, print: store.print(id, print), onProgress: part => batch(() => { sent.set(part); away.set(false) }) })
+          // What the owner has chosen and typed goes on with the new file.
+          store.inherit(id, print, answer.photo.print)
+          return await store.setLibrary(answer)
+        } catch (error) {
+          if (error.status) {
+            if (lost && says(error)) throw unsure(error.message)
+            if (error.status === 412) store.refresh().catch(() => {})
+            // Said once, also when the server begins with it.
+            error.message = `The file was not replaced. ${error.message.replace(/^The photo was not replaced\. /, '')}`
+            throw error
+          }
+          lost = true
+          away.set(true)
+          if (await Promise.race([reachable(), stop])) throw unsure('No answer came.')
+        }
+      }
+    })
   } finally { show(false) }
 }
 
@@ -212,7 +270,7 @@ effect(() => {
 })
 
 export function retry(key) {
-  for (const job of jobs.peek()) if (job.phase === 'failed' && job.again && (!key || job.key === key)) patch(job.key, { phase: 'waiting', error: '' })
+  for (const job of jobs.peek()) if ((job.phase === 'away' || (job.phase === 'failed' && job.again)) && (!key || job.key === key)) patch(job.key, { phase: 'waiting', error: '' })
   pump()
 }
 export function dismiss(key) {
@@ -233,18 +291,18 @@ store.keep({
 })
 
 addEventListener('beforeunload', e => {
-  if (replacing.peek().size || jobs.peek().some(j => j.phase === 'waiting' || j.phase === 'sending' || open(j))) e.preventDefault()
+  if (replacing.peek().size || jobs.peek().some(j => ['waiting', 'sending', 'away'].includes(j.phase) || open(j))) e.preventDefault()
 })
 
-/// Calls use(ids) once every one of these files is in the library or was refused, with the photos that are there, in the order
-/// they were chosen. For files that were added with `scene`: until then they count as on their way.
+/// Calls use([{ id, print }]) once every one of these files is in the library or was refused, with the photos that are there, in the
+/// order they were chosen. For files that were added with `scene`: until then they count as on their way.
 export const arrived = (chosen, use) => new Promise(done => {
   const mine = () => jobs().filter(j => chosen.includes(j.key))
   const { stop } = scope(() => effect(() => {
     if (mine().some(j => !j.id && j.phase !== 'failed' && j.phase !== 'done')) return
     queueMicrotask(() => {
       stop()
-      batch(() => { use(untrack(mine).map(j => j.id).filter(Boolean)); for (const key of chosen) patch(key, { hung: true }) })
+      batch(() => { use(untrack(mine).filter(j => j.id)); for (const key of chosen) patch(key, { hung: true }) })
       done()
     })
   }))
@@ -252,7 +310,7 @@ export const arrived = (chosen, use) => new Promise(done => {
 
 export const jobItem = job => ({
   key: job.key, id: '', job, name: job.name, ratio: job.ratio, preview: job.preview,
-  state: job.phase === 'done' ? 'developing' : job.phase,
+  state: { done: 'developing', away: 'waiting' }[job.phase] ?? job.phase,
 })
 
 // -- Files from the owner ----------------------------------------------------

@@ -1,17 +1,19 @@
 // Choosing photos from the library, anywhere in the admin.
 //
-//   pickPhotos({ title, multiple, selected, category?, only?, automatic? }) -> Promise<string[] | null>   ids in the order chosen
+//   pickPhotos({ title, multiple, selected, category?, only?, automatic? }) -> Promise<[{ id, print }] | null>   in the order chosen,
+//       each as the owner saw it when they chose it. Hand them on to store.edit.
 //       selected: ids, or for a list that will be replaced a function that says what is in it now.
-//       only: nothing but the photos of `category`. automatic: the words of a button that chooses none, [''], and leaves it to Phos.
+//       only: nothing but the photos of `category`. automatic: the words of a button that chooses none, an empty id, and leaves it to Phos.
 //   photoField({ label, hint?, value, onInput, empty?, automatic? })      one photo, value is an id
 //   photoListField({ label, hint?, value, onInput, limit? })              an ordered list of ids
+//       onInput(value, photos): what was chosen for it, as pickPhotos answers
 import { h, signal, effect, onStop, untrack } from '../lib/dom.js'
 import { store, photoUrl } from '../lib/store.js'
 import { button, overNote, toast } from '../lib/ui.js'
 import { tooMany } from '../lib/limits.js'
 import { openDialog } from './dialog.js'
-import { lightTable, photoItem, photoName, plural } from './table.js'
-import { jobs, jobItem, keyOf, addTo, chooseFiles, hasFiles, dropped, dismiss } from './upload.js'
+import { lightTable, photoItem, photoName, plural, picks } from './table.js'
+import { jobs, jobItem, keyOf, addTo, chooseFiles, hasFiles, dropped, dismiss, retry, stopWaiting, notAdded } from './upload.js'
 
 const read = value => (typeof value === 'function' ? value() : value)
 
@@ -33,7 +35,8 @@ export function itemsOf(category, list, words = '') {
   const coming = new Map(list.filter(j => j.category === category.slug).map(j => [j.id || j.key, j]))
   const items = category.photos.filter(p => !words || matches(p, words)).map(p => {
     const item = photoItem(p, keyOf(p.id)), job = coming.get(p.id)
-    if (job?.preview) Object.assign(item, { preview: job.preview, job }, item.state === 'developing' && !p.width ? { ratio: job.ratio } : null)
+    // Not when another file has taken its place since.
+    if (job?.preview && job.print === p.print) Object.assign(item, { preview: job.preview, job }, item.state === 'developing' && !p.width ? { ratio: job.ratio } : null)
     return item
   })
   // New photos wait at the end until all of them are done, so the rows are rearranged once and not for each.
@@ -89,26 +92,28 @@ export function pickPhotos({ title, multiple = false, selected = [], category = 
   return new Promise(done => {
     const list = following(inList()), had = list.now().length > 0
     let answer = null, as = 0
-    const chosen = signal((multiple ? list.now() : list.now().slice(0, 1)).filter(id => id && store.photo(id)))
+    // What was there before the owner came here is not their choice of now, so nothing happens to it here.
+    const chosen = picks((multiple ? list.now() : list.now().slice(0, 1)).filter(id => id && store.photo(id)), id => list.now().includes(id))
     const where = signal(category), aimed = signal(''), words = signal('')
     let added = []                   // what was added from here, in that order: { key, id }, without an id while it is on its way
     const stopAdded = store.keep({ names: () => added.map(a => a.id).filter(Boolean), follow: names => { for (const a of added) if (a.id) a.id = names.get(a.id) || 'gone' } })
     let old = list
-    const finish = ids => {
+    const finish = photos => {
       // Another window put other photos there. The owner has not seen that, and would replace it.
       const now = inList(), here = ids => ids.filter(id => store.photo.peek(id)).join('\n')
       if (typeof selected === 'function' && here(now) !== here(old.now())) {
-        old.stop(); old = following(now)
+        if (old !== list) old.stop()
+        old = following(now)
         return toast(`These photos were changed in another window while you were choosing. ${now.length ? plural(now.length, 'photo') : 'None'} ${now.length === 1 ? 'is' : 'are'} chosen there now. Confirm again to replace that with your choice.`, { kind: 'error', time: 12000 })
       }
-      answer = ids
+      answer = photos
       as = store.moved.peek()
       sheet.close()
     }
     const closed = async () => {
-      old.stop(); stopAdded()
+      list.stop(); old.stop(); stopAdded()
       try {
-        const now = answer && await store.today(answer, as), left = now?.filter((id, i) => id || !answer[i])
+        const now = answer && await store.today(answer.map(p => p.id), as), left = now?.map((id, i) => ({ id, print: answer[i].print })).filter((p, i) => p.id || !answer[i].id)
         if (left && left.length < now.length) toast(now.length === 1 ? 'That photo was deleted in another window just now.' : 'Photos that were deleted in another window just now are left out.', { kind: 'error' })
         done(left && (left.length || !now.length) ? left : null)
       } catch (error) { toast(`Nothing was changed. ${error.message}`, { kind: 'error' }); done(null) }
@@ -121,11 +126,11 @@ export function pickPhotos({ title, multiple = false, selected = [], category = 
       const stage = h('div', { class: 'lib-pick__stage' })
       const table = lightTable({
         label: 'Photos', size, selection: chosen, single: !multiple, numbered: multiple, press: 'toggle', groupGap: 40, stage, scroller: stage,
-        usable, onOpen: multiple ? null : item => { if (item.id && usable(item)) finish([item.id]) },
+        usable, onOpen: multiple ? null : item => { if (item.id && usable(item)) finish([item.photo]) },
       })
       if (!multiple) table.el.addEventListener('click', e => {
         const item = e.target.closest('.lib-frame')?._cell?.item
-        if (item?.id && usable(item)) finish([item.id])
+        if (item?.id && usable(item)) finish([item.photo])
       }, true)
       const empty = h('div', { class: 'lib-empty', hidden: true })
       const expect = keys => { added.push(...keys.map(key => ({ key, id: '' }))) }
@@ -156,10 +161,10 @@ export function pickPhotos({ title, multiple = false, selected = [], category = 
       effect(() => {
         const list = jobs(), ready = added.filter(a => !a.id && list.some(j => j.key === a.key && j.id && j.phase === 'done'))
         if (!ready.length) return
-        for (const a of ready) a.id = list.find(j => j.key === a.key).id
+        for (const a of ready) { const { id, print } = list.find(j => j.key === a.key); Object.assign(a, { id, print }) }
         // They arrive in any order, but are chosen in the order the owner gave them, however often files were added.
         if (multiple) untrack(() => {
-          const now = chosen(), fresh = ready.map(a => a.id).filter(id => store.photo(id)?.key)
+          const now = chosen(), fresh = ready.filter(({ id, print }) => { const p = store.photo(id); return p?.key && p.print === store.print(id, print) }).map(a => a.id)
           const mine = added.map(a => a.id).filter(id => now.includes(id) || fresh.includes(id))
           chosen.set([...new Set([...now.filter(id => !mine.includes(id)), ...mine])])
         })
@@ -169,18 +174,19 @@ export function pickPhotos({ title, multiple = false, selected = [], category = 
       const tabs = h('nav', { class: 'lib-tabs', 'aria-label': 'Categories', hidden: () => only || none() }, () => [{ slug: '', name: 'All photos' }, ...store.library().categories].map(c =>
         h('button', { type: 'button', 'aria-pressed': () => String(where() === c.slug), dataset: { drop: c.slug || null }, on: { click: () => { where.set(c.slug); stage.scrollTop = 0 } } },
           c.name, h('span', { class: 'quiet' }, String(c.photos ? c.photos.length : store.library.peek().categories.reduce((n, k) => n + k.photos.length, 0))))))
-      const failures = h('p', { class: 'lib-trouble', role: 'alert', hidden: () => !jobs().some(j => j.phase === 'failed') }, () => {
-        const bad = jobs().filter(j => j.phase === 'failed')
-        return bad.length ? [h('span', {}, bad.length === 1 ? `${bad[0].name} was not added. ${bad[0].error}` : `${bad.length} files were not added. ${bad[0].error}`), button({ label: 'Dismiss', onClick: () => dismiss() })] : null
+      const failures = h('p', { class: 'lib-trouble', role: 'alert', hidden: () => !jobs().some(j => j.phase === 'failed' || j.phase === 'away') }, () => {
+        const bad = jobs().filter(j => j.phase === 'failed'), away = jobs().filter(j => j.phase === 'away').length
+        if (away) return [h('span', {}, `Phos does not answer. ${plural(away, 'photo')} ${away === 1 ? 'is' : 'are'} sent again as soon as it does.`), button({ label: 'Try again', onClick: () => retry() }), button({ label: 'Stop waiting', onClick: stopWaiting })]
+        return bad.length ? [h('span', {}, bad.length === 1 ? notAdded(bad[0]) : `${bad.length} files were not added. ${bad[0].error}`), button({ label: 'Dismiss', onClick: () => dismiss() })] : null
       })
       const bar = h('div', { class: 'lib-bar glass', hidden: () => !multiple || none() }, () => {
         const n = chosen().length
         return [h('span', { class: 'lib-bar__count', role: 'status' }, n ? `${n} chosen` : 'None chosen'),
           n ? button({ label: 'Clear', onClick: () => { chosen.set([]) } }) : null,
-          button({ label: n ? `Use ${plural(n, 'photo')}` : 'Use none', kind: 'primary', disabled: !n && !had, onClick: () => finish(chosen.peek()) })]
+          button({ label: n ? `Use ${plural(n, 'photo')}` : 'Use none', kind: 'primary', disabled: !n && !had, onClick: () => finish(chosen.photos()) })]
       })
       const body = h('div', { class: 'lib-pick' },
-        h('div', { class: 'lib-pick__tools' }, tabs, h('div', { class: 'lib-pick__find', hidden: none }, automatic && button({ label: automatic, onClick: () => finish(['']) }), search, sizeSlider(size), button({ label: 'Add photos', icon: 'upload', onClick: () => { add() } }))),
+        h('div', { class: 'lib-pick__tools' }, tabs, h('div', { class: 'lib-pick__find', hidden: none }, automatic && button({ label: automatic, onClick: () => finish([{ id: '' }]) }), search, sizeSlider(size), button({ label: 'Add photos', icon: 'upload', onClick: () => { add() } }))),
         failures, stage, bar, h('div', { class: 'lib-drop', 'aria-hidden': 'true' }, () => { const c = store.library().categories.find(c => c.slug === (aimed() || where())); return c ? `Drop to add to ${c.name}` : 'Drop to add photos' }))
       onStop(dropZone(body, { onAim: aimed.set, onFiles: async (files, target) => { expect(await addTo(files, target || where.peek())) } }))
       onStop(() => table.destroy())
@@ -188,7 +194,7 @@ export function pickPhotos({ title, multiple = false, selected = [], category = 
       return body
     }
     const sheet = openDialog({ title: title || (multiple ? 'Choose photos' : 'Choose a photo'), content, full: true, onClose: closed })
-    sheet.el.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && multiple) finish(chosen.peek()) })
+    sheet.el.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && multiple) finish(chosen.photos()) })
   })
 }
 
@@ -203,8 +209,8 @@ function field({ label, hint, hideLabel }, ...children) {
 
 export function photoField({ label, hint, value, onInput, empty = 'No photo chosen', automatic = '' }) {
   const choose = async () => {
-    const now = untrack(() => read(value)), ids = await pickPhotos({ title: label, selected: [now], automatic: now && automatic })
-    if (ids) onInput(ids[0] || '')
+    const now = untrack(() => read(value)), photos = await pickPhotos({ title: label, selected: [now], automatic: now && automatic })
+    if (photos) onInput(photos[0]?.id || '', photos)
   }
   return field({ label, hint }, h('div', { class: 'photo-field__one' }, () => {
     const id = read(value), photo = id && store.photo(id)
@@ -251,7 +257,7 @@ export function photoListField({ label, title = label, hint, hideLabel, value, o
       old.stop()
       if (!next?.[0]) return
       if (place < 0) return toast(`${item.name} is no longer in this list, so nothing was replaced.`, { kind: 'error' })
-      onInput(list.map((id, n) => (n === place ? next[0] : id)))
+      onInput(list.map((id, n) => (n === place ? next[0].id : id)), next)
     },
     onRemove: items => { const gone = items.map(i => at(i.key)); onInput(now().filter((_, i) => !gone.includes(i))); requestAnimationFrame(() => table.items().length && table.focus()) },
     onReorder: (keys, index) => onInput(splice(now(), keys.map(at), index)),
@@ -261,7 +267,7 @@ export function photoListField({ label, title = label, hint, hideLabel, value, o
   onStop(() => table.destroy())
   const choose = async () => {
     const next = await pickPhotos({ title, multiple: true, selected: now })
-    if (next) onInput(next)
+    if (next) onInput(next.map(p => p.id), next)
   }
   return field({ label, hint: hint || null, hideLabel },
     h('div', { class: 'photo-field__many' }, table.el), overNote(() => tooMany(ids().length, limit, 'photo'), `photo-list-${++serial}`),

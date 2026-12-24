@@ -11,10 +11,11 @@ globalThis.XMLHttpRequest = class {
   open(method, url) { this.method = method; this.url = url }
   setRequestHeader(name, value) { this.headers[name] = value }
   getResponseHeader() { return 'application/json' }
-  send() { fetch(this.url, { method: this.method, headers: this.headers }).then(async r => { this.status = r.status; this.responseText = await r.text(); this.onload() }, () => this.onerror()) }
+  send(file) { fetch(this.url, { method: this.method, headers: this.headers, file }).then(async r => { this.status = r.status; this.responseText = await r.text(); this.onload() }, () => this.onerror()) }
 }
 const { store } = await import('../lib/store.js')
-const { jobs, addFiles, retry, dismiss, replacePhoto, replacing } = await import('./upload.js')
+const { saver } = await import('../lib/saver.js')
+const { jobs, addFiles, retry, dismiss, replacePhoto, replacing, stopWaiting, notAdded } = await import('./upload.js')
 
 const file = name => ({ name, type: 'image/jpeg', size: 9, slice: () => ({ arrayBuffer: async () => { throw new Error('no') } }) })
 const files = (...names) => names.map(name => ({ file: file(name) }))
@@ -123,8 +124,119 @@ test('a photo waits outside while the owner decides which version of the site to
 test('a file that has arrived is never reported as not replaced, whatever becomes of looking at it', async () => {
   phos.move('a/one.jpg', 'b')
   server.on = (handle => r => (r.path === 'state' || r.path === 'library' ? r.answer(503, { error: 'Not now.' }) : handle(r)))(server.on)
-  await replacePhoto('a/one.jpg', file('new.jpg'))
+  await replacePhoto(store.photo('a/one.jpg'), file('new.jpg'))
   assert.equal(replacing.peek().size, 0)
   const sent = server.asked.find(r => r.path.includes('replace=1'))
   assert.equal(sent.moved, '0', 'and it is meant for the photo that was on screen')
+})
+
+// -- No answer, and which picture --------------------------------------------------------------------------------------------
+
+const online = []
+const again = () => { for (const fn of online.splice(0)) fn() }
+/** The browser says that it is back online, which is when everything that waits for the server looks again. */
+globalThis.addEventListener = (type, fn) => { if (type === 'online') online.push(fn) }
+const until = async (done, what) => { for (let i = 0; i < 200; i++) { if (done()) return; await wait(2) } assert.fail(`never: ${what}`) }
+const job = name => jobs.peek().findLast(j => j.name === name)
+
+test('a file whose answer got lost is sent again by itself, and is there once', async () => {
+  const held = phos.hold(r => r.path === 'photos/a/new.jpg')
+  addFiles(files('new.jpg'), 'a', { gallery: 'g1' })
+  await held.came; held.lose()
+  await until(() => job('new.jpg').phase === 'away', 'it waits')
+  assert.equal(store.coming().length, 1, 'whoever publishes can know')
+  again()
+  await quiet()
+  assert.deepEqual(server.asked.filter(r => r.method === 'PUT' && r.path.startsWith('photos')).map(r => r.again), [undefined, '1'])
+  assert.deepEqual(phos.photos.filter(p => p.id.includes('new')).map(p => p.id), ['a/new.jpg'])
+  assert.deepEqual(phos.draft.galleries[0].photos, ['a/one.jpg', 'a/new.jpg'])
+})
+
+test('a file that never arrived is sent again too, also when the owner does not want to wait and tries again later', async () => {
+  const held = phos.hold(r => r.path === 'photos/a/new.jpg')
+  addFiles(files('new.jpg'), 'a')
+  await held.came; held.drop()
+  await until(() => job('new.jpg').phase === 'away', 'it waits')
+  stopWaiting()
+  assert.match(notAdded(job('new.jpg')), /^It is not certain that new\.jpg was added\./)
+  retry()
+  await quiet()
+  assert.equal(server.asked.findLast(r => r.path === 'photos/a/new.jpg').again, '1')
+  assert.deepEqual(phos.photos.filter(p => p.id.includes('new')).length, 1)
+})
+
+test('a photo that another window has replaced before it got into its gallery does not go there', async () => {
+  phos.edit(d => { d.home.hero.text = 'Theirs' })
+  const states = phos.hold(r => r.path === 'draft'), seen = phos.hold(r => r.path === 'photos/a/new.jpg')
+  await store.refresh()
+  addFiles(files('new.jpg'), 'a', { gallery: 'g1' })
+  await seen.came; seen.go()
+  await states.came
+  phos.swap('a/new.jpg')
+  states.go()
+  await quiet()
+  assert.deepEqual(phos.draft.galleries[0].photos, ['a/one.jpg'])
+  assert.deepEqual(proof().photos, ['a/one.jpg'])
+})
+
+test('a replacement without an answer is sent again until there is one, and what was typed meanwhile goes with the new file', async () => {
+  const photo = store.photo('a/one.jpg'), before = phos.photos[1].print, P = 'photos/a/one.jpg', held = phos.hold(r => r.path.includes('replace=1'))
+  const done = replacePhoto(photo, file('better.jpg'))
+  await held.came; held.lose()
+  await until(() => replacing.peek().get('a/one.jpg').away.peek(), 'it waits')
+  saver.change(P, { title: 'Typed meanwhile' }, { wait: 0 })
+  // The library can show the new file before anybody has said that it is the one from here.
+  await store.refresh()
+  assert.notEqual(store.photo('a/one.jpg').print, before)
+  again()
+  await done
+  assert.equal(await saver.flush(), true)
+  assert.notEqual(phos.photos[1].print, before)
+  assert.equal(phos.photos[1].title, 'Typed meanwhile')
+  assert.equal(replacing.peek().size, 0)
+  assert.deepEqual(server.asked.filter(r => r.path.includes('replace=1')).map(r => r.print), [before, before])
+  assert.deepEqual([phos.bare, saver.lost()], [[], []])
+})
+
+test('nobody has to wait for that, and it is never called a failure', async () => {
+  const held = phos.hold(r => r.path.includes('replace=1')), done = replacePhoto(store.photo('a/one.jpg'), file('better.jpg'))
+  await held.came; held.lose()
+  await until(() => replacing.peek().get('a/one.jpg').away.peek(), 'it waits')
+  replacing.peek().get('a/one.jpg').stop()
+  await assert.rejects(done, error => error.unsure && /^It is not certain whether the file was replaced/.test(error.message))
+})
+
+test('a file does not take the place of a photo that the owner has not seen', async () => {
+  const photo = store.photo('a/one.jpg'), there = phos.swap('a/one.jpg').print
+  await assert.rejects(replacePhoto(photo, file('better.jpg')), /Another file has taken the place/)
+  assert.equal(phos.photos[1].print, there)
+  await until(() => store.photo('a/one.jpg').print === there, 'the owner sees it')
+})
+
+test('whoever waits for photos waits until they are developed, and hears about one that cannot be', async () => {
+  phos.slow = true
+  const keys = new Set(addFiles(files('good.jpg', 'bad.jpg'), 'a', { gallery: 'g1' })), left = () => store.coming(keys).map(j => `${j.name} ${j.phase}`).sort()
+  await until(() => jobs.peek().every(j => j.hung), 'they are in the gallery')
+  assert.deepEqual(store.coming(), [])
+  assert.deepEqual(left(), ['bad.jpg developing', 'good.jpg developing'])
+  phos.develop('a/good.jpg'); phos.develop('a/bad.jpg', 'The file is cut off.'); await store.refresh()
+  assert.deepEqual(left(), ['bad.jpg failed'])
+  assert.equal(store.coming(keys)[0].said, 'bad.jpg could not be developed. The file is cut off.')
+})
+
+test('an answer about the server alone does not say that a file sent before did not arrive', async () => {
+  const held = phos.hold(r => r.path === 'photos/a/new.jpg'), swap = phos.hold(r => r.path.includes('replace=1'))
+  addFiles(files('new.jpg'), 'a')
+  const done = replacePhoto(store.photo('a/one.jpg'), file('better.jpg')).catch(error => error)
+  await held.came; await swap.came
+  const second = phos.hold(r => r.path === 'photos/a/new.jpg'), third = phos.hold(r => r.path.includes('replace=1'))
+  held.lose(); swap.lose()
+  await until(() => job('new.jpg').phase === 'away' && replacing.peek().get('a/one.jpg').away.peek(), 'they wait')
+  again()
+  await second.came; second.refuse(503, { error: 'Not now.' }); await third.came; third.refuse(503, { error: 'Not now.' })
+  assert.match((await done).message, /^It is not certain whether the file was replaced\. Not now\./)
+  await until(() => job('new.jpg').phase === 'failed', 'it is said')
+  assert.match(notAdded(job('new.jpg')), /^It is not certain that new\.jpg was added\. Not now\./)
+  retry(); await quiet()
+  assert.equal(phos.photos.filter(p => p.id.includes('new')).length, 1)
 })

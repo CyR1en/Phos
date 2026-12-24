@@ -126,12 +126,19 @@ test('words for a photo that another window deleted are kept, also while they ar
   assert.equal(store.unsaved(), false)
 })
 
-test('the words of a photo that the owner deletes go with it', async () => {
-  const phos = await load({ photos: ['a/x.jpg'] })
-  await saver.hold([P], then => store.follow(async () => { saver.change(P, { title: 'Too late' }, { wait: 0 }); phos.remove('a/x.jpg'); then.gone([P]) }))
-  await wait(5)
-  assert.deepEqual(sent(), [])
-  assert.equal(store.unsaved(), false)
+test('words typed while a photo is being deleted are kept when it is gone, and saved when it is still there', async () => {
+  const phos = await load({ photos: ['a/x.jpg', 'a/y.jpg'] }), R = 'photos/a/y.jpg'
+  // The deletion goes only part of the way.
+  await saver.hold([P, R], () => store.follow(async () => {
+    saver.change(P, { title: 'About the one that went' }, { wait: 0 })
+    saver.change(R, { title: 'About the one that stayed' }, { wait: 0 })
+    phos.remove('a/x.jpg')
+  }))
+  assert.equal(await saver.flush(), true)
+  assert.deepEqual(sent(), [`PATCH ${R} About the one that stayed`])
+  assert.deepEqual(saver.lost().map(l => [l.name, l.values]), [['x.jpg', { title: 'About the one that went' }]])
+  assert.equal(store.unsaved(), true)
+  saver.letGo(saver.lost()[0].key)
 })
 
 test('a point of the owner and leaving it to Phos rule each other out', () => {

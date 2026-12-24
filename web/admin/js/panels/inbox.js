@@ -1,5 +1,5 @@
 // Messages from the contact form.
-import { h, signal, each } from '../lib/dom.js'
+import { h, signal, each, onStop } from '../lib/dom.js'
 import { store } from '../lib/store.js'
 import { button, iconButton, icon, toast } from '../lib/ui.js'
 import { messages, more, full, load, loadOlder, mark, remove } from '../lib/messages.js'
@@ -9,7 +9,10 @@ export default {
   title: 'Inbox',
   mount(root) {
     const open = signal('')
-    load().catch(e => toast(e.message, { kind: 'error' }))
+    let timer = 0, stopped = false
+    const read = said => load().catch(e => { if (stopped) return; if (!said) toast(e.message, { kind: 'error' }); timer = setTimeout(read, 4000, true) })
+    onStop(() => { stopped = true; clearTimeout(timer) })
+    read()
     const shown = () => messages() ?? []
 
     const list = h('ul', { class: 'mail' }, each(shown, m => m.id, m => {

@@ -4,7 +4,7 @@ import { h, signal, effect, untrack, onStop, each, batch } from '../lib/dom.js'
 import { store, photoUrl } from '../lib/store.js'
 import { button, iconButton, icon, text, area, toggle, toast, confirm, sortable, overNote } from '../lib/ui.js'
 import { MANY, tooMany } from '../lib/limits.js'
-import { lightTable, plural } from './table.js'
+import { lightTable, plural, picks } from './table.js'
 import { pickPhotos, photoField, listItems, reorder, sizeSlider, rememberedSize, dropZone } from './picker.js'
 import { addTo } from './upload.js'
 import { createGallery, slugFor } from './actions.js'
@@ -44,7 +44,7 @@ function gallery(root, start) {
   const { id } = found, mine = g => g.id === id, now = () => store.site().galleries.find(mine)
 
   // In one go, or the page would follow an address that is not in the site yet.
-  const edit = (what, fn) => batch(() => store.edit(what, d => { const g = d.galleries.find(mine); if (g) fn(g, d) }))
+  const edit = (what, fn, photos) => batch(() => store.edit(what, d => { const g = d.galleries.find(mine); if (g) fn(g, d) }, photos))
   // Visitors can already open this address.
   const visible = () => !!store.live()?.galleries.some(g => g.slug === slug())
   effect(() => {
@@ -89,7 +89,7 @@ function gallery(root, start) {
     back(),
     text({ label: 'Name', value: () => now()?.name, onInput: rename }),
     area({ label: 'Description', value: () => now()?.description, onInput: v => edit('Gallery description', g => { g.description = v }), rows: 3 }),
-    photoField({ label: 'Cover', empty: 'The first photo is the cover', automatic: 'Use the first photo', value: () => now()?.cover || '', onInput: id => edit('Gallery cover', g => { g.cover = id }) }),
+    photoField({ label: 'Cover', empty: 'The first photo is the cover', automatic: 'Use the first photo', value: () => now()?.cover || '', onInput: (id, photos) => edit('Gallery cover', g => { g.cover = id }, photos) }),
     toggle({ label: 'Unlisted', hint: 'An unlisted gallery opens only from its link and appears nowhere on your site.', value: () => !!now()?.unlisted, onInput: on => edit(on ? 'Unlist gallery' : 'List gallery', g => { g.unlisted = on }) }),
     slugField,
     h('div', { class: 'lib-share' }, h('p', { class: 'ui-hint' }, () => note() || null), h('output', { class: 'lib-share__link' }, () => address(slug())),
@@ -105,7 +105,7 @@ function gallery(root, start) {
     } })))
 
   // -- The photos, in order -----------------------------------------------------
-  const chosen = signal([]), size = rememberedSize('phos-gallery-size', 220), stage = h('div', { class: 'lib__stage' })
+  const chosen = picks(), size = rememberedSize('phos-gallery-size', 220), stage = h('div', { class: 'lib__stage' })
   const place = key => table.items().findIndex(i => i.key === key)
   const remove = ids => { const n = ids.length; edit(n === 1 ? 'Remove a photo from the gallery' : `Remove ${n} photos from the gallery`, g => { g.photos = g.photos.filter(id => !ids.includes(id)); if (ids.includes(g.cover)) g.cover = '' }); chosen.set([]) }
   const table = lightTable({
@@ -116,14 +116,14 @@ function gallery(root, start) {
   })
   table.el.setAttribute('aria-description', 'Option or Alt with an arrow key moves a photo, Delete takes it out')
   const choose = async () => {
-    const ids = await pickPhotos({ title: `Photos in ${untrack(now).name || 'the gallery'}`, multiple: true, selected: () => now()?.photos ?? [] })
-    if (ids) edit('Photos of the gallery', x => { if (x.photos.includes(x.cover) && !ids.includes(x.cover)) x.cover = ''; x.photos = ids })
+    const photos = await pickPhotos({ title: `Photos in ${untrack(now).name || 'the gallery'}`, multiple: true, selected: () => now()?.photos ?? [] }), ids = photos?.map(p => p.id)
+    if (ids) edit('Photos of the gallery', x => { if (x.photos.includes(x.cover) && !ids.includes(x.cover)) x.cover = ''; x.photos = ids }, photos)
   }
   const empty = h('div', { class: 'lib-empty', hidden: () => !!now()?.photos.length }, h('p', { class: 'title' }, 'No photos in this gallery'), h('p', { class: 'quiet' }, 'Choose them from any category, in the order you want to show them. You can also drop new files here.'), button({ label: 'Choose photos', kind: 'primary', onClick: () => { choose() } }))
   effect(() => { const g = now(); if (g) { const items = listItems(g.photos); untrack(() => table.update([{ key: 'all', items }])) } })
   const bar = h('div', { class: 'lib-bar lib-bar--dock glass', role: 'toolbar', 'aria-label': 'Chosen photos', hidden: () => !chosen().length },
     h('span', { class: 'lib-bar__count', role: 'status' }, () => plural(chosen().length, 'photo')),
-    button({ label: 'Use as cover', disabled: () => chosen().length !== 1, onClick: () => { const [id] = chosen.peek(); edit('Gallery cover', g => { g.cover = id }); chosen.set([]); toast('Cover changed') } }),
+    button({ label: 'Use as cover', disabled: () => chosen().length !== 1, onClick: () => { const photos = chosen.photos(); edit('Gallery cover', g => { g.cover = photos[0].id }, photos); chosen.set([]); toast('Cover changed') } }),
     button({ label: 'Take out', onClick: () => remove(chosen.peek()) }),
     iconButton({ label: 'Clear', icon: 'close', onClick: () => { chosen.set([]) } }))
   stage.append(back(), h('header', { class: 'lib__top' },

@@ -1,6 +1,6 @@
 // Settings: a short index, and one page for each subject. Name, links and the "not found" page are part of
 // the site and wait for Publish; the mail server is private and is saved at once.
-import { h, signal, each } from '../lib/dom.js'
+import { h, signal, each, effect, untrack, onStop, batch } from '../lib/dom.js'
 import { api } from '../lib/api.js'
 import { store } from '../lib/store.js'
 import { text, area, number, segmented, toggle, button, iconButton, icon, group, toast, sortable, moved, confirm, sheet, overNote } from '../lib/ui.js'
@@ -69,7 +69,12 @@ function upload({ kind, label, hint }) {
   // The server looks at the picture and says how pages show it: 'ink' in the colour of the text, 'plain' as it is.
   const shown = (mine, how) => { own.set(mine); look.set(how ?? '') }
   const changed = (mine, r) => { shown(mine, r.look); tick.set(Date.now()); store.savedTick.update(n => n + 1) }
-  fetch(`/${kind}.svg?own=1&t=${tick.peek()}`).then(r => shown(r.status === 200, r.headers.get('X-Phos-Look')), () => {})
+  const ask = () => fetch(`/${kind}.svg?own=1&t=${tick.peek()}`).then(r => shown(r.status === 200, r.headers.get('X-Phos-Look')), () => {})
+  ask()
+  // Without an answer nobody knows which one is there. The next thing that is heard from the server is the moment to look.
+  let lost = false
+  const failed = error => { lost = !error.status; toast(error.message, { kind: 'error', time: 12000 }) }
+  effect(() => { store.savedTick(); if (lost) { lost = false; tick.set(Date.now()); ask() } })
   const file = h('input', { type: 'file', accept: '.svg,.png,image/svg+xml,image/png', hidden: true, on: { change: async e => {
     const f = e.target.files[0]
     e.target.value = ''
@@ -78,13 +83,13 @@ function upload({ kind, label, hint }) {
     if (!f.size) { toast(`${f.name} is empty, so nothing was changed.`, { kind: 'error' }); return }
     const wrong = await unseen(f)
     if (wrong) { toast(wrong, { kind: 'error' }); return }
-    try { changed(true, await api.upload('brand/' + kind, f)); toast(`${label} replaced. Visitors see it now.`) } catch (error) { toast(error.message, { kind: 'error' }) }
+    try { changed(true, await api.upload('brand/' + kind, f)); toast(`${label} replaced. Visitors see it now.`) } catch (error) { failed(error) }
   } } })
   const original = () => kind === 'logo' && store.site().identity.logo_look === 'original', inked = () => look() === 'ink' && !original()
   return h('div', { class: 'ui-field' }, h('span', { class: 'ui-label' }, label), file,
     h('div', { class: 'brand' }, h('span', { class: 'brand__box' }, h('img', { alt: '', class: () => (inked() ? 'brand__ink' : ''), src: () => `/${kind}.svg?t=${tick()}` })),
       h('div', { class: 'form__buttons' }, button({ label: 'Choose a file', icon: 'upload', onClick: () => file.click() }),
-        () => own() && button({ label: 'Use the Phos one', onClick: async () => { changed(false, await api.del('brand/' + kind)) } }))),
+        () => own() && button({ label: 'Use the Phos one', onClick: async () => { try { changed(false, await api.del('brand/' + kind)) } catch (error) { failed(error) } } }))),
     h('p', { class: 'ui-hint' }, hint, () => (inked() ? ' Pages show this one in the colour of the text.' : kind === 'logo' && (look() === 'plain' || original()) && own() ? ' Pages show this one as it is.' : '')),
     kind === 'logo' && h('div', { hidden: () => !own() || (look() !== 'ink' && !original()) }, toggle({
       label: 'Show its original colours', hint: 'Phos shows a logo of one colour in the colour of the text, so that it can be read on every page. Turn this on to show it exactly as it is in your file. Visitors see the change when you publish.',
@@ -153,8 +158,19 @@ const PAGES = {
   },
 
   versions: () => {
-    const versions = signal(null), note = signal('')
-    api.get('versions').then(r => { versions.set(r.versions); note.set(r.note ?? '') }).catch(e => { versions.set([]); toast(e.message, { kind: 'error' }) })
+    const read = signal(null), wrong = signal('')
+    let timer = 0, serial = 0
+    const load = async () => {
+      const mine = ++serial
+      clearTimeout(timer)
+      try {
+        const r = await api.get('versions')
+        if (mine === serial) batch(() => { read.set(r); wrong.set('') })
+      } catch (error) { if (mine === serial) { wrong.set(error.message); timer = setTimeout(load, 4000) } }
+    }
+    // Every time something is published there is one more, also from another window.
+    effect(() => { store.publishedAt(); untrack(load) })
+    onStop(() => { serial++; clearTimeout(timer) })
     const restore = async v => {
       const as = store.shown()       // the draft that the question below is about
       if (store.hasDraft.peek() && !(await confirm({ title: 'Replace your draft?', text: 'You have changes that are not published. The earlier version takes their place. Undo can bring them back while this window is open.', action: 'Use this version' }))) return
@@ -168,13 +184,13 @@ const PAGES = {
     }
     return [
       h('p', { class: 'ui-hint' }, 'Each time you publish, that version is kept. Using one puts it in your draft, where you can look at it before you publish.'),
-      h('div', null, () => note() && h('p', { class: 'mail__full' }, icon('warning'), h('span', null, note()))),
+      h('div', null, () => read()?.note && h('p', { class: 'mail__full' }, icon('warning'), h('span', null, read().note))),
       h('div', null, () => {
-        const all = versions()
-        if (!all) return h('p', { class: 'ui-hint' }, 'Looking for versions')
-        if (!all.length) return h('p', null, 'Nothing published yet.')
-        return h('ol', { class: 'versions' }, all.map((v, i) => h('li', { class: 'version' }, h('span', { class: 'version__when' }, When(v.at)),
-          i === 0 ? h('span', { class: 'version__now' }, 'Visitors see this') : button({ label: 'Use this version', onClick: () => restore(v) }))))
+        if (!read()) return h('p', { class: 'ui-hint' }, wrong() ? `Phos cannot say which versions there are right now. ${wrong()}` : 'Looking for versions')
+        const { versions: all, live } = read(), row = (at, side) => h('li', { class: 'version' }, h('span', { class: 'version__when' }, When(at)), side), filed = all.some(v => v.id === live)
+        if (!all.length && !live) return h('p', null, 'Nothing published yet.')
+        return h('ol', { class: 'versions' }, live && !filed && row(store.publishedAt(), h('span', { class: 'version__now' }, 'Visitors see this one, but it is not kept here yet')),
+          all.map(v => row(v.at, v.id === live ? h('span', { class: 'version__now' }, 'Visitors see this') : button({ label: 'Use this version', onClick: () => restore(v) }))))
       }),
     ]
   },
