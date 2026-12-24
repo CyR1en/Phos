@@ -9,31 +9,40 @@ photos and their descriptions carry over.
    step 5 replaces the container:
 
    ```sh
-   mkdir old-logo
-   docker compose exec -T phos sh -c 'cd /app/public && tar cf - logo*' | tar xf - -C old-logo
+   mkdir ../phos-logo
+   docker compose exec -T phos sh -c 'cd /app/public && tar cf - logo*' | tar xf - -C ../phos-logo
    ```
 
    Without Docker it is in `public/`.
-2. Stop 1.x and copy the config folder and the photos folder, both at the same time. Together with the logo and the
-   version you have now, this copy is the only [way back](#going-back):
+2. Stop 1.x and copy the config folder and the photos folder, both at the same time. Together with the logo this copy
+   is the only [way back](#going-back). It goes next to this checkout, not into it, because 1.x would build it into
+   its image:
 
    ```sh
-   git describe --tags
    docker compose stop
-   cp -a AppData AppData-1.x
+   mkdir ../phos-1.x &&
+     git describe --tags > ../phos-1.x/version &&
+     sudo cp -a AppData ../phos-1.x/ &&
+     sudo ls ../phos-1.x/AppData/config
    ```
 
-   If `.env` sets `PHOTOS_PATH` or `CONFIG_DIR`, copy those folders instead.
+   This has to end with a list that has `site.db` in it. If `mkdir` says that the folder exists, nothing was copied, and
+   what is there comes from an earlier upgrade. Take another name for the new copy then, also when you go back.
+
+   On Linux the folders belong to the user that the container runs as, hence `sudo`. On a Mac you can leave it out. If
+   `.env` sets `PHOTOS_PATH` or `CONFIG_DIR`, copy those folders instead of `AppData`. Without Docker they are `photos`
+   and `config`.
 3. Check that `.env` sets `ADMIN_PASSWORD`. The compose file no longer falls back to `admin`, and
    without a password there is no admin area. Leave `PUBLIC_SITE_URL` as it is: by that address Phos
    knows the pictures of your own site.
-4. Convert TIFF, BMP and AVIF photos to JPEG, see [below](#tiff-bmp-and-avif). Phos 2 shows JPEG, PNG and
-   WebP.
-5. Make sure that all your photo folders are there, because on its first start Phos writes down what 1.x called
-   them. Then update and start:
+4. Get your photos ready. Convert TIFF, BMP and AVIF photos to JPEG, see [below](#tiff-bmp-and-avif), because Phos 2
+   shows JPEG, PNG and WebP. And look into folders that have nearly the same name, see
+   [further below](#folders-that-1x-took-for-one).
+5. Make sure that all your photo folders are there. Leave `photos-cache.json` in the config folder: from this list
+   of 1.9 Phos knows which photos 1.x showed and what it called them. Then update and start:
 
    ```sh
-   git pull
+   git checkout main && git pull
    docker compose up -d --build
    ```
 
@@ -52,22 +61,22 @@ The service name, the port, both folders and the variables `PHOTOS_PATH`, `CONFI
 
 1.x also took `.tiff`, `.bmp` and `.avif` files. Phos 2 leaves them where they are, but does not show them.
 Before you upgrade, put a JPEG or PNG with the same name and its own ending beside each one, or in its place:
-`harbour.jpg` for `harbour.tiff`. The import then takes the new file wherever your site named the old one, as long
-as only one photo there has that name and your site did not show that one as well.
+`harbour.jpg` for `harbour.tiff`. The import then takes the new file wherever your site named the old one. If 1.x has
+shown both already, Phos takes the new one only when it is the same picture.
 
-On a Mac this makes a JPEG beside every such photo in the folder `photos`. It skips photos that have one
-already:
+On a Mac this makes a JPEG beside every such photo in `AppData/photos`, or wherever your photos folder is. It skips
+photos that have one already:
 
 ```sh
-find photos -type f \( -iname '*.tif' -o -iname '*.tiff' -o -iname '*.bmp' -o -iname '*.avif' \) -exec sh -c '
+find AppData/photos -type f \( -iname '*.tif' -o -iname '*.tiff' -o -iname '*.bmp' -o -iname '*.avif' \) -exec sh -c '
   for old; do
     new="${old%.*}.jpg"
     [ -e "$new" ] || sips -s format jpeg -s formatOptions 95 "$old" --out "$new"
   done' sh {} +
 ```
 
-Elsewhere, install ImageMagick and put this in place of the line with `sips`. Before version 7 its command is
-called `convert`, not `magick`:
+On Linux, begin with `sudo find`, install ImageMagick and put this in place of the line with `sips`. Before version 7
+its command is called `convert`, not `magick`:
 
 ```sh
     [ -e "$new" ] || magick "$old[0]" -auto-orient -quality 95 "$new"
@@ -82,6 +91,17 @@ On its first start Phos names the ones in the log that have no converted copy ye
 As soon as Phos finds it, after a restart or when you choose "Look for new photos", it takes the places of the
 old file. The same goes for a folder that was not there during the import.
 
+### Folders that 1.x took for one
+
+1.x had its own name for each folder, in small letters and dashes. `New York`, `new_york` and `new-york` were all
+`new-york` to it, and it showed only the last of them. Phos 2 shows every folder that has photos. So if some of yours
+differ only in capitals, spaces or signs, look into them before you upgrade, and take out what your visitors should
+not see. On its first start Phos names such folders in the log.
+
+Titles, places and old addresses go to the folder that 1.x showed. Phos finds it in the list from step 5. Versions
+before 1.9 had no such list in the config folder. After one of those, Phos leaves out what it cannot tell for certain,
+and says so in the log.
+
 ## What changes
 
 - **Astro plugins no longer work.** For analytics, verification tags and small widgets, use
@@ -93,8 +113,7 @@ old file. The same goes for a folder that was not there during the import.
 - **A category has a page of its own**, such as `/galleries/wedding/`. The old addresses still work, also
   those of single photos and of the smaller copies that 1.x made of them. They lead to the photo wherever it is
   now, and nowhere once it is deleted. The exception is what 1.x gave the same address twice: the smaller copies
-  of two photos in a folder that differ only in their ending, such as `a.jpg` and `a.png`, and photos that two
-  folders such as `new_york` and `new-york` both have.
+  of two photos in a folder that differ only in their ending, such as `a.jpg` and `a.png`. Those lead nowhere.
 - **Your galleries keep their addresses.** Two kinds cannot. Where a name had no letters from A to Z and no
   digits, 1.x gave the gallery an address that begins with a dash, or none at all. And an address can have at
   most 500 characters. Such a gallery gets a new address and keeps its place in Collections. The log names the
@@ -103,6 +122,9 @@ old file. The same goes for a folder that was not there during the import.
   for shared links. Phos leaves such a picture out, says so in its log, and you choose one of your photos. An
   address with a host, such as `https://example.com/photos/full/wedding/a.jpg`, is one of your photos only
   when that host is the one in `PUBLIC_SITE_URL`. Without that variable it is `localhost:8080`, as in 1.x.
+- **Your biography can have headings, lists and links now.** They are written as Markdown. So the import puts a
+  backslash before a sign that would mean something else there, and your text looks as it did.
+- **A panel in Collections without words of its own** shows the description of its category or gallery.
 - **Themes are now palettes.** They only change paper and ink. The other colours on a page come from
   your photos.
 - **Nothing is rebuilt.** Publish takes effect at once.
@@ -118,30 +140,33 @@ old file. The same goes for a folder that was not there during the import.
 name. Where you moved or replaced one and another photo has its name now, 1.x shows that one, and goes on doing
 so when the right photo is back, because it keeps the copies it made.
 
-So go back to the copy from step 2 as a whole. What you did in version 2 stays in `AppData-2.x`. If `.env` sets
+So go back to the copy from step 2 as a whole. What you did in version 2 stays in `../phos-2.x`. If `.env` sets
 `PHOTOS_PATH` or `CONFIG_DIR`, do the same with those folders.
 
 1. Stop Phos and put the copy in place of both folders, not on top of them:
 
    ```sh
    docker compose down
-   mv AppData AppData-2.x
-   cp -a AppData-1.x AppData
+   mkdir ../phos-2.x &&
+     sudo mv AppData ../phos-2.x/ &&
+     sudo cp -a ../phos-1.x/AppData .
    ```
 
-2. Take away what 1.x made of the photos, and its list of that. Always both: 1.x makes them again.
+   If `mkdir` says that the folder exists, nothing has moved yet. Take another name for it.
+2. Take away what 1.x made of the photos, and its list of that. Always both: 1.x makes them again. The copy still has
+   the list.
 
    ```sh
-   mv AppData/config/photos-cache.json photos-cache-1.x.json
+   sudo rm AppData/config/photos-cache.json
    docker volume rm phos_generated-photos
    ```
 
    `docker volume ls` shows the full name of the volume. It may be gone already. Without Docker, move
    `public/photos/` and `config/photos-cache.json` away instead.
-3. Start the version that step 2 named, on a port that your visitors do not use:
+3. Start the version you had, on a port that your visitors do not use:
 
    ```sh
-   git checkout v1.9.0
+   git checkout "$(cat ../phos-1.x/version)"
    PORT=8081 docker compose up -d --build
    ```
 
@@ -150,20 +175,41 @@ So go back to the copy from step 2 as a whole. What you did in version 2 stays i
 4. Only when every photo is the right one, give the site its usual port with `docker compose up -d`. Then upload your
    logo again in the admin area of 1.x and republish.
 
+## Coming forward again
+
+Two sites are there now, and only one of them can go on.
+
+**The one from 1.x**, with everything you did there since. Follow the [steps](#steps) from the start. Step 2 needs
+another name for the copy.
+
+**The one from version 2**, as you left it. Nothing that you did in 1.x since then is in it:
+
+```sh
+docker compose down
+mkdir ../phos-1.x-later &&
+  sudo mv AppData ../phos-1.x-later/ &&
+  sudo mv ../phos-2.x/AppData . &&
+  rmdir ../phos-2.x
+git checkout main && git pull
+docker compose up -d --build
+```
+
 ## Repeating the import
 
 Stop Phos, move `site.json`, `draft.json`, `settings.json` and `versions/` out of the config folder, and start it
-again. Leave `moves.json` there: it says what 1.x meant by a name, and where that photo went since. What Phos
-cannot tell for certain it leaves out, and the log names it.
+again. Leave `moves.json` and `photos-cache.json` there: they say what 1.x meant by a name, and where that photo went
+since. What Phos cannot tell for certain it leaves out, and the log names it.
 
 ## Cleaning up
 
 Once you are happy with version 2, remove the volume with the old thumbnails. `docker volume ls` shows
-its full name, which ends in `generated-photos`:
+its full name, which ends in `generated-photos`. If you go back after that, 1.x makes them again:
 
 ```sh
 docker volume rm phos_generated-photos
 ```
+
+When you are sure that you will not go back, you can delete `../phos-1.x` and `../phos-logo` too.
 
 A checkout that was built without Docker may still have `node_modules/`, `dist/`, `public/`, `.astro/`
 and `src/generated/`. You can delete them. `src/generated/` can hold your mail password.

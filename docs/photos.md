@@ -4,7 +4,8 @@
 
 Each folder in your photos folder is a category. Its name becomes the address: `wedding/` is at
 `/galleries/wedding/`, unless a gallery you made has that address. Phos reads JPEG, PNG and WebP files. It
-ignores files and folders whose name starts with a dot.
+ignores files and folders whose name starts with a dot, and the folders that network drives, archives and
+Windows put there, such as `@eaDir`, `#recycle`, `__MACOSX` and `$RECYCLE.BIN`.
 
 You can add photos in the admin area or copy them into the folders. After copying, choose "Look for
 new photos" in Settings, or restart Phos.
@@ -52,7 +53,7 @@ photos:
 
 | Key | What it does |
 | --- | --- |
-| `order` | Lower comes first. |
+| `order` | Lower comes first. `1.5` puts a category between those at `1` and `2`. |
 | `offer_service` | Lists the category under services on the home page. |
 | `cover` | The photo that stands for the category. The first one if missing. |
 | `hero_priority` | When no photos are chosen for the first screen, the highest numbers open the site. |

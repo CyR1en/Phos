@@ -87,6 +87,11 @@ The list also remembers what 1.x called the folders it knew and which photos wer
 folders and converted photos that turn up late get their places. A name of 1.x is written down once and never means
 anything else after that. One that could mean two things means none.
 
+What 1.x meant by a name is in its own `photos-cache.json`: the photos of each folder, how long and how old their files
+were, and a picture of each, 20 pixels wide. So the import can tell which of two folders with nearly the same name 1.x
+showed, that a folder is away, and whether `harbour.jpg` was saved from `harbour.tiff` or is another photo. Without that
+file it goes by the names.
+
 Documents and photos are written to a new file that then takes the place of the old one (`put_file` in
 `src/store.blood`). What takes several files is written down first: moves in `moves.json`, and in `order.json` the
 places of categories that their folders do not have yet. `src/crash_tests.blood` cuts the power before and after every single write, on a
