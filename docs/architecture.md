@@ -82,9 +82,10 @@ those are, and nothing is added or moved until it can be.
 Uploads wait in `.phos/` in the photos folder until they are complete. That is the only place where Phos clears away
 files that it finds. Other hidden files belong to somebody else, whatever they are called.
 
-The list also remembers what 1.x called the folders it knew, and what a site from 1.x shows and nobody has
-found yet. So a repeated import finds photos that have moved since the first one, and folders and converted
-photos that turn up late get their places.
+The list also remembers what 1.x called the folders it knew and which photos were in them, and what a site from
+1.x shows and nobody has found yet. So a repeated import finds photos that have moved since the first one, and
+folders and converted photos that turn up late get their places. A name of 1.x is written down once and never means
+anything else after that. One that could mean two things means none.
 
 Documents and photos are written to a new file that then takes the place of the old one (`put_file` in
 `src/store.blood`). What takes several files is written down first: moves in `moves.json`, and in `order.json` the
