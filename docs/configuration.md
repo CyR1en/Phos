@@ -58,7 +58,10 @@ systemd with `Restart=on-failure`. The compose file does this with `restart: unl
 | `brand/` | Your logo and icon. Those that you replaced or removed are in `earlier/`, which you can empty |
 | `snippets/` | Your HTML snippets |
 
-Every file is replaced in one step, so a power cut leaves the old one or the new one.
+Every file is replaced in one step, so a power cut leaves the old one or the new one. If you change `site.json` by
+hand while Phos is stopped, its next start adds that site to the earlier versions, beside the one you published. A
+document that Phos cannot read stays in the folder with `.damaged-` in its name, and Phos goes on with the last good
+one.
 
 **Backups.** Copy the config folder and the photos folder, both at the same time, because the documents
 name photos by their place. The developed photos are not worth keeping: Phos makes them again.

@@ -48,14 +48,14 @@ pub fn open(dir: str, origin: str = "") -> Opened needs { std.sys.Fs, std.sys.Cl
     let settings: phos.Settings = load<phos.Settings>(dir, "settings.json")? ?? phos.Settings {}
     let imported = false
     let unsaved = false
-    let live: phos.Site = match move load<phos.Site>(dir, "site.json")? {
+    let live: phos.Site = match move load<phos.Site>(dir, "site.json", true)? {
         .Some(site) => fitted("site.json", move site),
         .None => {
             unsaved = true
             first_site(dir, origin, mut settings, mut imported)?
         }
     }
-    let draft: Option<phos.Site> = match move load<phos.Site>(dir, "draft.json")? {
+    let draft: Option<phos.Site> = match move load<phos.Site>(dir, "draft.json", true)? {
         .Some(site) => .Some(fitted("draft.json", move site)),
         .None => .None,
     }
@@ -168,23 +168,20 @@ pub fn load_places(dir: str) -> Places needs { std.sys.Fs, std.sys.Clock, std.sy
     load<Places>(dir, "order.json")? ?? Places {}
 }
 
-/// Makes `site` what visitors see, as a new version. `now` is what they see until then.
+/// Makes `site` what visitors see, as a new version. `now` is what they see until then, and `journal` says where photos
+/// went.
 ///
 /// `site.json` is the moment it counts. Until then nothing has changed. After it nothing can fail any
 /// more: a version that could not be filed and a draft that could not be removed are for later. What is
 /// replaced is filed first if it was not, because after that nobody has it any more.
-pub fn publish(dir: str, now: phos.Site, mut site: phos.Site) -> phos.Version
+pub fn publish(dir: str, journal: phos.moves.Journal, now: phos.Site, mut site: phos.Site) -> phos.Version
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
-    if is_unfiled(dir, now) {
-        file_version(dir, now) catch {
-            phos.Trouble { message, .. } => fail phos.Trouble { status: 500, message: "Nothing was published, because the site as it is now would be lost: it is missing from the earlier versions. $message" },
-        }
+    let was = now.clone()
+    let _new_id = file_live(dir, journal, mut was) catch {
+        phos.Trouble { message, .. } => fail phos.Trouble { status: 500, message: "Nothing was published, because the site as it is now would be lost: it is missing from the earlier versions. $message" },
     }
-    // Ids must rise even when the clock steps back, because the newest id is the newest version.
-    let ms = std.num.max(std.sys.Clock.wall().ns / 1_000_000, (id_ms(site.published) ?? 0) + 1)
-    if versions(dir).get_view(0) is .Some(newest) { ms = std.num.max(ms, (id_ms(newest.id) ?? 0) + 1) }
     let next = site.clone()
-    next.published = stamp(ms)
+    next.published = next_id(dir, site)
     save_live(dir, next)?
     site = move next
     try { file_version(dir, site)? } catch {
@@ -193,24 +190,81 @@ pub fn publish(dir: str, now: phos.Site, mut site: phos.Site) -> phos.Version
     try { discard_draft(dir)? } catch {
         phos.Trouble { message, .. } => std.sys.Stdio.eprintln("phos: the site is published, but draft.json is still there. $message"),
     }
-    phos.Version { id: site.published.clone(), at: ms / 1000 }
+    phos.Version { id: site.published.clone(), at: published_at(site) }
+}
+
+/// An id for `site` as a new version. Ids must rise even when the clock steps back, because the newest id is the newest
+/// version.
+priv fn next_id(dir: str, site: phos.Site) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let ms = std.num.max(std.sys.Clock.wall().ns / 1_000_000, (id_ms(site.published) ?? 0) + 1)
+    if versions(dir).get_view(0) is .Some(newest) { ms = std.num.max(ms, (id_ms(newest.id) ?? 0) + 1) }
+    stamp(ms)
 }
 
 /// For the owner, while `is_unfiled`.
 pub const UNFILED: str = "The site is published, but it could not be added to the earlier versions. Check that the disk has room and that Phos may write to the folder \"versions\" in its config folder. Phos tries again when you publish next and when it starts."
 
-/// Whether the live site is missing from the earlier versions, or nobody can read what is there.
-pub fn is_unfiled(dir: str, live: phos.Site) -> bool needs { std.sys.Fs } {
-    if id_ms(live.published) is .None { return false }
-    let filed: Result<phos.Site, phos.Trouble> = try version(dir, live.published)
-    filed is .Err(_)
+/// What is among the versions under the id of a site.
+priv enum Filed {
+    /// The site, though photos in it may have moved since.
+    Same
+    /// Another one, because somebody changed one of the two files by hand or took it from a copy.
+    Other
+    /// Nothing that anybody can read.
+    Nothing
+    /// A site, and nobody knows any more what the names in it mean.
+    Unsure
 }
 
-/// Files the live site among the versions when a stop came between the two. Without this it would be
-/// missing from the list.
-pub fn file_if_missing(dir: str, live: phos.Site) needs { std.sys.Fs, std.sys.Stdio } {
-    if !is_unfiled(dir, live) { return }
-    try { file_version(dir, live)? } catch { phos.Trouble { message, .. } => std.sys.Stdio.eprintln("phos: $message") }
+priv fn filed(dir: str, journal: phos.moves.Journal, site: phos.Site) -> Filed needs { std.sys.Fs } {
+    let there: phos.Site = version(dir, site.published) catch { phos.Trouble { .. } => return .Nothing }
+    if !phos.moves.reaches(journal, there.moved) { return .Unsure }
+    let _any = phos.moves.catch_up(mut there, journal)
+    if same(clean(move there), clean(site.clone())) { .Same } else { .Other }
+}
+
+/// Whether nobody could go back to the live site, because it is missing from the earlier versions.
+pub fn is_unfiled(dir: str, journal: phos.moves.Journal, live: phos.Site) -> bool needs { std.sys.Fs } {
+    if id_ms(live.published) is .None { return false }
+    match filed(dir, journal, live) {
+        .Nothing | .Other => true,
+        .Same | .Unsure => false,
+    }
+}
+
+/// Files the live site among the versions if it is missing there, for example because a stop came between the two.
+/// When another site has its id, it gets a new one, so that neither is lost. True then: `site.json` does not know yet.
+pub fn file_if_missing(dir: str, journal: phos.moves.Journal, mut live: phos.Site) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let old = live.published.clone()
+    let new = file_live(dir, journal, mut live) catch {
+        phos.Trouble { message, .. } => {
+            std.sys.Stdio.eprintln("phos: $message")
+            false
+        }
+    }
+    if new { std.sys.Stdio.eprintln("phos: site.json is another site than the one that was published as $old. Visitors see site.json, and it is among the earlier versions as ${live.published} now.") }
+    new
+}
+
+priv fn file_live(dir: str, journal: phos.moves.Journal, mut live: phos.Site) -> bool needs { std.sys.Fs, std.sys.Clock } fails { phos.Trouble } {
+    if id_ms(live.published) is .None { return false }
+    match filed(dir, journal, live) {
+        .Same | .Unsure => return false,
+        .Nothing => {
+            file_version(dir, live)?
+            return false
+        }
+        .Other => {}
+    }
+    let next = live.clone()
+    // It has got one already when a stop came before anything else knew.
+    if versions(dir).get_view(0) is .Some(newest) { next.published = newest.id.clone() }
+    if !(filed(dir, journal, next) is .Same) {
+        next.published = next_id(dir, live)
+        file_version(dir, next)?
+    }
+    live = move next
+    true
 }
 
 /// Brings all earlier versions up to date with `next`, so that nothing needs the oldest entries of the
@@ -227,15 +281,16 @@ pub fn refile_versions(dir: str, next: |mut phos.Site| -> ()) needs { std.sys.Fs
     }
 }
 
-/// Writes `site` under the id it was published as, and drops versions beyond the limit. Something else with that name
-/// that is no version is kept beside it.
+/// Writes `site` under the id it was published as, and drops versions beyond the limit. Something with that name that is
+/// no version is kept beside it.
 priv fn file_version(dir: str, site: phos.Site) needs { std.sys.Fs } fails { phos.Trouble } {
     let folder = std.path.join(dir, "versions")
     std.sys.Fs.make_dir_all(folder) catch {
         e => fail trouble(e, "create the versions folder"),
     }
     let path = std.path.join(folder, "${site.published}.json")
-    if is_unfiled(dir, site) && (std.sys.Fs.exists(path) ?? true) {
+    let good: Result<phos.Site, phos.Trouble> = try version(dir, site.published)
+    if good is .Err(_) && (std.sys.Fs.exists(path) ?? true) {
         let n: u64 = 1
         while std.sys.Fs.exists(std.path.join(folder, "${site.published}.damaged-$n.json")) ?? false { n += 1 }
         std.sys.Fs.rename(path, std.path.join(folder, "${site.published}.damaged-$n.json")) catch { e => fail trouble(e, "move a damaged version aside") }
@@ -295,9 +350,9 @@ pub fn version(dir: str, id: str) -> phos.Site needs { std.sys.Fs } fails { phos
             fail trouble(e, "read that version")
         }
     }
-    let site: phos.Site = std.json.decode_bytes<phos.Site>(bytes) catch {
-        std.json.Bad => fail phos.Trouble { status: DAMAGED, message: "That version is damaged and cannot be restored." },
-    }
+    let broken = phos.Trouble { status: DAMAGED, message: "That version is damaged and cannot be restored." }
+    let site: phos.Site = std.json.decode_bytes<phos.Site>(bytes) catch { std.json.Bad => fail broken }
+    if !is_site(bytes) { fail broken }
     site.published = id.clone()
     clean(move site)
 }
@@ -357,10 +412,23 @@ priv fn id_ms(id: str) -> Option<i64> {
     .Some(t.ns / 1_000_000)
 }
 
-/// Reads one document. A missing file is `.None`. One that does not parse is moved aside, never
-/// overwritten, and is `.None` too. One that cannot be read at all is a failure: treating it as
+/// Whether a document has what every site has that Phos has written. Without it `{}` would pass for a new site.
+priv fn is_site(bytes: [u8]) -> bool {
+    let doc = std.json.Value.parse_bytes(bytes) catch { _ => return false }
+    let (identity, home) = (false, false)
+    if doc is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            if keys[i] == "identity" { identity = true }
+            if keys[i] == "home" { home = true }
+        }
+    }
+    identity && home
+}
+
+/// Reads one document, which may have to be a site. A missing file is `.None`. One that does not parse, or is no site, is
+/// moved aside, never overwritten, and is `.None` too. One that cannot be read at all is a failure: treating it as
 /// missing would replace it.
-priv fn load<T: std.Json>(dir: str, name: str) -> Option<T>
+priv fn load<T: std.Json>(dir: str, name: str, site: bool = false) -> Option<T>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
     let path = std.path.join(dir, name)
     let bytes: Vec<u8> = std.sys.Fs.read(path) catch {
@@ -371,15 +439,17 @@ priv fn load<T: std.Json>(dir: str, name: str) -> Option<T>
         }
     }
     let doc: Result<T, std.json.Bad> = try std.json.decode_bytes<T>(bytes)
-    match move doc {
-        .Ok(x) => .Some(move x),
-        .Err(bad) => {
-            let aside = "$name.damaged-${stamp(std.sys.Clock.wall().ns / 1_000_000)}"
-            let kept = try { std.sys.Fs.rename(path, std.path.join(dir, aside))?; "it was kept as $aside and" } catch { std.sys.IoError { .. } => "" }
-            std.sys.Stdio.eprintln("phos: $name is damaged (${bad.format()}), so $kept Phos went back to the last good copy or the defaults.")
-            .None
+    let why = match move doc {
+        .Ok(x) => {
+            if !site || is_site(bytes) { return .Some(move x) }
+            "it is no site"
         }
+        .Err(bad) => bad.format(),
     }
+    let aside = "$name.damaged-${stamp(std.sys.Clock.wall().ns / 1_000_000)}"
+    let kept = try { std.sys.Fs.rename(path, std.path.join(dir, aside))?; "it was kept as $aside and" } catch { std.sys.IoError { .. } => "" }
+    std.sys.Stdio.eprintln("phos: $name is damaged ($why), so $kept Phos went back to the last good copy or the defaults.")
+    .None
 }
 
 priv fn write(dir: str, name: str, text: str, private: bool) needs { std.sys.Fs } fails { phos.Trouble } {

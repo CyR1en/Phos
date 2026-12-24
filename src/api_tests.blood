@@ -1095,6 +1095,34 @@ test "a version that could not be filed is not forgotten" {
     }
 }
 
+test "a site that somebody changed by hand becomes a version, and only once" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let first = start()?
+        defer first.release()
+        let old = versions(first).live
+        // Photos that move are no change, and neither is a restart.
+        let _moved = move_photo(first, "cars/a.jpg", .None, MoveTo { to: "wedding" })?
+        let again = start()?
+        defer again.release()
+        assert versions(again).live == old && versions(again).versions.len() == 1 && versions(again).note == ""
+        let text = std.sys.Fs.read_text("/config/site.json")?
+        assert text.contains("\"Live\"")
+        std.sys.Fs.write("/config/site.json", std.bytes.of_str(text.replace("\"Live\"", "\"By hand\"")))?
+        let new = ""
+        for _ in 0..2u64 {
+            let app = start()?
+            defer app.release()
+            let all = versions(app)
+            assert all.versions.len() == 2 && all.versions[0].id == all.live && all.live > old && (new == "" || all.live == new) && all.note == ""
+            assert std.sys.Fs.read_text("/config/site.json")?.contains("\"${all.live}\"")
+            assert phos.store.version("/config", old)?.home.hero.heading == "Live" && phos.store.version("/config", all.live)?.home.hero.heading == "By hand"
+            assert state(app).site.home.hero.heading == "Draft" && state(app).published_at == all.versions[0].at
+            new = all.live.clone()
+        }
+    }
+}
+
 test "the inbox goes on where a deleted message was" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
         lay_out()?

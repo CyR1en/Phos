@@ -173,7 +173,7 @@ priv fn live_through(seed: u64, steps: u64) -> str needs { Machine, std.sim.Disk
     for dir in ["/", "/photos", "/photos/cars", "/photos/dogs", "/photos/wedding", "/config"] { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))? }
     let live = phos.store.clean(phos.Site {})
     live.home.hero.photos = ["cars/a.jpg", "cars/b.jpg", "dogs/a.jpg", "dogs/b.jpg", "wedding/a.jpg", "wedding/b.jpg"]
-    let _version = phos.store.publish("/config", phos.Site {}, mut live)?
+    let _version = phos.store.publish("/config", phos.moves.Journal {}, phos.Site {}, mut live)?
     // After a power cut a change has happened or not, and it can take a while until anybody can see which.
     let worlds: Vec<World> = [move world]
     let away: Vec<str> = []

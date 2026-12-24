@@ -576,8 +576,8 @@ priv fn discard(app: phos.server.App, seen: str, by: str = "") -> StateBody need
 priv fn publish(app: phos.server.App, seen: str, by: str = "") -> PublishBody needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
     let done = Shared.with_mutex(app.desk, { mut _d => {
         agree(app, seen)?
-        let (now, site) = Shared.with_mutex(app.state, { mut s => (s.live.clone(), s.desk_site()) })
-        let version = phos.store.publish(app.config.dir, now, mut site)?
+        let (now, site, journal) = Shared.with_mutex(app.state, { mut s => (s.live.clone(), s.desk_site(), s.journal.clone()) })
+        let version = phos.store.publish(app.config.dir, journal, now, mut site)?
         let note = unfiled(app, site)
         Shared.with_mutex(app.state, { mut s => {
             // From the next time on, this one is an earlier version.
@@ -600,7 +600,8 @@ priv fn publish(app: phos.server.App, seen: str, by: str = "") -> PublishBody ne
 
 /// What the owner should know when the live site is not among the earlier versions, or nothing.
 priv fn unfiled(app: phos.server.App, live: phos.Site) -> str needs { std.sys.Fs } {
-    if phos.store.is_unfiled(app.config.dir, live) { phos.store.UNFILED.clone() } else { "" }
+    let journal = Shared.with_mutex(app.state, { mut s => s.journal.clone() })
+    if phos.store.is_unfiled(app.config.dir, journal, live) { phos.store.UNFILED.clone() } else { "" }
 }
 
 priv fn versions(app: phos.server.App) -> VersionsBody needs { std.sys.Fs } {

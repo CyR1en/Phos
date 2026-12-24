@@ -65,7 +65,7 @@ pub fn prepare(move config: phos.config.Config) -> App
     if opened.imported {
         phos.store.save_moves(config.dir, journal)?
         let before = live.clone()
-        let _first = phos.store.publish(config.dir, before, mut live)?
+        let _first = phos.store.publish(config.dir, journal, before, mut live)?
     } else if live_changed || live.moved != opened.live.moved || opened.unsaved { news = true }
     if old {
         let done: Vec<str> = []
@@ -73,7 +73,7 @@ pub fn prepare(move config: phos.config.Config) -> App
         for w in journal.waiting { done.retain { id => id != w.name } }
         for line in phos.legacy.open_ends(live, all, done, journal) { log(line) }
     }
-    phos.store.file_if_missing(config.dir, live)
+    if phos.store.file_if_missing(config.dir, journal, mut live) { news = true }
     if draft is .Some(d) {
         let mine = d.clone()
         let draft_changed = phos.moves.catch_up(mut mine, journal)

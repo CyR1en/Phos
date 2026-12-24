@@ -182,7 +182,7 @@ test "opening the store imports once and remembers" {
         // Its photos have to be looked at before it can count as published.
         assert first.imported && first.live.moved == phos.moves.OLD_NAMES && phos.store.versions(t.path()).is_empty()
         let imported = first.live.clone()
-        let _version = phos.store.publish(t.path(), imported, mut first.live)?
+        let _version = phos.store.publish(t.path(), first.journal, imported, mut first.live)?
         assert phos.store.versions(t.path()).len() == 1
         std.sys.Fs.remove(std.path.join(t.path(), "site.db"))?
         let again = phos.store.open(t.path())?

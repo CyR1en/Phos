@@ -126,7 +126,7 @@ priv fn lay_out() needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std
     live.home.hero.photos = ["cars/a.jpg", "cars/b.jpg"]
     live.home.collections.items = [phos.CollectionItem { slug: "cars" }]
     live.galleries = [phos.Gallery { slug: "best", name: "Best", cover: "cars/a.jpg", photos: ["cars/b.jpg", "cars/a.jpg"] }]
-    let _version = phos.store.publish("/config", phos.Site {}, mut live)?
+    let _version = phos.store.publish("/config", phos.moves.Journal {}, phos.Site {}, mut live)?
     let draft = live.clone()
     draft.home.hero.heading = "Draft"
     phos.store.save_draft("/config", draft)?
