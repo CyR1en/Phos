@@ -313,6 +313,7 @@ pub fn put_file(dir: str, name: str, bytes: [u8], mode: u32) needs { std.sys.Fs 
 // ---------------------------------------------------------------------------
 
 const SIGNS: [str; 3] = ["both", "logo", "name"]
+const LOGO_LOOKS: [str; 2] = ["auto", "original"]
 const MODES: [str; 3] = ["auto", "dark", "light"]
 const PALETTES: [str; 8] = ["phos", "nord", "noir", "slate", "rose-pine", "everforest", "solarized", "bone"]
 const GLASSES: [str; 3] = ["clear", "frosted", "solid"]
@@ -355,6 +356,7 @@ pub fn tidied(move site: phos.Site, mut cuts: Vec<str>) -> phos.Site {
     line(mut s.identity.name, "The name of the site", mut cuts)
     if s.identity.name.trim() == "" { s.identity.name = "Phos" }
     one_of(mut s.identity.sign, SIGNS)
+    one_of(mut s.identity.logo_look, LOGO_LOOKS)
     paragraph(mut s.identity.description, "The description of the site", mut cuts)
     if !is_language(s.identity.language) { s.identity.language = "en" }
     photo_id(mut s.identity.share_photo)

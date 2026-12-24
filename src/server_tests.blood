@@ -26,6 +26,39 @@ test "gzip only when the browser takes it" {
     assert !takes_gzip(get(""))
 }
 
+test "of the two forms of a file the browser gets the one it prefers" {
+    for (said, gzip) in [("identity;q=1,gzip;q=0.01", false), ("identity;q=0.5, gzip;q=0.5", true), ("identity;q=0.2, gzip;q=0.9", true), ("*;q=0.5, gzip;q=0.1", false), ("*;q=0.1, identity;q=0.5", false), ("*;q=0, gzip;q=0.1", true), ("br, x-gzip;q=0.001", true), ("gzip;\tQ=0", false), ("gzip;q=nan", true), ("gzip;q=7, identity", true)] {
+        assert "$said ${takes_gzip(get("Accept-Encoding: $said\r\n"))}" == "$said $gzip"
+    }
+    // The header given twice is one list.
+    assert !takes_gzip(get("Accept-Encoding: identity\r\nX-Other: 1\r\nAccept-Encoding: gzip;q=0.5\r\n"))
+    assert takes_gzip(get("Accept-Encoding: br\r\nAccept-Encoding: gzip\r\n"))
+}
+
+test "a browser that takes neither form gets neither" {
+    let f = File.of("text/plain", std.bytes.of_str("Light falls on the wall. ".repeat(200)))
+    for no in ["identity;q=0,gzip;q=0", "identity;q=0", "*;q=0", "br, *;q=0", "gzip;q=0, *;q=0", "identity;q=0, br"] {
+        // Not even when it knows the file: the page it remembers may be in a form it takes no more.
+        for known in ["", "If-None-Match: *\r\n", "If-None-Match: \"${f.etag}\"\r\n"] {
+            let r = f.reply(get("Accept-Encoding: $no\r\n$known"), 200, FOREVER)
+            assert "$no ${r.status} ${r.header("vary") ?? ""} ${r.header("cache-control") ?? ""}" == "$no 406 Accept-Encoding no-store"
+            assert r.header("etag") is .None && r.header("content-encoding") is .None
+        }
+    }
+    for yes in ["*;q=0, identity;q=0.1", "*;q=0, gzip", "identity;q=0, gzip", "gzip;q=0", "br"] {
+        let r = f.reply(get("Accept-Encoding: $yes\r\n"), 200, REVALIDATE)
+        assert "$yes ${r.status} ${r.header("vary") ?? ""}" == "$yes 200 Accept-Encoding"
+    }
+    // The form it prefers is also the one that its memory is compared with.
+    let whole = "Accept-Encoding: identity;q=1,gzip;q=0.01\r\nIf-None-Match: "
+    assert f.reply(get("$whole\"${f.etag}\"\r\n"), 200, REVALIDATE).status == 304
+    assert f.reply(get("$whole\"${f.etag}-gz\"\r\n"), 200, REVALIDATE).status == 200
+    // A file that gzip makes no smaller has one form only.
+    let short = File.of("text/plain", std.bytes.of_str("ok"))
+    assert short.reply(get("Accept-Encoding: gzip\r\n"), 200, REVALIDATE).status == 200
+    assert short.reply(get("Accept-Encoding: gzip, identity;q=0\r\n"), 200, REVALIDATE).status == 406
+}
+
 test "an unchanged page is recognised" {
     assert unchanged(get("If-None-Match: \"abc\"\r\n"), "abc")
     assert unchanged(get("If-None-Match: W/\"x\", W/\"abc\"\r\n"), "abc")
@@ -261,7 +294,7 @@ fn png(w: u32, h: u32, paint: |u32, u32| -> (u8, u8, u8, u8)) -> Vec<u8> {
 priv const SVG: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 40\""
 
 test "a broken logo is refused with the reason" {
-    for good in ["$SVG><path d=\"M0 0h40v10z\"/></svg>", "<?xml version=\"1.0\"?><!-- x -->\n$SVG/>"] {
+    for good in ["$SVG><path d=\"M0 0h40v10z\"/></svg>", "<?xml version=\"1.0\"?><!-- x -->\n$SVG><circle r=\"9\"/></svg>"] {
         assert "$good ${brand_kind(std.bytes.of_str(good))} ${brand_problem(std.bytes.of_str(good)) ?? ""}" == "$good svg "
     }
     for bad in ["$SVG><path d=\"M0 0\"", "$SVG><g></svg>", "<svg viewBox=\"0 0 1 1\"/>", "$SVG/>$SVG/>", "<html><svg/></html>", "$SVG><a & b/></svg>"] {
@@ -272,6 +305,107 @@ test "a broken logo is refused with the reason" {
     assert brand_problem(whole.slice(0, whole.len() / 2)) is .Some(_)
     assert (brand_problem(png(8, 8) { _x, _y => (0, 0, 0, 0) }) ?? "").contains("see-through")
     for other in ["", "<", "GIF89a", "<html></html>", "\u{89}PNG"] { assert brand_kind(std.bytes.of_str(other)) == "" }
+}
+
+fn why_not(svg: str) -> str { brand_problem(std.bytes.of_str(svg)) ?? "" }
+
+test "an SVG is read to its last character" {
+    let dot = "<circle cx=\"20\" cy=\"20\" r=\"9\"/>"
+    for good in [
+        "$SVG>$dot</svg>\n<!-- made by hand --><?x y?>\n",
+        "\u{feff}$SVG>$dot</svg>",
+        "$SVG><text y=\"20\">A &amp; B &#x26; C</text></svg>",
+        "$SVG><!-- <a> & --><style><![CDATA[ .a > b { fill: red } ]]></style>$dot</svg>",
+        "<s:svg xmlns:s=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 9 9\"><s:circle r=\"9\"/></s:svg>",
+        "$SVG xmlns:xlink=\"http://www.w3.org/1999/xlink\"><defs><g id=\"a\">$dot</g></defs><use xlink:href=\"#a\"/></svg>",
+    ] { assert "$good ${why_not(good)}" == "$good " }
+    for bad in [
+        "$SVG><text>A & B</text></svg>", "$SVG><text>&nbsp;</text></svg>", "$SVG><text>&#0;</text></svg>", "$SVG><g id=\"a&b\"/>$dot</svg>",
+        "$SVG>$dot</svg>x", "$SVG>$dot</svg><g/>", "$SVG>$dot</svg><![CDATA[x]]>", "x$SVG>$dot</svg>", "$SVG><g>$dot</svg>", "$SVG><g></G>$dot</svg>",
+        "$SVG><rect width=\"9\" width=\"8\"/>$dot</svg>", "$SVG><rect width=9/>$dot</svg>", "$SVG><g id=\"<\"/>$dot</svg>", "$SVG><!-- a -- b -->$dot</svg>",
+        "$SVG><use xlink:href=\"#a\"/>$dot</svg>", "$SVG><i:x/>$dot</svg>", "$SVG><g xmlns:i=\"urn:x\"/><i:x/>$dot</svg>", "$SVG xmlns:a=\"urn:x\" xmlns:b=\"urn:x\" a:q=\"1\" b:q=\"2\">$dot</svg>",
+        " <?xml version=\"1.0\"?>$SVG>$dot</svg>", "<?xml encoding=\"utf-8\"?>$SVG>$dot</svg>", "<!DOCTYPE svg><!DOCTYPE svg>$SVG>$dot</svg>", "$SVG>$dot</svg><!DOCTYPE svg>",
+        "<!DOCTYPE svg [<!ENTITY a \"&a;&a;\">]>$SVG><text>&a;</text></svg>", "<!DOCTYPE svg [<!ENTITY a SYSTEM \"file:///etc/passwd\">]>$SVG><text>&a;</text></svg>",
+    ] { assert "$bad ${why_not(bad)}" != "$bad " }
+    assert why_not("$SVG><text>A & B</text></svg>").contains("&amp;")
+    assert why_not("<svg viewBox=\"0 0 9 9\">$dot</svg>").contains("xmlns")
+    let latin = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>$SVG>$dot</svg>")
+    assert brand_problem(latin) is .None
+    latin.push(0xe9)
+    assert (brand_problem(latin) ?? "").contains("UTF-8")
+}
+
+test "an SVG has to have a size and something to see" {
+    let dot = "<circle cx=\"20\" cy=\"20\" r=\"9\"/>"
+    let head = "<svg xmlns=\"http://www.w3.org/2000/svg\""
+    for size in ["viewBox=\"0 0 100 40\"", "viewBox=\"0,0 100,40\" width=\"100%\" height=\"100%\"", "width=\"100\" height=\"40\"", "width=\"50mm\" height=\"2cm\"", "viewBox=\"0 0 9\" width=\"100\" height=\"40\""] {
+        assert "$size ${why_not("$head $size>$dot</svg>")}" == "$size "
+    }
+    for size in ["", "width=\"100\"", "width=\"100%\" height=\"100%\"", "viewBox=\"0 0 0 40\"", "viewBox=\"0 0 100 40\" width=\"0\"", "width=\"-5\" height=\"5\"", "viewBox=\"0 0 nan 40\""] {
+        assert "$size ${why_not("$head $size>$dot</svg>").contains("how large")}" == "$size true"
+    }
+    for nothing in ["", "<!-- $dot -->", "<title>Logo</title>", "<defs>$dot</defs>", "<symbol id=\"a\">$dot</symbol>", "<use href=\"#gone\"/>", "<circle r=\"0\"/>", "<path d=\"M0 0h9\"/>", "<g fill=\"none\">$dot</g>", "<g display=\"none\">$dot</g>", "<g transform=\"translate(900)\">$dot</g>"] {
+        assert "$nothing ${why_not("$SVG>$nothing</svg>").contains("is empty")}" == "$nothing true"
+    }
+    assert why_not("$SVG><image href=\"photo.png\" width=\"9\" height=\"9\"/></svg>").contains("links to a picture")
+    // A thin line in a large picture is still a line.
+    assert why_not("$head viewBox=\"0 0 1000 1000\"><path d=\"M0 500H1000\" stroke=\"#000\" stroke-width=\".2\"/></svg>") == ""
+}
+
+test "a small file cannot ask for endless work" {
+    let bomb = "$SVG><defs><g id=\"a0\"><circle cx=\"20\" cy=\"20\" r=\"9\"/></g>"
+    for i in 1..16 { bomb.push("<g id=\"a$i\">${"<use href=\"#a${i - 1}\"/>".repeat(10)}</g>") }
+    bomb.push("</defs><use href=\"#a15\"/></svg>")
+    assert (read_drawing(std.bytes.of_str(bomb))?).vast
+    assert (read_drawing(std.bytes.of_str("$SVG><g id=\"a\"><use href=\"#a\"/><circle r=\"9\"/></g></svg>"))?).vast
+    let usual = read_drawing(std.bytes.of_str("$SVG><g id=\"a\"><g id=\"b\"><circle r=\"9\"/></g></g><use href=\"#b\"/><use href=\"#a\"/></svg>"))?
+    assert !usual.vast && usual.draws
+    assert why_not("$SVG>${"<g>".repeat(501)}${"</g>".repeat(501)}</svg>").contains("nested")
+    assert why_not("$SVG>${"<g>".repeat(400)}<circle r=\"9\"/>${"</g>".repeat(400)}</svg>") == ""
+}
+
+test "what drawing programs save is taken" {
+    let mark = "<path d=\"M10 5h10v30h-10z\""
+    let dtd = "\"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\""
+    let files: Vec<(str, str)> = [
+        ("Illustrator CS", "<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>\n<!-- Generator: Adobe Illustrator -->\n<!DOCTYPE svg PUBLIC $dtd [\n\t<!ENTITY ns_ai \"http://ns.adobe.com/AdobeIllustrator/10.0/\">\n\t<!ENTITY ns_svg \"http://www.w3.org/2000/svg\">\n]>\n<svg xmlns:i=\"&ns_ai;\" xmlns=\"&ns_svg;\" width=\"100\" height=\"40\" viewBox=\"0 0 100 40\" xml:space=\"preserve\"><switch><foreignObject requiredExtensions=\"&ns_ai;\" width=\"1\" height=\"1\"><i:pgfRef xlink:href=\"#a\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"/></foreignObject><g i:extraneous=\"self\">$mark fill=\"#231F20\"/></g></switch></svg>"),
+        ("Illustrator", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><svg id=\"Layer_2\" data-name=\"Layer 2\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 40\"><defs><style>.cls-1{fill:#231f20;}</style></defs><g id=\"Layer_1-2\">$mark class=\"cls-1\"/></g></svg>"),
+        ("Inkscape", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n<svg width=\"100mm\" height=\"40mm\" viewBox=\"0 0 100 40\" inkscape:version=\"1.2\" xmlns:inkscape=\"http://www.inkscape.org/namespaces/inkscape\" xmlns:sodipodi=\"http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd\" xmlns=\"http://www.w3.org/2000/svg\"><sodipodi:namedview pagecolor=\"#ffffff\"/><g inkscape:label=\"Layer 1\">$mark style=\"fill:#1a1a1a;stop-color:#ff0000\"/></g></svg>"),
+        ("Figma", "<svg width=\"100\" height=\"40\" viewBox=\"0 0 100 40\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\n<g clip-path=\"url(#clip0)\">\n$mark fill=\"#1E1E1E\"/>\n</g>\n<defs>\n<clipPath id=\"clip0\">\n<rect width=\"100\" height=\"40\" fill=\"white\"/>\n</clipPath>\n</defs>\n</svg>\n"),
+        ("Affinity", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n<!DOCTYPE svg PUBLIC $dtd>\n<svg width=\"100%\" height=\"100%\" viewBox=\"0 0 100 40\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:serif=\"http://www.serif.com/\" style=\"fill-rule:evenodd;\"><g serif:id=\"Artboard 1\">$mark style=\"fill:rgb(30,30,30);\"/></g></svg>"),
+    ]
+    for (program, file) in files {
+        assert "$program ${why_not(file)} ${logo_look(std.bytes.of_str(file))} ${logo_ratio(std.bytes.of_str(file))}" == "$program  ink 2.5"
+    }
+}
+
+test "a logo keeps its colours when its shape would hide something" {
+    // The badge from the review: a transparent margin, and a small light mark inside.
+    assert logo_look(png(100, 100) { x, y => if x < 5 || x > 94 || y < 5 || y > 94 { (0, 0, 0, 0) } else if x < 12 && y >= 22 && y <= 42 { (255, 255, 255, 255) } else { (0, 0, 0, 255) } }) == "plain"
+    // Letters in two colours that touch nowhere lose nothing, and neither do soft edges or a trace of the old background.
+    assert logo_look(png(60, 20) { x, _y => if x % 12 > 4 { (0, 0, 0, 0) } else if x < 30 { (20, 20, 20, 255) } else { (220, 60, 20, 255) } }) == "ink"
+    assert logo_look(png(90, 20) { x, _y => if x % 30 > 9 { (0, 0, 0, 0) } else if x % 30 == 0 || x % 30 == 9 { (250, 250, 250, 255) } else { (20, 20, 20, 255) } }) == "ink"
+    // A style sheet, a gradient to the side or words may hold colours that are not drawn here.
+    for (look, inside) in [
+        ("ink", "<style>.a{fill:#123}</style><path class=\"a\" d=\"M10 5h20v30h-20z\"/>"),
+        ("plain", "<style>.a{fill:#123}.b{fill:#fff}</style><path class=\"a\" d=\"M10 5h50v30h-50z\"/><path class=\"b\" d=\"M20 15h5v5h-5z\"/>"),
+        // Shapes are black when nothing says how they are filled.
+        ("plain", "<style>.b{fill:#fff}</style><path d=\"M10 5h50v30h-50z\"/><path class=\"b\" d=\"M20 15h5v5h-5z\"/>"),
+        ("plain", "<style>@media (prefers-color-scheme:dark){path{fill:#fff}}</style><path d=\"M10 5h20v30h-20z\"/>"),
+        ("plain", "<path d=\"M10 5h50v30h-50z\"/><text y=\"20\" fill=\"white\">Ana</text>"),
+        ("plain", "<path d=\"M10 5h50v30h-50z\"/><path fill=\"#fff\" d=\"M20 15h3v3h-3z\"/>"),
+        ("plain", "<filter id=\"f\"/><path filter=\"url(#f)\" d=\"M10 5h50v30h-50z\"/>"),
+        ("ink", "<path d=\"M10 5h50v30h-50z\"/><mask id=\"m\"><path fill=\"#fff\" d=\"M20 15h3v3h-3z\"/></mask>"),
+    ] { assert "$inside ${logo_look(std.bytes.of_str("$SVG>$inside</svg>"))}" == "$inside $look" }
+}
+
+test "a faint picture is not an empty one" {
+    let mark = png(100, 100) { x, _y => (0, 0, 0, if x < 50 { 104 } else { 0 }) }
+    assert brand_problem(mark) is .None && logo_look(mark) == "ink"
+    assert brand_problem(png(100, 100) { x, _y => (255, 255, 255, if x < 50 { 20 } else { 0 }) }) is .None
+    assert (brand_problem(png(100, 100) { _x, _y => (255, 255, 255, 1) }) ?? "").contains("see-through")
+    // Its colours count like those of any other.
+    assert logo_look(png(100, 100) { x, y => if x < 5 || x > 94 || y < 5 || y > 94 { (0, 0, 0, 0) } else if x < 12 && y >= 22 && y <= 42 { (255, 255, 255, 100) } else { (0, 0, 0, 100) } }) == "plain"
 }
 
 test "a logo is shown as ink only when its shape says it all" {

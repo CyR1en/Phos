@@ -40,6 +40,17 @@ test "a mail has only the headers we wrote" {
     assert head.contains("To: me@example.com, you@example.com\r\n")
 }
 
+test "a letter has one name, however often it is sent" {
+    let now = std.time.Timestamp { ns: 1766500000000000000 }
+    let m = phos.Message { id: "a1b2", name: "Ana", email: "ana@example.com", text: "Hello", mail_id: mail_id("a1b2", "site@example.com") }
+    for (from, token) in [("site@example.com", "x"), ("site@example.com", "y"), ("other@example.org", "z")] {
+        assert compose(phos.Smtp { from: from.clone(), ..server() }, m, token, now).contains("\r\nMessage-ID: <a1b2@example.com>\r\n")
+    }
+    // A name that could break out of its line is not used.
+    let odd = phos.Message { mail_id: "a@b.cc>\r\nBcc: x@y.zz", ..m }
+    assert compose(server(), odd, "a1b2", now).contains("\r\nMessage-ID: <a1b2@example.com>\r\n")
+}
+
 test "curl's config quotes what the owner typed" {
     let c = curl_config(server(), "/tmp/a b")
     assert c.contains("url = \"smtp://mail.example.com:587/example.com\"\nssl-reqd\n")

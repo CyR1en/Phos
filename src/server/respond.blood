@@ -31,22 +31,58 @@ pub fn redirect(status: u16, to: str) -> http.Response {
     http.Response.empty(status).with_header("Location", to).with_header("Cache-Control", PRIVATE)
 }
 
-/// Whether the visitor's browser takes gzip. `gzip;q=0` means no, whatever `*` says.
-pub fn takes_gzip(req: http.Request) -> bool {
-    let named: Option<bool> = .None
-    let any = false
-    for part in (req.header("accept-encoding") ?? "").lower().split(",") {
+/// How much the visitor's browser wants gzip, and how much the file as it is: from 0, not at all, to 1.
+priv fn wishes(req: http.Request) -> (f64, f64) {
+    let .Some(said) = accept_encoding(req) else { return (0.0, 1.0) }
+    let gzip: Option<f64> = .None
+    let whole: Option<f64> = .None
+    let any: Option<f64> = .None
+    for part in said.lower().split(",") {
         let words = part.split(";")
         let name = (words.get_cloned(0) ?? "").trim()
-        if name != "gzip" && name != "*" { continue }
-        let wanted = true
+        let wanted: f64 = 1.0
         for i in 1..words.len() {
-            let word = (words.get_cloned(i) ?? "").replace(" ", "")
-            if word.starts_with("q=") { wanted = (std.num.parse_f64(word[2..]) ?? 1.0) > 0.0 }
+            let word = (words.get_cloned(i) ?? "").replace(" ", "").replace("\t", "")
+            if word.starts_with("q=") { wanted = quality(word[2..]) }
         }
-        if name == "gzip" { named = .Some(wanted) } else { any = wanted }
+        if name == "gzip" || name == "x-gzip" { gzip = .Some(wanted) }
+        if name == "identity" { whole = .Some(wanted) }
+        if name == "*" { any = .Some(wanted) }
     }
-    named ?? any
+    // The file as it is can always be sent unless the browser says no. When it says nothing, anything it
+    // names is better: less than the smallest quality there is.
+    (gzip ?? any ?? 0.0, whole ?? any ?? 0.0001)
+}
+
+priv fn quality(text: str) -> f64 {
+    let q = std.num.parse_f64(text) catch { _ => return 1.0 }
+    if q.is_finite() { std.num.clamp(q, 0.0, 1.0) } else { 1.0 }
+}
+
+/// The header may stand in a request more than once, and then it is one list.
+priv fn accept_encoding(req: http.Request) -> Option<str> {
+    let name = "Accept-Encoding"
+    let head = req.wire().head.headers
+    let bytes = req.rx.view_of()
+    let at = head.off.to_u64()
+    let end = at + head.len.to_u64()
+    let out: Option<str> = .None
+    while at < end {
+        let span = http.header_in(bytes, std.bytes.Span { off: at.to_u32(), len: (end - at).to_u32() }, name) catch { _ => break }
+        let from = span.off.to_u64()
+        let to = from + span.len.to_u64()
+        let one = std.text.from_utf8_lossy(bytes[from..to])
+        out = .Some(if out is .Some(before) { "$before,$one" } else { one })
+        // On to the next line.
+        at = std.num.min(std.bytes.find_byte(bytes, to, end, '\n') + 1, end)
+    }
+    out
+}
+
+/// Whether the visitor's browser would rather have gzip. It gets it on a tie, because it is smaller.
+pub fn takes_gzip(req: http.Request) -> bool {
+    let (gzip, whole) = wishes(req)
+    gzip > 0.0 && gzip >= whole
 }
 
 /// Whether `If-None-Match` names `etag`.
@@ -60,9 +96,15 @@ pub fn unchanged(req: http.Request, etag: str) -> bool {
     false
 }
 
-/// Sends `f`, compressed when the browser takes it, or 304 when it already has it.
+/// Sends `f`, compressed when the browser would rather have that, or 304 when it already has it. 406 when it
+/// takes neither form.
 pub fn File.reply(f: File, req: http.Request, status: u16, caching: str) -> http.Response {
-    let small = !f.gzip.is_empty() && takes_gzip(req)
+    let (gzip, whole) = wishes(req)
+    let small = !f.gzip.is_empty() && gzip > 0.0 && gzip >= whole
+    if !small && whole <= 0.0 {
+        let ways = if f.gzip.is_empty() { "without compression" } else { "without compression or with gzip" }
+        return plain(406, "This can only be sent $ways, and the request takes neither. Change its Accept-Encoding header.\n").with_header("Vary", "Accept-Encoding")
+    }
     // The two are different bytes, so each has a tag of its own.
     let etag = if small { "${f.etag}-gz" } else { f.etag.clone() }
     let r = if status == 200 && unchanged(req, etag) {

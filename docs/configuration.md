@@ -62,6 +62,19 @@ Every file is replaced in one step, so a power cut leaves the old one or the new
 **Backups.** Copy the config folder and the photos folder, both at the same time, because the documents
 name photos by their place. The developed photos are not worth keeping: Phos makes them again.
 
+## Copies by email
+
+A message from the contact page is in the inbox before a copy goes to your mail server. When you stop Phos
+while a copy is on its way, it waits up to four seconds for the mail server to confirm it. If the
+connection breaks in these seconds, or the power fails before the answer, nobody can tell whether the copy
+arrived. Phos sends it again at its next start, so you may get it twice. Both have the same `Message-ID`,
+which tells a mail program or a filter that they are one.
+
+If the connection breaks while Phos goes on running, it does not send the copy again. Inbox says that the
+copy could not be sent, but it may have arrived.
+
+Stopping can take up to eight seconds. Docker waits ten. If you set `stop_grace_period`, do not go below that.
+
 ## HTTPS
 
 Phos speaks plain HTTP. Put a reverse proxy in front of it for HTTPS, and set `TRUST_PROXY=1` so that

@@ -240,6 +240,7 @@ test "clean: closed sets, numbers and language" {
     s.identity.language = "en\"><script>"
     s.identity.name = "  "
     s.identity.sign = "none"
+    s.identity.logo_look = "ink"
     let c = clean(move s)
     assert c.look.palette == "phos"
     assert c.look.mode == "dark"
@@ -248,6 +249,9 @@ test "clean: closed sets, numbers and language" {
     assert c.identity.language == "en"
     assert c.identity.name == "Phos"
     assert c.identity.sign == "both"
+    assert c.identity.logo_look == "auto"
+    c.identity.logo_look = "original"
+    assert clean(c.clone()).identity.logo_look == "original"
 }
 
 test "clean: layers stay in range and exact values are untouched" {

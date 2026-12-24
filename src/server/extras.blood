@@ -6,8 +6,10 @@ namespace phos.server
 pub fn brand_kind(bytes: [u8]) -> str {
     let n = bytes.len()
     if n > 8 && bytes[0] == 137 && bytes[1] == 80 && bytes[2] == 78 && bytes[3] == 71 { return "png" }
-    let start = std.text.from_utf8_lossy(bytes[0..std.num.min(n, 4096)])
-    if start.trim_matches("\u{feff}").trim_start().starts_with("<") && start.contains("<svg") { return "svg" }
+    // Some programs save SVG as UTF-16. It gets its own sentence, see `in_utf8`.
+    if n > 8 && ((bytes[0] == 0xff && bytes[1] == 0xfe) || (bytes[0] == 0xfe && bytes[1] == 0xff)) { return "svg" }
+    let text = std.text.from_utf8_lossy(bytes)
+    if text.trim_matches("\u{feff}").trim_start().starts_with("<") && (text.contains("<svg") || text.contains(":svg")) { return "svg" }
     ""
 }
 
@@ -20,43 +22,40 @@ pub fn brand_problem(bytes: [u8]) -> Option<str> {
             image.Error.PixelLimit { .. } => return .Some("That picture has more than 16 million pixels. Save a smaller one."),
             _ => return .Some("That PNG is damaged or incomplete. Export it again."),
         }
-        let row = std.num.max(picture.w.to_u64(), 1u64)
-        return if traits_of(picture.pixels, row).seen == 0 { .Some("That picture is empty: all of it is see-through.") } else { .None }
+        return if can_be_seen(picture.pixels, 8) { .None } else { .Some("That picture is empty: all of it is see-through.") }
     }
-    if is_whole_svg(bytes) { .None } else { .Some("That SVG is damaged or incomplete, so a browser would not show it. Export it again.") }
+    let drawing = read_drawing(bytes) catch { phos.Trouble { message, .. } => return .Some(message) }
+    if !drawing.draws && drawing.linked { return .Some("That SVG only links to a picture in another file, and a browser would not load it. Embed the picture and export it again.") }
+    if !drawing.draws || draws_nothing(bytes, drawing) { return .Some("That SVG is empty: nothing in it would be seen. Check what you exported and try again.") }
+    .None
 }
 
 priv const MOST_PIXELS: u64 = 16777216
 
-/// Whether a browser takes this for a picture: well-formed, and an `svg` in the namespace of SVG. One
-/// that was copied out of a page often lacks the namespace.
-priv fn is_whole_svg(bytes: [u8]) -> bool {
-    let scanner = xml.Scanner.new()
-    scanner.push(bytes)
-    scanner.finish()
-    let open: Vec<str> = []
-    let named = false
-    loop {
-        let step = scanner.next() catch { _ => return false }
-        let .Token { token } = step else { break }
-        let buf = scanner.buffer()
-        let name = std.text.from_utf8_lossy(buf[token.name_start..token.name_end])
-        match token.kind {
-            .StartTag | .EmptyTag => {
-                if open.is_empty() {
-                    // One root only.
-                    if named || name != "svg" { return false }
-                    let .Some(space) = token.attr(buf, "xmlns") else { return false }
-                    if space.value(buf) != "http://www.w3.org/2000/svg" { return false }
-                    named = true
-                }
-                if token.kind is .StartTag { open.push(move name) }
-            }
-            .EndTag => { if (open.pop() ?? "") != name { return false } }
-            _ => {}
-        }
+/// Whether any pixel is more than a trace. How a picture is shown is another question, see `logo_look`.
+priv fn can_be_seen(pixels: [u8], least: u8) -> bool {
+    for i in 0..pixels.len() / 4 { if pixels[i * 4 + 3] >= least { return true } }
+    false
+}
+
+/// Whether an SVG has shapes, but none that shows: without a colour, without a size or outside the picture.
+/// Only where `svg.render` can tell.
+priv fn draws_nothing(bytes: [u8], drawing: Drawing) -> bool {
+    if drawing.unsure || drawing.pictures || drawing.borrowed || drawing.vast { return false }
+    // A thin line can vanish at the smaller size.
+    for side in [256u64, 1024u64] {
+        let (pixels, _row) = drawn(bytes, side) catch { _ => return false }
+        if can_be_seen(pixels, 1) { return false }
     }
-    named && open.is_empty()
+    true
+}
+
+/// The pixels of an SVG whose longer side has `side` of them, and how many stand in a row.
+priv fn drawn(bytes: [u8], side: u64) -> (Vec<u8>, u64) fails { phos.Trouble } {
+    let ratio = logo_ratio(bytes)
+    let (w, h) = if ratio >= 1.0 { (side, std.num.max((side.to_f64() / ratio).to_u64(), 1u64)) } else { (std.num.max((side.to_f64() * ratio).to_u64(), 1u64), side) }
+    let picture = svg.render(std.bytes.of_str(in_utf8(bytes)?), w, h) catch { _ => fail phos.Trouble { status: 415, message: "That SVG cannot be drawn here." } }
+    (move picture.pixels, w)
 }
 
 /// The file the owner gave for `which`: the newer one, should there be two. One that pages could not
@@ -111,19 +110,21 @@ pub fn logo_ratio(bytes: [u8]) -> f64 {
         for i in 16..20 { wide = wide * 256.0 + bytes[i].to_f64() }
         for i in 20..24 { high = high * 256.0 + bytes[i].to_f64() }
     } else {
-        let text = std.text.from_utf8_lossy(bytes[0..std.num.min(bytes.len(), 4096)])
-        let rest = text[(text.find("<svg") ?? 0)..].clone()
-        let tag = rest[0..(rest.find(">") ?? rest.len())].clone().replace("\n", " ").replace("\t", " ").replace("'", "\"")
-        let box: Vec<f64> = []
-        for part in svg_value(tag, "viewBox").replace(",", " ").split(" ") {
-            if part != "" { box.push(std.num.parse_f64(part) ?? 0.0) }
-        }
-        if box.len() == 4 {
-            wide = box[2]
-            high = box[3]
-        } else {
-            wide = std.num.parse_f64(svg_value(tag, "width").replace("px", "")) ?? 0.0
-            high = std.num.parse_f64(svg_value(tag, "height").replace("px", "")) ?? 0.0
+        let scanner = xml.Scanner.new()
+        scanner.push(bytes)
+        scanner.finish()
+        loop {
+            let step = scanner.next() catch { _ => return 1.0 }
+            let .Token { token } = step else { return 1.0 }
+            if !(token.kind is .StartTag || token.kind is .EmptyTag) { continue }
+            let said: Vec<str> = []
+            for name in ["viewBox", "width", "height"] {
+                said.push(if token.attr_qualified(scanner.buffer(), name) is .Some(a) { a.value(scanner.buffer()) } else { "" })
+            }
+            let (w, h) = size_of(said[0], said[1], said[2]) ?? return 1.0
+            wide = w
+            high = h
+            break
         }
     }
     let ratio = wide / high
@@ -131,75 +132,98 @@ pub fn logo_ratio(bytes: [u8]) -> f64 {
     std.num.clamp(ratio, 0.05, 40.0)
 }
 
-priv fn svg_value(tag: str, name: str) -> str {
-    let mark = " $name=\""
-    let at = tag.find(mark) ?? return ""
-    let rest = tag[at + mark.len()..].clone()
-    rest[0..(rest.find("\"") ?? 0)].trim()
-}
-
 /// `ink` for a logo whose shape says it all: pages show that shape in the colour of the text, so it can be
-/// read on any photo. `plain` for one they have to show as it is: it fills its whole rectangle, or it is a
-/// badge whose letters are only a different colour.
+/// read on any photo. `plain` for one they have to show as it is: it fills its whole rectangle, or its
+/// colours show something that its shape does not. When in doubt it is `plain`, because a logo that
+/// lost a part is worse than one that is hard to read. The owner can always ask for the original colours, see
+/// `Identity.logo_look`.
 pub fn logo_look(bytes: [u8]) -> str {
-    let (pixels, row): (Vec<u8>, u64) = if brand_kind(bytes) == "png" {
+    if brand_kind(bytes) == "png" {
         let caps = image.Caps { max_pixels: MOST_PIXELS, max_chunks: 10000 }
         let picture = image.decode(bytes, caps) catch { _ => return "plain" }
-        let row = picture.w.to_u64()
-        (move picture.pixels, row)
-    } else {
-        // The drawing below knows no photos, and one inside a logo is hardly a shape.
-        if std.text.from_utf8_lossy(bytes).contains("<image") { return "plain" }
-        let ratio = logo_ratio(bytes)
-        let (w, h) = if ratio >= 1.0 { (256u64, std.num.max((256.0 / ratio).to_u64(), 1u64)) } else { (std.num.max((256.0 * ratio).to_u64(), 1u64), 256u64) }
-        let drawn = svg.render(bytes, w, h) catch { _ => return "ink" }
-        (move drawn.pixels, w)
+        let t = traits_of(picture.pixels, picture.w.to_u64())
+        return if t.whole || t.varied || t.detailed { "plain" } else { "ink" }
     }
+    let drawing = read_drawing(bytes) catch { _ => return "plain" }
+    // Nothing can hide behind its own colour.
+    let one = drawing.colours.len() <= 1
+    if drawing.pictures || ((drawing.unsure || drawing.vast) && !one) { return "plain" }
+    if drawing.vast { return "ink" }
+    let (pixels, row) = drawn(bytes, 512) catch { _ => return if one { "ink" } else { "plain" } }
     let t = traits_of(pixels, row)
-    if t.seen == 0 { return "ink" }
-    let whole = t.seen * 100 >= pixels.len() / 4 * 98
-    let badge = t.seen * 2 > t.span && t.varied
-    if whole || badge { "plain" } else { "ink" }
+    if t.whole || (!one && (t.varied || t.detailed)) { "plain" } else { "ink" }
 }
 
 /// What decides how a logo is shown.
 @derive(Copy)
 priv struct Traits {
-    /// Pixels that can be seen.
-    seen: u64
-    /// Pixels in the smallest rectangle around those.
-    span: u64
-    /// Whether those that can be seen have clearly different colours.
+    /// It fills its whole rectangle.
+    whole: bool
+    /// It is a badge, and its colours differ clearly.
     varied: bool
+    /// Somewhere inside a shape one colour ends and another begins.
+    detailed: bool
+}
+
+/// How far two colours differ, from 0 to 255: by the channel in which they differ most.
+priv fn contrast(pixels: [u8], a: u64, b: u64) -> u64 {
+    let most: u64 = 0
+    for n in 0..3u64 {
+        let (p, q) = (pixels[a * 4 + n].to_u64(), pixels[b * 4 + n].to_u64())
+        most = std.num.max(most, if p > q { p - q } else { q - p })
+    }
+    most
+}
+
+/// Whether the picture goes on around pixel `i`. At the rim programs leave a trace of the old background.
+priv fn is_inside(pixels: [u8], row: u64, i: u64, step: u64, least: u8) -> bool {
+    let (x, y) = (i % row, i / row)
+    if x < step || y < step || x + step >= row || y + step >= pixels.len() / 4 / row { return false }
+    for k in [i - step, i + step, i - step * row, i + step * row] { if pixels[k * 4 + 3] < least { return false } }
+    true
 }
 
 priv fn traits_of(pixels: [u8], row: u64) -> Traits {
+    let all = pixels.len() / 4
+    let none = Traits { whole: false, varied: false, detailed: false }
+    // Half as strong as its strongest pixel, so that a faint logo is judged like any other.
+    let top: u8 = 0
+    for i in 0..all { top = std.num.max(top, pixels[i * 4 + 3]) }
+    if top == 0 || row == 0 { return none }
+    let least = top - top / 2
+    let high = all / row
     let seen: u64 = 0
-    let (left, right, top, bottom): (u64, u64, u64, u64) = (std.u64.MAX, 0, std.u64.MAX, 0)
+    let edges: u64 = 0
+    let (left, right, above, below): (u64, u64, u64, u64) = (std.u64.MAX, 0, std.u64.MAX, 0)
     let sum: [f64; 3] = [0.0, 0.0, 0.0]
     let squares: [f64; 3] = [0.0, 0.0, 0.0]
-    for i in 0..pixels.len() / 4 {
-        if pixels[i * 4 + 3] < 128 { continue }
+    // A large picture has soft edges, so colours are compared a little apart.
+    let step = std.num.max(std.num.max(row, high) / 256, 1u64)
+    for i in 0..all {
+        if pixels[i * 4 + 3] < least { continue }
         seen += 1
         let (x, y) = (i % row, i / row)
         left = std.num.min(left, x)
         right = std.num.max(right, x)
-        top = std.num.min(top, y)
-        bottom = std.num.max(bottom, y)
+        above = std.num.min(above, y)
+        below = std.num.max(below, y)
         for n in 0..3u64 {
             let v = pixels[i * 4 + n].to_f64() / 255.0
             sum[n] += v
             squares[n] += v * v
         }
+        if x + step < row && contrast(pixels, i, i + step) > 32 && is_inside(pixels, row, i, step, least) && is_inside(pixels, row, i + step, step, least) { edges += 1 }
+        if y + step < high && contrast(pixels, i, i + step * row) > 32 && is_inside(pixels, row, i, step, least) && is_inside(pixels, row, i + step * row, step, least) { edges += 1 }
     }
-    if seen == 0 { return Traits { seen: 0, span: 0, varied: false } }
     let varied = false
     for n in 0..3u64 {
         let mean = sum[n] / seen.to_f64()
         // A standard deviation of 0.15: a tenth of a black badge in white, or more.
         if squares[n] / seen.to_f64() - mean * mean > 0.0225 { varied = true }
     }
-    Traits { seen, span: (right - left + 1) * (bottom - top + 1), varied }
+    let span = (right - left + 1) * (below - above + 1)
+    // One in a thousand is a mark of two by four pixels in a badge of 90 by 90.
+    Traits { whole: seen * 100 >= all * 98, varied: varied && seen * 2 > span, detailed: edges * 1000 > seen }
 }
 
 /// Reads `snippets/head.html` and `snippets/body.html` again, and clears the pages if they changed.

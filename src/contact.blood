@@ -115,7 +115,10 @@ priv fn accept(app: phos.server.App, req: http.Request) needs { std.sys.Fs, std.
     Shared.with_mutex(app.desk, { mut _d => {
         let next = Shared.with_mutex(app.state, { mut s => {
             // Written down with the message, so that a restart does not forget the copy.
-            if s.settings.smtp.host != "" { letter.mail = "waiting" }
+            if s.settings.smtp.host != "" {
+                letter.mail = "waiting"
+                letter.mail_id = mail_id(letter.id, s.settings.smtp.from)
+            }
             s.messages.clone()
         } })
         if is_full(next) {
@@ -147,11 +150,19 @@ pub fn unsent(list: Vec<phos.Message>) -> Vec<str> {
     out
 }
 
+/// The name of a mail, for good. When Phos stops before the mail server has answered, nobody knows whether it
+/// took the letter, so the next start sends it again. By this name the two can be told to be one.
+pub fn mail_id(id: str, from: str) -> str {
+    let host = std.text.split_once(from, "@") catch { NotFound => std.text.Pair { before: "", after: "localhost" } }
+    "$id@${host.after}"
+}
+
 /// Sends the copies that are waiting. Runs in the background. Whatever a stop leaves over is sent after the
 /// next start.
 pub fn post(app: phos.server.App) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
     let (ids, smtp) = Shared.with_mutex(app.state, { mut s => (std.mem.take(mut s.outbox), s.settings.smtp.clone()) })
     for id in ids {
+        if phos.server.stopping(app) { return }
         let found: Option<phos.Message> = Shared.with_mutex(app.state, { mut s => {
             let out: Option<phos.Message> = .None
             for m in s.messages { if m.id == id { out = .Some(m.clone()) } }
@@ -234,15 +245,15 @@ priv fn encoded_words(text: str) -> str {
 
 /// The whole mail, ready for the server.
 pub fn compose(s: phos.Smtp, m: phos.Message, token: str, now: std.time.Timestamp) -> str {
+    let name = if is_address(m.mail_id) { m.mail_id.clone() } else { mail_id(token, s.from) }
     let out = ""
     let to = std.text.join(addresses(s.to), ", ")
-    let host = std.text.split_once(s.from, "@") catch { NotFound => std.text.Pair { before: "", after: "localhost" } }
     out.push("From: ${encoded_words(m.name)}\r\n <${s.from}>\r\n")
     out.push("To: $to\r\n")
     if is_address(m.email) { out.push("Reply-To: <${m.email}>\r\n") }
     out.push("Subject: ${encoded_words("Message from ${m.name}")}\r\n")
     out.push("Date: ${std.time.format_civil(std.time.utc(now), "%a, %d %b %Y %H:%M:%S +0000")}\r\n")
-    out.push("Message-ID: <$token@${host.after}>\r\n")
+    out.push("Message-ID: <$name>\r\n")
     out.push("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\nAuto-Submitted: auto-generated\r\n\r\n")
     let words = if m.email == "" { m.text.clone() } else { "${m.name} <${m.email}> wrote:\n\n${m.text}\n" }
     let body = std.enc.base64_str(words, .Standard)
@@ -295,7 +306,8 @@ pub fn send(app: phos.server.App, s: phos.Smtp, m: phos.Message) -> Option<str> 
     let token = std.enc.hex_str(std.sys.Random.bytes(16) ?? return .Some("The server has no randomness to name the mail with."))
     let path = std.path.join(dir, ".mail-$token")
     let absolute = std.sys.Fs.resolve(dir) ?? dir.clone()
-    let mail = compose(s, m, token, std.sys.Clock.wall())
+    // Letters from before `mail_id` are named by their id, and only the test mail has none.
+    let mail = compose(s, m, if m.id == "" { token.clone() } else { m.id.clone() }, std.sys.Clock.wall())
     let written = try {
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)?
         defer std.sys.Fs.close_quiet(move fd)
@@ -307,7 +319,12 @@ pub fn send(app: phos.server.App, s: phos.Smtp, m: phos.Message) -> Option<str> 
     result
 }
 
-/// Runs curl and waits for it, but not longer than the server runs.
+/// How long a letter that is under way may hold up a stop, in quarters of a second. Before this, open requests
+/// had up to `drain_ms` in `serve`, and Docker kills a container ten seconds after it asked it to stop.
+priv const LAST_QUARTERS: u64 = 16
+
+/// Runs curl and waits for it. When the server stops it waits a little longer: a letter whose answer is not
+/// heard has to be sent again, and may then arrive twice.
 priv fn run_curl(app: phos.server.App, config: str) -> Option<str> needs { std.sys.Process } {
     let cmd = std.sys.command("curl")
     // First, so that a .curlrc on this machine changes nothing.
@@ -322,6 +339,7 @@ priv fn run_curl(app: phos.server.App, config: str) -> Option<str> needs { std.s
     // It says nothing, so the end of its output is the end of its work.
     let said = std.bytes.Bytes.with_capacity(256)
     let quarters: u64 = 0
+    let last: u64 = 0
     let more = true
     while more {
         more = try { child.read_within(mut said, 250000000)? > 0 } catch {
@@ -330,7 +348,8 @@ priv fn run_curl(app: phos.server.App, config: str) -> Option<str> needs { std.s
                 kind is .TimedOut
             }
         }
-        if quarters > 160 || phos.server.stopping(app) {
+        if more && phos.server.stopping(app) { last += 1 }
+        if quarters > 160 || last > LAST_QUARTERS {
             child.abort()
             return .Some("The mail server did not answer in time.")
         }

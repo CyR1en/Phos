@@ -15,7 +15,8 @@ pub fn sign(mut h: http.HtmlBuf, site: phos.Site, ask: Ask) {
         if ask.logo == "" {
             h.raw(MARK)
         } else {
-            h.raw("<span class=\"sign__logo sign__logo--${ask.logo}\" style=\"--logo:url(${ask.logo_src})\"><img src=\"${ask.logo_src}\" alt=\"\"></span>")
+            let look = if site.identity.logo_look == "original" { "plain" } else { ask.logo.clone() }
+            h.raw("<span class=\"sign__logo sign__logo--$look\" style=\"--logo:url(${ask.logo_src})\"><img src=\"${ask.logo_src}\" alt=\"\"></span>")
         }
     }
     h.raw(if what == "logo" { "<span class=\"vh\">" } else { "<span class=\"sign__name\">" })

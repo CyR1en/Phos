@@ -132,6 +132,16 @@ priv fn room(name: str) -> Room {
     sign_room(site, Ask { path: "/" })
 }
 
+test "the owner can keep the colours of the logo" {
+    let site = phos.Site {}
+    let ask = Ask { path: "/", logo: "ink", logo_src: "/logo.svg?v=1" }
+    assert sign_html(site, ask).contains("sign__logo--ink")
+    site.identity.logo_look = "original"
+    assert sign_html(site, ask).contains("sign__logo--plain") && !sign_html(site, ask).contains("sign__logo--ink")
+    // Without a logo of the owner's own there is nothing to keep.
+    assert sign_html(site, Ask { path: "/" }).contains("sign__mark")
+}
+
 test "the name at the end is measured by its letters" {
     let site = phos.Site {}
     let ask = Ask { path: "/" }

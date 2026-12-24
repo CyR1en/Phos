@@ -36,6 +36,9 @@ pub struct Identity {
     /// What stands at the top and at the end of every page: `both`, `logo` or `name`. The logo is the
     /// owner's own file, or the mark of Phos.
     pub sign: str = "both"
+    /// How the owner's logo is shown: `auto`, where Phos decides whether its shape in the colour of the text
+    /// is enough, or `original`, always in its own colours.
+    pub logo_look: str = "auto"
     pub description: str = ""
     /// A BCP 47 tag for `<html lang>`.
     pub language: str = "en"
@@ -370,6 +373,8 @@ pub struct Message {
     pub read: bool = false
     /// `off`, `waiting`, `sent` or `failed`: what happened to the email copy.
     pub mail: str = "off"
+    /// The Message-ID of that copy, the same however often it is sent. Empty when there is none.
+    pub mail_id: str = ""
 }
 
 /// One published version of the site.
