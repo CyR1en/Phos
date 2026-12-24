@@ -89,10 +89,13 @@ photos that have one already:
 ```sh
 find AppData/photos -type f \( -iname '*.tif' -o -iname '*.tiff' -o -iname '*.bmp' -o -iname '*.avif' \) -exec sh -c '
   for old; do
-    new="${old%.*}.jpg"
-    [ -e "$new" ] || sips -s format jpeg -s formatOptions 95 "$old" --out "$new"
+    new="${old%.*}.jpg" part="${old%/*}/.part.jpg"
+    [ -e "$new" ] || { sips -s format jpeg -s formatOptions 95 "$old" --out "$part" && mv "$part" "$new"; }
   done' sh {} +
 ```
+
+Each new file is called `.part.jpg` until it is done, so that its name is spelled exactly like the old one. Programs on a
+Mac store letters such as й or が in another way, and then the import may not see that two names are the same.
 
 On Linux, begin with `sudo find`, install ImageMagick and put this in place of the line with `sips`. Before version 7
 its command is called `convert`, not `magick`:
