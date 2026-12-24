@@ -779,7 +779,7 @@ pub fn recover(photos: str, m: phos.moves.Move, temp: str = "") -> Outcome needs
         }
         if m.to == "" { return .Undone(.None) }
         let (print, to) = if m.fresh == "" { (m.print.clone(), m.from.clone()) } else { (m.fresh.clone(), temp.clone()) }
-        return .Undone(rest_of(photos, phos.moves.Stray { name: m.to.clone(), print, left: m.left.clone(), to }))
+        return .Undone(rest_of(photos, phos.moves.Stray { name: m.to.clone(), print, left: m.left.clone(), to, back: true }))
     }
     .Done(rest_of(photos, phos.moves.Stray { name: m.from.clone(), print: m.print.clone(), left: m.left.clone(), to: m.to.clone(), bin: m.bin.clone() }))
 }
@@ -796,26 +796,67 @@ priv fn rest_of(photos: str, s: phos.moves.Stray) -> Option<phos.moves.Stray> ne
 pub fn clear(photos: str, mut s: phos.moves.Stray) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let path = std.path.join(photos, s.name)
     let (dir, file) = split_path(path)
-    let to = std.path.join(photos, s.to)
     if s.print != "" {
-        let linked = one_file(path, to) || one_file(path, std.path.join(photos, s.bin))
-        if linked || (picture_at(path, s.print) ?? return false) {
-            if !linked && !is_twin(path, to) && !is_twin(path, std.path.join(photos, s.bin)) { s.bin = into_trash(photos, s.name) catch { _ => return false } }
-            std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return false }
-            sync_dir(dir)
+        if !clear_file(photos, mut s) {
+            if !s.apart { s.apart = set_apart(photos, s.to) && set_apart(photos, s.bin) }
+            return false
         }
         // Whoever puts it there again means it.
         s.print = ""
     }
     if !(std.sys.Fs.exists(dir) ?? false) { return false }
-    // The cover keeps its name when another photo has it now.
-    let (there, name) = split_path(to)
-    let heir = if s.to != "" && there == dir { name } else if std.sys.Fs.exists(path) ?? true { file.clone() } else { "" }
+    let (there, name) = split_path(std.path.join(photos, s.to))
+    let heir = if s.back {
+        // Nothing but the words of the photo has been written there. When it had none, whatever is there is the owner's.
+        if s.left == mark_of(empty_map()) { return true }
+        file.clone()
+    } else if s.to != "" && there == dir {
+        name
+    } else if std.sys.Fs.exists(path) ?? true {
+        // The cover keeps its name when another photo has it now.
+        file.clone()
+    } else { "" }
     try {
         let rest = without_words(dir, file, heir)?
         if rest.mark == s.left && rest.text is .Some(text) { phos.store.put_file(dir, META, text, phos.store.PUBLIC)? }
         true
     } catch { _ => false }
+}
+
+/// Takes away the file of `s`. False when that cannot be done right now.
+priv fn clear_file(photos: str, mut s: phos.moves.Stray) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let path = std.path.join(photos, s.name)
+    let (to, bin) = (std.path.join(photos, s.to), std.path.join(photos, s.bin))
+    let linked = one_file(path, to) || one_file(path, bin)
+    if !linked && !(picture_at(path, s.print) ?? return false) { return true }
+    if !linked && !is_twin(path, to) && !is_twin(path, bin) { s.bin = into_trash(photos, s.name) catch { _ => return false } }
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return false }
+    sync_dir(split_path(path).0)
+    true
+}
+
+/// Gives the photo `id` a file of its own, for as long as its other name cannot go away. Both can be names of one file,
+/// and then whatever somebody writes into the old one would be in the photo too. True once that is done.
+priv fn set_apart(photos: str, id: str) -> bool needs { std.sys.Fs } {
+    let path = std.path.join(photos, id)
+    if id == "" || !(std.sys.Fs.exists(path) ?? return false) { return true }
+    let (pid, nonce) = std.sys.Fs.temp_seed(WORK)
+    let temp = "$WORK/$pid-$nonce"
+    let copy = std.path.join(photos, temp)
+    try {
+        std.sys.Fs.make_dir_all(std.path.join(photos, WORK))?
+        let _size = std.sys.Fs.copy_file_with(path, copy, std.sys.CopyOptions { overwrite: .FailIfExists })?
+        flush(copy)?
+        put_over(copy, path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            drop_aside(photos, temp)
+            return false
+        }
+    }
+    drop_aside(photos, temp)
+    sync_dir(split_path(path).0)
+    true
 }
 
 /// Gives the file `id` a second name in the trash, and returns that.
@@ -983,10 +1024,13 @@ priv fn words_of(dir: str, file: str) -> Node needs { std.sys.Fs } fails { phos.
     empty_map()
 }
 
-/// Stands for the words of a photo, to know them again.
+/// Stands for the words of a photo, to know them again. What is there instead of words, a line of text or a list, is
+/// something else than none.
 priv fn mark_of(words: Node) -> str {
+    let text = emit(words)
+    if !(words.kind is .Map) && !is_nothing(words) { emit_value(mut text, words, 1) }
     let h = std.crypto.Sha256.new()
-    h.update(std.bytes.of_str(emit(words)))
+    h.update(std.bytes.of_str(text))
     std.enc.hex_str(h.finish()[0..8])
 }
 
@@ -1015,13 +1059,13 @@ priv struct Rest {
     mark: str = ""
 }
 
-/// Works out what `_meta.yaml` in `dir` says without `file`. `heir` is the name that the photo has there
-/// then, or empty when it leaves.
+/// Works out what `_meta.yaml` in `dir` says without `file`. `heir` is the name that the cover has there then, if it
+/// was `file`, or empty when there is to be none.
 priv fn without_words(dir: str, file: str, heir: str) -> Rest needs { std.sys.Fs } fails { phos.Trouble } {
     let meta = tree_in(dir)?
     let before = emit(meta)
     let words = empty_map()
-    if text_at(meta, "cover") == file { put_text(mut meta, "cover", heir) }
+    if heir != file && text_at(meta, "cover") == file { put_text(mut meta, "cover", heir) }
     if take(mut meta, "photos") is .Some(all) {
         let rest = move all
         if child(rest, file) is .Some(e) { words = e.to_owned() }

@@ -635,6 +635,76 @@ test "after a crash it counts which picture is where, not what it is called" {
     }
 }
 
+test "a change that is taken back leaves everything in the new place that is not its own" {
+    provide { std.sys.Host } {
+        // The photo has no words, and the owner has put another one there before the next start.
+        for theirs in ["A line of text", "\n      - a list", "\n      title: Theirs"] {
+            for begun in [false, true] {
+                let t = std.r#test.TempDir.with_prefix("phos-library")?
+                defer std.r#test.TempDir.close_quiet(move t)
+                let root = t.path()
+                sample(root)?
+                put_file(std.path.join(root, "wedding"), "bare.jpg", "photo bare")?
+                let m = planned(root, "wedding/bare.jpg", "golden_hour/bare.jpg", "")?
+                if begun {
+                    begin(root, m, "")?
+                    std.sys.Fs.remove(std.path.join(root, m.to))?
+                }
+                put_file(std.path.join(root, "golden_hour"), "bare.jpg", "a stranger")?
+                let words = "cover: bare.jpg\nphotos:\n    bare.jpg: $theirs\n"
+                put_file(std.path.join(root, "golden_hour"), "_meta.yaml", words)?
+                assert recover(root, m) is .Undone(.None)
+                assert meta_text(root, "golden_hour")? == words && std.sys.Fs.read_text(std.path.join(root, m.to))? == "a stranger"
+            }
+        }
+    }
+}
+
+test "nothing and a line of text are not the same words" {
+    assert mark_in("{}") == mark_of(empty_map()) && mark_in("") == mark_of(empty_map())
+    let marks: Set<str> = Set.new<str>()
+    for words in ["", "One", "Two", "[One]", "[Two]", "{title: One}", "{title: Two}"] { let _ = marks.insert(mark_in(words)) }
+    assert marks.len() == 7
+}
+
+priv fn mark_in(words: str) -> str { if parse_meta("x: $words\n") is .Tree(t) && child(t, "x") is .Some(x) { mark_of(x) } else { "?" } }
+
+/// A disk on which nobody may take anything out of the folder `wedding`.
+priv layer Held: std.sys.Fs needs { std.sys.Fs } {
+    fn remove(path: str) fails { std.sys.IoError } {
+        if path.contains("/wedding/") { fail std.sys.io_of(std.os.EACCES, path) }
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+test "a name that cannot go away does not change the photo" {
+    provide { std.sys.Host } {
+        for to in ["golden_hour", ""] {
+            let t = std.r#test.TempDir.with_prefix("phos-library")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let root = t.path()
+            sample(root)?
+            let old = "wedding/sample-01.jpg"
+            let next = if to == "" { place_in_trash(root, old, true)? } else { place_in(root, old, to, nothing())? }
+            let m = planned(root, old, if to == "" { "" } else { next.clone() }, if to == "" { next.clone() } else { "" })?
+            begin(root, m, "")?
+            m.step = "decided"
+            let left: Option<phos.moves.Stray> = provide { Held } { if recover(root, m) is .Done(rest) { rest.clone() } else { .None } }
+            let .Some(s) = left else { assert false; return }
+            assert s.name == old && s.apart && std.sys.Fs.exists(std.path.join(root, old))?
+            // Somebody copies another picture over it, into the very same file.
+            let fd: std.os.Fd = std.sys.Fs.open(std.path.join(root, old), .ReadWrite)?
+            let written: Result<u64, std.sys.IoError> = try std.sys.Fs.write_at(fd, 0, std.bytes.of_str("other"))
+            std.sys.Fs.close(move fd)?
+            assert written is .Ok(5)
+            assert std.sys.Fs.read_text(std.path.join(root, next))? == "photo sample-01.jpg"
+            assert cleared(root, s) && std.sys.Fs.read_text(std.path.join(root, old))?.starts_with("other")
+            assert std.sys.Fs.list(std.path.join(root, WORK))?.is_empty()
+        }
+    }
+}
+
 test "while a folder is away the photo is where it can be seen, and stays there" {
     provide { std.sys.Host } {
         for step in ["planned", "decided"] {

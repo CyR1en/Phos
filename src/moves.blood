@@ -74,6 +74,10 @@ pub struct Stray {
     /// Where the same picture was then, among the photos and in the trash.
     pub to: str = ""
     pub bin: str = ""
+    /// The change was taken back, so this is where the photo never came to be.
+    pub back: bool = false
+    /// The photo has a file of its own there by now. Until then this can be another name of the very same file.
+    pub apart: bool = false
 }
 
 /// A folder (`name/`) or a photo that 1.x called `from`, or the address of a smaller copy that it made of one.
