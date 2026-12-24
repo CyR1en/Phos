@@ -141,15 +141,15 @@ export function arranged(layers, id, device, aspectOf, there = () => true) {
 /**
  * A scene with more photos. They take the empty places first, in order, and hang behind each other after that. The first
  * photos of a scene are arranged by their shapes; later ones leave what is there alone.
- * `layer(photo, i, device, place)` makes a layer, `at` is where the owner dropped the photos.
+ * `layer(photo, i, device, place)` makes a layer, `names` are ids for the new ones, `at` is where the owner dropped the photos.
  */
-export function joined(had, ids, device, { layer, aspect, at }) {
+export function joined(had, ids, device, { layer, aspect, at, names = [] }) {
   const next = had.slice(), empty = had.flatMap((l, i) => l.photo ? [] : [i]), top = Math.max(0, ...had.map(l => l.z))
   ids.forEach((id, k) => {
     // Dropped somewhere means there and nowhere else, but an empty place is given up for it.
     const place = at ? { x: at.x + k * 4, y: at.y + k * 4, z: Math.min(100, top + 5 + k * 3) } : undefined, i = empty.shift()
-    if (i !== undefined) { const { x, y, w, h, z, radius } = had[i]; next[i] = layer(id, i, device, { x, y, z, radius, ...place }, { w, h }) }
-    else if (next.length < MAX_LAYERS) next.push(layer(id, next.length, device, place))
+    if (i !== undefined) { const { x, y, w, h, z, radius } = had[i]; next[i] = { ...layer(id, i, device, { x, y, z, radius, ...place }, { w, h }), id: had[i].id } }
+    else if (next.length < MAX_LAYERS) next.push({ ...layer(id, next.length, device, place), id: names[k] })
   })
   const bare = had.every(l => !l.photo), full = next.every(l => l.photo)
   return bare && full && !(at && ids.length === 1) ? arranged(next, 'wall', device, aspect) : next

@@ -70,6 +70,10 @@ test('photos that are added take the empty places first, in order', () => {
   const more = add(two, ['four', 'wide', 'land', 'port', 'four', 'wide', 'land'])
   assert.deepEqual(more.map(l => l.photo), ['land', 'port', 'four', 'wide', 'land', 'port', 'four', 'wide', 'land'])
 })
+test('an empty place that is filled is still the same layer, and a new one gets the id it is given', () => {
+  const had = [{ ...layer(''), ...original(0, 'desktop'), id: 'place' }], out = joined(had, ['land', 'port'], 'desktop', { layer: made, aspect: p => shapes[p], names: ['one', 'two'] })
+  assert.deepEqual(out.map(l => [l.id, l.photo]), [['place', 'land'], ['two', 'port']])
+})
 test('nothing more fits than a scene holds, and what was there stays', () => {
   const full = Array.from({ length: MAX_LAYERS - 1 }, (_, i) => ({ ...layer('land'), ...original(i, 'desktop') })), out = add(full, ['port', 'four'])
   assert.equal(out.length, MAX_LAYERS)

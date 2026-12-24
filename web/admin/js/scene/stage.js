@@ -1,5 +1,6 @@
 // The table: the screen in the middle, the prints on it, and everything done to them by hand.
-// While something is dragged only styles are written, from numbers taken when the drag began.
+// While something is dragged only styles are written, from numbers taken when the drag began. When the scene changes under
+// the hand, they are taken again from the scene as it is now, so that letting go changes nothing but what was dragged.
 
 import { h, effect, onStop } from '../lib/dom.js'
 import { store, photoUrl } from '../lib/store.js'
@@ -26,6 +27,7 @@ export function createStage(ed, preview) {
       h('span', null, () => anyPhotos() && !bare() ? 'Fill it with my photos' : 'Add photos')))
   const table = h('div', { class: 'sc-table', role: 'group', 'aria-label': 'Stage' }, world, grid, mask, guidesEl, outlines, strip, thirds, box, read, marquee, empty, drop)
 
+  // `known` is the scene, `list` what is on the table: the same, but for what is in the hand or tried on.
   let list = [], known = list, prints = [], sticks = [], rects = [], frame = { x: 0, y: 0, w: 1, h: 1 }, base = frame, home = null
   let zoom = null, gesture = null, hover = null, size = { w: 0, h: 0 }, side = false, stripLong = 96, stripAt = 0
   let axis = [0, 100], spans = [], lanes = [], yaw = -30, pitch = 14, turnTimer = 0, settleTimer = 0
@@ -63,19 +65,26 @@ export function createStage(ed, preview) {
 
   // -- Prints ---------------------------------------------------------------------------------
 
-  function makePrint(i) {
+  const placeOf = id => list.findIndex(l => l.id === id)
+  function makePrint(id) {
     const img = h('img', { alt: '', draggable: 'false', decoding: 'async' }), note = h('span', { class: 'sc-print__note' })
-    const node = h('div', { class: 'sc-print', role: 'button', tabindex: '0', dataset: { i } }, img, note)
-    node.addEventListener('focus', () => { if (!byHand && node.matches(':focus-visible') && !ed.chosen.peek().includes(i)) ed.choose([i], true) })
-    return { node, img, note }
+    const node = h('div', { class: 'sc-print', role: 'button', tabindex: '0' }, img, note), stick = h('i', { class: 'sc-stick' })
+    node.addEventListener('focus', () => { const i = placeOf(id); if (!byHand && node.matches(':focus-visible') && !ed.chosen.peek().includes(i)) ed.choose([i], true) })
+    return { id, node, img, note, stick }
   }
+  /** Every layer keeps its print, and the focus on it, wherever it comes to stand in the list. */
   function sync(layers) {
     list = layers
-    while (prints.length > list.length) { prints.pop().node.remove(); sticks.pop().remove() }
-    while (prints.length < list.length) {
-      const i = prints.length, p = makePrint(i), stick = h('i', { class: 'sc-stick', dataset: { stick: i } })
-      prints.push(p); sticks.push(stick); space.append(p.node); strip.append(stick)
-    }
+    const had = new Map(prints.map(p => [p.id, p]))
+    prints = list.map(l => { const p = had.get(l.id) ?? makePrint(l.id); had.delete(l.id); return p })
+    for (const p of had.values()) { p.node.remove(); p.stick.remove() }
+    sticks = prints.map(p => p.stick)
+    prints.forEach((p, i) => {
+      p.node.dataset.i = p.stick.dataset.stick = i
+      const [node, stick] = i ? [prints[i - 1].node, sticks[i - 1]] : [ghost, strip.children[1]]
+      if (node.nextSibling !== p.node) node.after(p.node)
+      if (stick.nextSibling !== p.stick) stick.after(p.stick)
+    })
     dress()
   }
   /** Pictures and words, which only change with the document. */
@@ -180,9 +189,19 @@ export function createStage(ed, preview) {
   // -- Gestures -------------------------------------------------------------------------------
 
   const pointers = new Map()
-  let pinch = null, raf = 0, lastEvent = null, press = null, space_ = false, byHand = false, twice = { i: -1, t: 0 }
+  let pinch = null, raf = 0, lastEvent = null, press = null, space_ = false, byHand = false, twice = { id: '', t: 0 }
   const point = e => { const r = home?.origin ?? { x: 0, y: 0 }; return { x: e.clientX - r.x, y: e.clientY - r.y } }
   const measure = () => { const r = table.getBoundingClientRect(); if (home) home.origin = { x: r.left, y: r.top } }
+  /** A gesture with these layers. `again()` is the same one with the scene as it is now, or null when all of them are gone. */
+  function held(make, chosen) {
+    const ids = chosen.map(i => list[i].id)
+    return { ...make(chosen), again: () => { const on = ids.map(placeOf).filter(i => i >= 0); return on.length ? make(on) : null } }
+  }
+  /** Writes down what was changed by hand, and nothing about the other layers. */
+  function put(label) {
+    const mine = new Map(list.flatMap((l, i) => l === known[i] ? [] : [[l.id, l]]))
+    if (mine.size) ed.commit(label, all => all.map(l => mine.get(l.id) ?? l))
+  }
   const mods = e => ({ shift: e.shiftKey, alt: e.altKey, free: e.metaKey || e.ctrlKey })
 
   function moving(chosen) {
@@ -231,14 +250,15 @@ export function createStage(ed, preview) {
       },
     }
   }
-  function catching(x0, y0, keep) {
+  function catching(x0, y0, chosen) {
+    const keep = chosen.map(i => list[i].id)
     return {
       quiet: true,
       move(dx, dy) {
         const area = G.between(x0, y0, x0 + dx, y0 + dy)
         marquee.hidden = false; at(marquee, area)
         const hit = G.caught(area, list.map((l, i) => l.hidden ? null : rects[i]))
-        ed.choose([...new Set([...keep, ...hit])], true, true)
+        ed.choose([...new Set([...keep.map(placeOf).filter(i => i >= 0), ...hit])], true, true)
       },
       end() { marquee.hidden = true },
     }
@@ -270,22 +290,22 @@ export function createStage(ed, preview) {
     const mode = ed.mode.peek(), chosen = ed.chosen.peek()
     if (e.button === 1 || space_) return panning()
     const handle = target.closest?.('[data-handle]')?.dataset.handle
-    if (handle && chosen.length) return resizing(handle, chosen.filter(i => list[i]))
+    if (handle && chosen.length) return held(on => resizing(handle, on), chosen)
     const stick = target.closest?.('[data-stick]'), print = target.closest?.('[data-i]')
     const i = stick ? nearestStick(x, y) ?? +stick.dataset.stick : print ? +print.dataset.i : -1
-    if (mode === 'crop') { if (i !== chosen[0]) { ed.mode.set('edit'); return null } return cropping(i) }
+    if (mode === 'crop') { if (i !== chosen[0]) { ed.mode.set('edit'); return null } return held(([i]) => cropping(i), [i]) }
     if (i < 0) return mode === 'orbit' ? turning() : catching(x, y, e.shiftKey || e.metaKey || e.ctrlKey ? chosen : [])
     // A press on a chosen print may start to move the whole group, so it only narrows the choice when let go.
     const add = e.metaKey || e.ctrlKey || e.shiftKey
-    press = { i, was: chosen.includes(i), add }
+    press = { id: list[i].id, was: chosen.includes(i), add }
     if (!press.was) ed.choose(add ? [...chosen, i] : [i])
     const now = ed.chosen.peek()
-    if (stick) return sliding(now, stripLong / (axis[1] - axis[0]), side ? { x: 1, y: 0 } : { x: 0, y: 1 })
+    if (stick) return held(on => sliding(on, stripLong / (axis[1] - axis[0]), side ? { x: 1, y: 0 } : { x: 0, y: 1 }), now)
     if (mode === 'orbit') {
       const d = G.depthOnScreen(yaw, pitch), n = d.x * d.x + d.y * d.y
-      return n < 0.02 ? null : sliding(now, deep() * 0.8, { x: d.x / n, y: d.y / n })
+      return n < 0.02 ? null : held(on => sliding(on, deep() * 0.8, { x: d.x / n, y: d.y / n }), now)
     }
-    return moving(now)
+    return held(moving, now)
   }
 
   function down(e) {
@@ -310,7 +330,7 @@ export function createStage(ed, preview) {
   function startPinch() {
     cancel()
     const [a, b] = [...pointers.values()], chosen = ed.chosen.peek()
-    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, frame, crop: ed.mode.peek() === 'crop' ? cropping(chosen[0]) : null }
+    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, frame, crop: ed.mode.peek() === 'crop' ? held(([i]) => cropping(i), chosen) : null }
   }
   function move(e) {
     if (!pointers.has(e.pointerId)) return
@@ -334,6 +354,7 @@ export function createStage(ed, preview) {
       gesture.moved = true
       ed.busy.set(true)
     }
+    Object.assign(gesture, { dx, dy })
     gesture.move(dx, dy, lastEvent)
   }
   function finish() { showGuides([]); tell(''); marquee.hidden = true; ed.busy.set(false) }
@@ -342,20 +363,21 @@ export function createStage(ed, preview) {
     if (raf) { cancelAnimationFrame(raf); step() }
     pointers.delete(e.pointerId)
     if (pinch) {
-      if (pointers.size < 2) { if (pinch.crop) ed.commit(pinch.crop.label, list); pinch = null; pointers.clear() }
+      if (pointers.size < 2) { if (pinch.crop) put(pinch.crop.label); pinch = null; pointers.clear() }
       return
     }
     const g = gesture; gesture = null
     if (!g) { press = null; return }
     if (e.type === 'pointercancel') { list = ed.layers.peek(); finish(); draw(); press = null; return }
     finish()
-    if (g.moved) { g.end?.(); if (!g.quiet) { ed.commit(g.label, list); if (g.glide) { settle(); draw() } } press = null; return }
-    if (press?.was && press.add) ed.choose(ed.chosen.peek().filter(c => c !== press.i))
-    else if (press?.was && ed.chosen.peek().length > 1) ed.choose([press.i])
+    if (g.moved) { g.end?.(); if (!g.quiet) { put(g.label); if (g.glide) { settle(); draw() } } press = null; return }
+    const i = press ? placeOf(press.id) : -1
+    if (press?.was && press.add) ed.choose(ed.chosen.peek().filter(c => c !== i))
+    else if (press?.was && ed.chosen.peek().length > 1) ed.choose([i])
     // The table holds the pointer, so a double click has to be told from two presses.
-    const now = performance.now(), i = press?.i ?? -1
-    if (i >= 0 && twice.i === i && now - twice.t < 420 && ed.mode.peek() === 'edit') { twice = { i: -1, t: 0 }; press = null; return ed.crop(i) }
-    twice = { i, t: now }
+    const now = performance.now()
+    if (i >= 0 && twice.id === press.id && now - twice.t < 420 && ed.mode.peek() === 'edit') { twice = { id: '', t: 0 }; press = null; return ed.crop(i) }
+    twice = { id: press?.id ?? '', t: now }
     if (i >= 0 && !press.add && ed.mode.peek() === 'edit' && !ed.layers.peek()[i]?.photo) { press = null; ed.choose([i]); return ed.replace() }
     if (g.quiet && ed.mode.peek() === 'edit' && !space_) ed.choose([])
     press = null
@@ -377,7 +399,7 @@ export function createStage(ed, preview) {
     if (ed.mode.peek() === 'crop') {
       const g = cropping(chosen[0])
       g.zoom(Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.002)), p.x, p.y, 0, 0)
-      return ed.commit(g.label, list)
+      return put(g.label)
     }
     if (e.ctrlKey || e.metaKey) return look(G.zoomed(frame, Math.exp(-dy * 0.01), p.x, p.y, base))
     if (ed.mode.peek() === 'orbit') { yaw = G.clamp(yaw + dx * 0.12, -80, 80); pitch = G.clamp(pitch - dy * 0.12, -70, 70); return draw() }
@@ -418,14 +440,17 @@ export function createStage(ed, preview) {
   // -- Following the document -----------------------------------------------------------------
 
   effect(() => {
-    const layers = ed.layers(); store.library()
-    // A save or a photo that finished developing is no reason to take a print out of someone's hand.
-    if (gesture?.moved && JSON.stringify(layers) === JSON.stringify(known)) { dress(); draw(); return }
-    if (gesture?.moved) { gesture = null; finish() }
-    if (!ed.ours) settle()
+    const layers = ed.layers(), hand = gesture ?? pinch?.crop; store.library()
+    // A save or a photo that finished developing changes nothing for the hand.
+    if (hand && JSON.stringify(layers) === JSON.stringify(known)) { dress(); draw(); return }
+    if (!ed.ours && !gesture?.moved) settle()
     ed.ours = false
     known = layers
     sync(layers); draw()
+    if (!hand?.again) return
+    const now = hand.again()
+    if (!now) { cancel(); pinch = null } else Object.assign(hand, now)
+    if (gesture?.moved) gesture.move(gesture.dx, gesture.dy, lastEvent)
   })
   effect(() => { ed.chosen(); dress(); draw() })
   let before = 'edit'

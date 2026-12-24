@@ -4,15 +4,18 @@
 //   preview.js   the real page    panes.js    the glass around the table   frame.js  runs inside the page
 //
 // `ed` below is what they share: signals for what is on show, and the commands. Every command that
-// changes the scene goes through store.edit, so it can be undone.
+// changes the scene goes through store.edit, so it can be undone. It gets the layers as they are at that
+// moment. What is remembered for longer is an id: a place in the list can be another photo's by then.
 
 import { h, signal, computed, effect, batch, mount, onStop } from '../lib/dom.js'
+import { newId } from '../lib/ids.js'
 import { store } from '../lib/store.js'
 import { toast, say } from '../lib/ui.js'
-import { pickPhotos, following } from '../library/picker.js'
+import { pickPhotos } from '../library/picker.js'
 import * as G from './geometry.js'
 import { addFiles, arrived, jobs, notAdded } from '../library/upload.js'
 import { fillScene, hangs } from '../panels/scenes.js'
+import { whileThere } from '../panels/parts.js'
 import { joined, original } from './layouts.js'
 import { createStage } from './stage.js'
 import { createPreview } from './preview.js'
@@ -22,10 +25,17 @@ const LARGE = { desktop: 'larger screens', mobile: 'phones' }
 const several = (n, one = 'photo') => `${n} ${one}${n === 1 ? '' : 's'}`
 
 function sceneEditor(id) {
-  const device = signal(matchMedia('(max-width:48rem)').matches ? 'mobile' : 'desktop'), chosen = signal([]), mode = signal('edit')
+  const device = signal(matchMedia('(max-width:48rem)').matches ? 'mobile' : 'desktop'), picked = signal([]), mode = signal('edit')
   const screens = { desktop: 'desktop', mobile: 'mobile' }, picks = { desktop: [], mobile: [] }, screen = signal(device.peek())
   const narrow = matchMedia('(max-width:60rem)'), paneOpen = signal(!narrow.matches)
   const scene = computed(() => store.site()?.home.scenes.find(s => s.id === id)), layers = computed(() => scene()?.[device()] ?? [])
+  // Where the picked ones are in the list, the first picked first. The same array while nothing about that changes.
+  const places = (list, ids) => ids.map(id => list.findIndex(l => l.id === id)).filter(i => i >= 0)
+  let on = []
+  const now = () => { const next = places(layers.peek(), picked.peek()); return next.length === on.length && next.every((v, i) => v === on[i]) ? on : (on = next) }
+  const chosen = computed(() => { layers(); picked(); return now() })
+  chosen.peek = now
+  const pick = list => picked.set(list.map(i => layers.peek()[i]?.id).filter(Boolean))
   let stage, preview
 
   const ed = {
@@ -56,89 +66,99 @@ function sceneEditor(id) {
       if (mode.peek() === 'crop' && next[0] !== chosen.peek()[0]) mode.set('edit')
       const now = chosen.peek()
       if (next.length === now.length && next.every((v, i) => v === now[i])) return
-      chosen.set(next)
+      pick(next)
       if (!quiet && !live && next.length) say(next.length === 1 ? `${ed.name(next[0])} selected` : `${several(next.length)} selected`)
     },
     range(k) { const order = G.frontFirst(layers.peek()), a = order.indexOf(chosen.peek()[0] ?? k), b = order.indexOf(k); return order.slice(Math.min(a, b), Math.max(a, b) + 1) },
     setDevice(next) {
       if (next === device.peek()) return
       batch(() => {
-        picks[device.peek()] = chosen.peek(); screens[device.peek()] = screen.peek()
+        picks[device.peek()] = picked.peek(); screens[device.peek()] = screen.peek()
         mode.set('edit'); preview.leave()
         ed.ours = true
-        chosen.set([]); device.set(next); screen.set(screens[next]); chosen.set(picks[next].filter(i => layers.peek()[i]))
+        device.set(next); screen.set(screens[next]); picked.set(picks[next])
       })
       say(`Arrangement for ${LARGE[next]}`)
     },
 
     // -- Changing the scene
     // `photos` that the owner chose for it, and `by` which uploads they came: see store.edit.
-    edit(label, fn, photos, by) { store.edit(label, site => { const s = site.home.scenes.find(s => s.id === id); if (s) fn(s) }, photos, by) },
-    commit(label, next, { settle, photos } = {}) {
+    edit: (label, fn, photos, by) => store.edit(label, site => fn(store.one(site.home.scenes, id)), photos, by),
+    /** `fn(layers, on)` answers with the new layers. `on` are the places of the chosen ones. `own`: a message has an Undo for it. */
+    commit(label, fn, { settle, photos, own } = {}) {
       ed.ours = !settle
-      const d = device.peek()
-      ed.edit(label, s => { s[d] = next }, photos)
+      const d = device.peek(), step = store[own ? 'act' : 'edit'](label, site => { const s = store.one(site.home.scenes, id); s[d] = fn(s[d], places(s[d], picked.peek())) }, photos)
       ed.ours = false
+      return step
     },
+    /** The same for each of the chosen ones. */
+    each(label, fn, options) { ed.commit(label, (all, on) => all.map((l, i) => on.includes(i) ? fn(l) : l), options) },
     patch(change, label) {
-      const on = chosen.peek(); if (!on.length) return
-      ed.commit(`${label} ${ed.name(on[0], on.length)}`, layers.peek().map((l, i) => on.includes(i) ? G.patched(l, change) : l))
+      const on = chosen.peek()
+      if (on.length) ed.each(`${label} ${ed.name(on[0], on.length)}`, l => G.patched(l, change))
     },
     /** The depth slider moves a group together, by its closest photo. */
     depth(z) {
-      const on = chosen.peek(), all = layers.peek(); if (!on.length) return
-      const own = on.map(i => all[i].z), by = G.clamp(z - Math.max(...own), -Math.min(...own), 100 - Math.max(...own))
-      ed.commit(`Depth of ${ed.name(on[0], on.length)}`, all.map((l, i) => on.includes(i) ? G.patched(l, { z: l.z + by }) : l))
+      const on = chosen.peek(); if (!on.length) return
+      const own = on.map(i => layers.peek()[i].z), by = G.clamp(z - Math.max(...own), -Math.min(...own), 100 - Math.max(...own))
+      ed.each(`Depth of ${ed.name(on[0], on.length)}`, l => G.patched(l, { z: l.z + by }))
     },
     step(dir) {
       const on = chosen.peek(); if (!on.length) return
-      ed.commit(`Depth of ${ed.name(on[0], on.length)}`, G.stepDepth(layers.peek(), on, dir))
+      ed.commit(`Depth of ${ed.name(on[0], on.length)}`, (all, on) => G.stepDepth(all, on, dir))
       say(`${G.frontFirst(layers.peek()).indexOf(on[0]) + 1} of ${layers.peek().length} from the front`)
     },
     end(dir) {
-      const on = chosen.peek(), all = layers.peek(), order = G.frontFirst(all).reverse(), rest = order.filter(i => !on.includes(i)), own = order.filter(i => on.includes(i))
-      if (on.length) { ed.commit(`Depth of ${ed.name(on[0], on.length)}`, G.respaced(all, dir > 0 ? [...rest, ...own] : [...own, ...rest])); say(dir > 0 ? 'Brought to the front' : 'Sent to the back') }
+      const on = chosen.peek(); if (!on.length) return
+      ed.commit(`Depth of ${ed.name(on[0], on.length)}`, (all, on) => {
+        const order = G.frontFirst(all).reverse(), rest = order.filter(i => !on.includes(i)), own = order.filter(i => on.includes(i))
+        return G.respaced(all, dir > 0 ? [...rest, ...own] : [...own, ...rest])
+      })
+      say(dir > 0 ? 'Brought to the front' : 'Sent to the back')
     },
-    place(i, to) { ed.commit(`Depth of ${ed.name(i)}`, G.placeDepth(layers.peek(), i, to), { settle: true }) },
+    place(i, to) { ed.commit(`Depth of ${ed.name(i)}`, all => G.placeDepth(all, i, to), { settle: true }) },
     nudge(dx, dy) {
       const on = chosen.peek(); if (!on.length) return
-      ed.commit(`Move ${ed.name(on[0], on.length)}`, G.nudge(layers.peek(), on, dx, dy))
+      ed.commit(`Move ${ed.name(on[0], on.length)}`, (all, on) => G.nudge(all, on, dx, dy))
       const l = layers.peek()[on[0]]
       say(`${Math.round(l.x * 10) / 10} across, ${Math.round(l.y * 10) / 10} down`)
     },
     align(how) {
-      const on = chosen.peek(), all = layers.peek(), rects = on.map(i => ({ left: all[i].x - all[i].w / 2, top: all[i].y - all[i].h / 2, width: all[i].w, height: all[i].h })), b = G.union(rects)
-      const to = { left: r => ({ x: b.left + r.width / 2 }), right: r => ({ x: b.left + b.width - r.width / 2 }), centre: () => ({ x: b.left + b.width / 2 }), top: r => ({ y: b.top + r.height / 2 }), bottom: r => ({ y: b.top + b.height - r.height / 2 }), middle: () => ({ y: b.top + b.height / 2 }) }[how]
-      ed.commit(`Align ${several(on.length)}`, all.map((l, i) => on.includes(i) ? G.patched(l, to(rects[on.indexOf(i)])) : l), { settle: true })
+      const rects = chosen.peek().map(i => layers.peek()[i]).map(l => ({ left: l.x - l.w / 2, top: l.y - l.h / 2, width: l.w, height: l.h })), b = G.union(rects)
+      const to = { left: l => ({ x: b.left + l.w / 2 }), right: l => ({ x: b.left + b.width - l.w / 2 }), centre: () => ({ x: b.left + b.width / 2 }), top: l => ({ y: b.top + l.h / 2 }), bottom: l => ({ y: b.top + b.height - l.h / 2 }), middle: () => ({ y: b.top + b.height / 2 }) }[how]
+      ed.each(`Align ${several(rects.length)}`, l => G.patched(l, to(l)), { settle: true })
     },
     whole() {
       const on = chosen.peek(), s = G.SCREENS[device.peek()]
-      ed.commit(`Whole photo for ${ed.name(on[0], on.length)}`, layers.peek().map((l, i) => on.includes(i) ? G.patched(l, { ...G.photoShape(l, ed.aspect(l.photo), s), crop_x: 50, crop_y: 50, crop_zoom: 1 }) : l), { settle: true })
+      ed.each(`Whole photo for ${ed.name(on[0], on.length)}`, l => G.patched(l, { ...G.photoShape(l, ed.aspect(l.photo), s), crop_x: 50, crop_y: 50, crop_zoom: 1 }), { settle: true })
     },
     hide(on = chosen.peek(), hidden = !on.every(i => layers.peek()[i].hidden)) {
       if (!on.length) return
-      const all = layers.peek()
-      ed.commit(`${hidden ? 'Hide' : 'Show'} ${ed.name(on[0], on.length)}`, all.map((l, i) => on.includes(i) ? { ...l, hidden, w: Math.max(l.w, G.RANGES.w[0]), h: Math.max(l.h, G.RANGES.h[0]) } : l))
+      ed.commit(`${hidden ? 'Hide' : 'Show'} ${ed.name(on[0], on.length)}`, all => all.map((l, i) => on.includes(i) ? { ...l, hidden, w: Math.max(l.w, G.RANGES.w[0]), h: Math.max(l.h, G.RANGES.h[0]) } : l))
       say(`${hidden ? 'Hidden' : 'Shown'} on ${LARGE[device.peek()]}`)
     },
     remove() {
       const on = chosen.peek(); if (!on.length) return
-      const name = ed.name(on[0], on.length), next = layers.peek().filter((_, i) => !on.includes(i))
-      batch(() => { mode.set('edit'); chosen.set([]); ed.commit(`Remove ${name}`, next) })
-      toast(`Removed ${name}`, { action: { label: 'Undo', onClick: () => store.undo() } })
+      const name = ed.name(on[0], on.length), step = ed.commit(`Remove ${name}`, (all, on) => all.filter((_, i) => !on.includes(i)), { own: true })
+      batch(() => { mode.set('edit'); picked.set([]) })
+      if (step) toast(`Removed ${name}`, { action: { label: 'Undo', onClick: () => store.takeBack(step) } })
       stage.focus(-1)
     },
-    clear() { batch(() => { chosen.set([]); ed.commit(`Remove every photo from ${LARGE[device.peek()]}`, []) }); toast('Removed every photo', { action: { label: 'Undo', onClick: () => store.undo() } }) },
-    resetLook() { ed.commit('Clear crops and corners', layers.peek().map(l => ({ ...l, radius: 0, crop_x: 50, crop_y: 50, crop_zoom: 1 }))) },
+    clear() {
+      const step = ed.commit(`Remove every photo from ${LARGE[device.peek()]}`, () => [], { own: true })
+      if (step) toast('Removed every photo', { action: { label: 'Undo', onClick: () => store.takeBack(step) } })
+    },
+    resetLook() { ed.commit('Clear crops and corners', all => all.map(l => ({ ...l, radius: 0, crop_x: 50, crop_y: 50, crop_zoom: 1 }))) },
     duplicate() {
       const on = chosen.peek(), all = layers.peek(); if (!on.length || all.length + on.length > G.MAX_LAYERS) return
-      const copies = on.map(i => G.patched(all[i], { x: all[i].x + 4, y: all[i].y + 4, z: all[i].z + 3 }))
-      batch(() => { ed.commit(`Duplicate ${ed.name(on[0], on.length)}`, [...all, ...copies]); chosen.set(copies.map((_, k) => all.length + k)) })
+      const names = new Map(on.map(i => [all[i].id, newId()]))
+      ed.commit(`Duplicate ${ed.name(on[0], on.length)}`, all => [...all, ...all.filter(l => names.has(l.id)).map(l => G.patched(l, { id: names.get(l.id), x: l.x + 4, y: l.y + 4, z: l.z + 3 }))])
+      picked.set([...names.values()])
     },
     copyFrom(other) {
-      const all = scene.peek()[other]
-      batch(() => { chosen.set([]); ed.commit(`Copy the arrangement from ${LARGE[other]}`, G.converted(all, G.SCREENS[other], G.SCREENS[device.peek()]), { settle: true }) })
-      toast(`Copied from ${LARGE[other]}`, { action: { label: 'Undo', onClick: () => store.undo() } })
+      const d = device.peek(), step = store.act(`Copy the arrangement from ${LARGE[other]}`, site => { const s = store.one(site.home.scenes, id); s[d] = G.converted(s[other], G.SCREENS[other], G.SCREENS[d]) })
+      picked.set([])
+      if (step) toast(`Copied from ${LARGE[other]}`, { action: { label: 'Undo', onClick: () => store.takeBack(step) } })
     },
 
     // -- Photos in and out
@@ -150,19 +170,20 @@ function sceneEditor(id) {
     },
     insert(photos, at, d = device.peek(), by) {
       // Read from the site and not from the table: files can arrive after the owner left, or turned to the other screen.
-      const ids = photos.map(p => p.id), had = store.site.peek().home.scenes.find(s => s.id === id)?.[d]; if (!had || !ids.length) return
-      const put = list => joined(list, ids, d, { layer: ed.layer, aspect: ed.aspect, at }), next = put(had)
-      const count = Math.min(ids.length, had.filter(l => !l.photo).length + G.MAX_LAYERS - had.length)
-      if (count < ids.length) toast(`A scene holds ${G.MAX_LAYERS} photos. ${count ? `${several(count)} of ${ids.length} fitted.` : 'Remove some before you add others.'}`, { kind: 'error' })
+      const list = () => store.site.peek().home.scenes.find(s => s.id === id)?.[d], had = list(), names = photos.map(newId), put = (list, d, photos, at) => joined(list, photos.map(p => p.id), d, { layer: ed.layer, aspect: ed.aspect, at, names })
+      if (!photos.length) return
+      if (!had) return toast(`${photos.length === 1 ? `${photos[0].id.split('/').pop()} is` : `${several(photos.length)} are`} in your photos, but not in a scene. The one you meant is not in your site any more.`, { kind: 'error' })
+      const count = Math.min(photos.length, had.filter(l => !l.photo).length + G.MAX_LAYERS - had.length)
+      if (count < photos.length) toast(`A scene holds ${G.MAX_LAYERS} photos. ${count ? `${several(count)} of ${photos.length} fitted.` : 'Remove some before you add others.'}`, { kind: 'error' })
       if (!count) return
       batch(() => {
         const here = d === device.peek()
         if (here) { mode.set('edit'); preview.leave() }
-        ed.edit(`Add ${several(count)}`, s => { s[d] = put(s[d]) }, photos, by)
-        if (here) chosen.set(next.flatMap((l, i) => l.photo === had[i]?.photo ? [] : [i]))
+        ed.edit(`Add ${several(count)}`, s => { s[d] = put(s[d], d, photos, at) }, photos, by)
+        if (here) picked.set(list().filter(l => l.photo && !had.some(x => x.id === l.id && x.photo)).map(l => l.id))
       })
       const other = d === 'mobile' ? 'desktop' : 'mobile', as = store.moved.peek()
-      if (count === ids.length) toast(`Added ${several(count)} for ${LARGE[d]}`, { action: { label: `Add for ${LARGE[other]} too`, onClick: () => store.still(photos, as, now => ed.edit(`Add ${several(count)} for ${LARGE[other]}`, s => { s[other] = joined(s[other], now.map(p => p.id), other, { layer: ed.layer, aspect: ed.aspect }) }, now)) } })
+      if (count === photos.length) toast(`Added ${several(count)} for ${LARGE[d]}`, { action: { label: `Add for ${LARGE[other]} too`, onClick: () => store.still(photos, as, now => ed.edit(`Add ${several(count)} for ${LARGE[other]}`, s => { s[other] = put(s[other], other, now) }, now)) } })
     },
     /** Hangs the owner's photos in the empty places, on both devices. */
     fill() { fillScene(id); say('Filled with your photos'); stage.focus(-1) },
@@ -172,13 +193,14 @@ function sceneEditor(id) {
     },
     async replace() {
       const i = chosen.peek()[0], l = layers.peek()[i]; if (!l) return
-      const name = ed.name(i), old = following([l.photo]), photos = await pickPhotos({ title: l.photo ? `Swap ${name} for` : 'Choose a photo for this place', multiple: false, selected: [l.photo] }), next = photos?.[0]?.id, [was] = old.now()
-      old.stop()
-      if (!next || next === was) return
-      // Another window may have changed the scene meanwhile. Only the place that was meant gets the photo.
-      if (layers.peek()[i]?.photo !== was) return toast('The scene was changed in another window meanwhile, so nothing was replaced. Choose the place again.', { kind: 'error' })
+      const name = ed.name(i), photos = await pickPhotos({ title: l.photo ? `Swap ${name} for` : 'Choose a photo for this place', multiple: false, selected: [l.photo] }), next = photos?.[0]?.id
+      if (!next) return
       const p = store.photo(next)
-      ed.commit(l.photo ? `Swap ${name}` : 'Choose a photo', layers.peek().map((x, k) => k === i ? { ...x, photo: next, crop_x: p?.focus_x ?? 50, crop_y: p?.focus_y ?? 50, crop_zoom: 1 } : x), { photos })
+      ed.commit(l.photo ? `Swap ${name}` : 'Choose a photo', all => {
+        const place = store.one(all, l.id)
+        if (place.photo !== next) Object.assign(place, { photo: next, crop_x: p?.focus_x ?? 50, crop_y: p?.focus_y ?? 50, crop_zoom: 1 })
+        return all
+      }, { photos })
     },
     /** Files dropped on the table go to the library first, into the category the scene draws from. */
     async receive(files, at) {
@@ -214,15 +236,15 @@ function sceneEditor(id) {
       if (mode.peek() === 'crop') { mode.set('edit'); return }
       const l = layers.peek()[i]; if (!l || l.hidden && l.photo) return
       // There is nothing to crop in an empty place: it wants a photo first.
-      if (!store.photo(l.photo)) { chosen.set([i]); return ed.replace() }
-      batch(() => { preview.leave(); chosen.set([i]); mode.set('crop') })
+      if (!store.photo(l.photo)) { pick([i]); return ed.replace() }
+      batch(() => { preview.leave(); pick([i]); mode.set('crop') })
       say('Cropping. Arrow keys move the photo, plus and minus zoom, Enter finishes.')
     },
     orbit() { preview.leave(); mode.set(mode.peek() === 'orbit' ? 'edit' : 'orbit'); say(mode.peek() === 'orbit' ? 'The scene is turned. Drag the table to look around.' : 'Facing the screen') },
   }
 
-  // Undo can take photos away that are still selected.
-  effect(() => { const n = layers().length, on = chosen.peek(); if (on.some(i => i >= n)) chosen.set(on.filter(i => i < n)) })
+  whileThere('This scene', s => s.home.scenes.some(x => x.id === id), () => location.replace('#/home'))
+  effect(() => { if (mode() === 'crop' && !chosen().length) mode.set('edit') })
 
   preview = createPreview(ed)
   stage = createStage(ed, preview)

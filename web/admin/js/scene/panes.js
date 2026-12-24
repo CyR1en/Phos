@@ -1,11 +1,12 @@
 // The glass over the table: what the scene is, what is selected, and the passage of scrolling.
 
-import { h, effect, each, signal, onStop } from '../lib/dom.js'
+import { h, effect, each, signal, scope, onStop } from '../lib/dom.js'
 import { store, photoUrl } from '../lib/store.js'
 import { area, number, segmented, text, toggle, button, iconButton, icon, menu, sheet, sortable } from '../lib/ui.js'
 import { CAP, SCREENS, frontFirst, rectOf, shown } from './geometry.js'
 import { LAYOUTS, arranged } from './layouts.js'
 import { hangs } from '../panels/scenes.js'
+import { bind } from '../panels/parts.js'
 
 const DEVICES = { desktop: 'larger screens', mobile: 'phones' }
 const SCREEN_NAMES = { desktop: 'Laptop', large: 'Large monitor', tablet: 'Tablet on its side', mobile: 'Phone', small: 'Small phone' }
@@ -25,6 +26,7 @@ function scenePicker(ed) {
 
 export function topBar(ed, stage) {
   const name = scenePicker(ed)
+  onStop(() => arrange.closePane?.())
   const screens = h('button', { type: 'button', class: 'sc-screenpick', 'aria-haspopup': 'menu' }, h('span', null, () => SCREEN_NAMES[ed.screen()]), icon('down'))
   screens.addEventListener('click', () => menu(screens, (ed.device() === 'mobile' ? ['mobile', 'small'] : ['desktop', 'large', 'tablet'])
     .map(id => ({ label: SCREEN_NAMES[id], checked: ed.screen() === id, onClick: () => ed.screen.set(id) }))))
@@ -45,25 +47,30 @@ export function topBar(ed, stage) {
 /** Ready-made arrangements, drawn with the scene's own photos. Pointing at one tries it on. */
 function arrangements(ed, stage, anchor) {
   if (anchor.getAttribute('aria-expanded') === 'true') return anchor.closePane?.()
-  const layers = ed.layers.peek(), device = ed.device.peek(), other = device === 'mobile' ? 'desktop' : 'mobile', S = SCREENS[device], seen = shown(layers, device, hangs)
-  const options = [...LAYOUTS, { id: 'original', name: 'Original', text: 'The first arrangement every scene had' }].map(o => {
-    const next = arranged(layers, o.id, device, ed.aspect, hangs), frame = { x: 0, y: 0, w: S.w, h: S.h }
-    const svg = `<svg viewBox="0 0 ${S.w} ${S.h}" aria-hidden="true">${frontFirst(next).reverse().filter(i => seen.has(i)).map(i => { const r = rectOf(next[i], frame), p = store.photo(next[i].photo); return `<rect x="${r.left | 0}" y="${r.top | 0}" width="${r.width | 0}" height="${r.height | 0}" fill="${/^#[0-9a-f]{6}$/i.test(p?.tone) ? p.tone : '#808080'}" stroke="#000" stroke-width="${S.w / 160}"/>` }).join('')}</svg>`
-    return h('button', { type: 'button', class: 'sc-option', title: o.text, disabled: !seen.size, on: {
-      pointerenter: e => { if (e.pointerType === 'mouse') stage.tryOn(next) }, pointerleave: () => stage.tryOn(null),
-      click: () => { stage.tryOn(null); ed.commit(`Arrange as “${o.name}”`, next, { settle: true }); close() },
-    } }, h('span', { class: 'sc-option__screen', innerHTML: svg }), h('span', null, o.name))
+  const device = ed.device.peek(), other = device === 'mobile' ? 'desktop' : 'mobile', S = SCREENS[device], frame = { x: 0, y: 0, w: S.w, h: S.h }
+  const { value: pane, stop } = scope(() => {
+    const options = [...LAYOUTS, { id: 'original', name: 'Original', text: 'The first arrangement every scene had' }].map(o => {
+      const made = all => arranged(all, o.id, device, ed.aspect, hangs)
+      const drawing = () => {
+        const next = made(ed.layers()), seen = shown(ed.layers(), device, hangs)
+        return `<svg viewBox="0 0 ${S.w} ${S.h}" aria-hidden="true">${frontFirst(next).reverse().filter(i => seen.has(i)).map(i => { const r = rectOf(next[i], frame), p = store.photo(next[i].photo); return `<rect x="${r.left | 0}" y="${r.top | 0}" width="${r.width | 0}" height="${r.height | 0}" fill="${/^#[0-9a-f]{6}$/i.test(p?.tone) ? p.tone : '#808080'}" stroke="#000" stroke-width="${S.w / 160}"/>` }).join('')}</svg>`
+      }
+      return h('button', { type: 'button', class: 'sc-option', title: o.text, disabled: () => !shown(ed.layers(), device, hangs).size, on: {
+        pointerenter: e => { if (e.pointerType === 'mouse') stage.tryOn(made(ed.layers.peek())) }, pointerleave: () => stage.tryOn(null),
+        click: () => { stage.tryOn(null); ed.commit(`Arrange as “${o.name}”`, made, { settle: true }); close() },
+      } }, h('span', { class: 'sc-option__screen', innerHTML: drawing }), h('span', null, o.name))
+    })
+    const act = (label, name, onClick, off) => h('button', { type: 'button', class: 'ui-menu__item', disabled: off, on: { click: () => { close(); onClick() } } }, icon(name), label), bare = () => !ed.layers().length
+    return h('div', { class: 'glass glass--pane sc-pop', role: 'dialog', 'aria-label': 'Arrange', dataset: { device } },
+      h('div', { class: 'sc-options' }, options),
+      h('hr'),
+      act(`Bring over the arrangement from ${DEVICES[other]}`, 'duplicate', () => ed.copyFrom(other), () => !ed.scene()?.[other].length),
+      act('Clear all crops and rounded corners', 'crop', ed.resetLook, bare),
+      act(`Remove every photo from ${DEVICES[device]}`, 'trash', ed.clear, bare))
   })
-  const act = (label, name, onClick, off) => h('button', { type: 'button', class: 'ui-menu__item', disabled: !!off, on: { click: () => { close(); onClick() } } }, icon(name), label)
-  const pane = h('div', { class: 'glass glass--pane sc-pop', role: 'dialog', 'aria-label': 'Arrange', dataset: { device } },
-    h('div', { class: 'sc-options' }, options),
-    h('hr'),
-    act(`Bring over the arrangement from ${DEVICES[other]}`, 'duplicate', () => ed.copyFrom(other), !ed.scene.peek()?.[other].length),
-    act('Clear all crops and rounded corners', 'crop', ed.resetLook, !layers.length),
-    act(`Remove every photo from ${DEVICES[device]}`, 'trash', ed.clear, !layers.length))
   const away = e => { if (!pane.contains(e.target) && !anchor.contains(e.target)) close() }
   const key = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); anchor.focus() } }
-  function close() { stage.tryOn(null); pane.remove(); anchor.setAttribute('aria-expanded', 'false'); removeEventListener('pointerdown', away, true); pane.removeEventListener('keydown', key) }
+  function close() { stop(); stage.tryOn(null); pane.remove(); anchor.setAttribute('aria-expanded', 'false'); removeEventListener('pointerdown', away, true); pane.removeEventListener('keydown', key) }
   anchor.closePane = close
   anchor.setAttribute('aria-expanded', 'true')
   anchor.closest('.sc').append(pane)
@@ -76,19 +83,19 @@ function arrangements(ed, stage, anchor) {
 
 export function film(ed) {
   const order = () => frontFirst(ed.layers())
-  const row = i => {
-    const k = i.peek(), layer = () => ed.layers()[k], photo = () => store.photo(layer()?.photo), state = () => ed.off(k)
+  const row = item => {
+    const { id } = item.peek(), at = () => ed.layers().findIndex(l => l.id === id), layer = () => ed.layers()[at()], photo = () => store.photo(layer()?.photo), state = () => ed.off(at())
     const said = { empty: ', choose a photo', gone: ', no longer in the library', broken: ', could not be developed', hidden: ', hidden', over: ', not shown', '': '' }
     return h('li', { class: 'sc-film__item' }, h('button', {
-      type: 'button', class: 'sc-film__print', dataset: { handle: '', off: () => state() || null }, title: () => ed.name(k) + said[state()], 'aria-label': () => ed.name(k) + said[state()],
-      'aria-pressed': () => String(ed.chosen().includes(k)), style: { '--tone': () => photo()?.tone ?? '#808080' },
+      type: 'button', class: 'sc-film__print', dataset: { handle: '', off: () => state() || null }, title: () => ed.name(at()) + said[state()], 'aria-label': () => ed.name(at()) + said[state()],
+      'aria-pressed': () => String(ed.chosen().includes(at())), style: { '--tone': () => photo()?.tone ?? '#808080' },
       on: {
-        click: e => { if (state() === 'empty' && !e.metaKey && !e.ctrlKey && !e.shiftKey) return ed.crop(k); ed.choose(e.metaKey || e.ctrlKey ? (ed.chosen.peek().includes(k) ? ed.chosen.peek().filter(c => c !== k) : [...ed.chosen.peek(), k]) : e.shiftKey ? ed.range(k) : [k]) },
-        dblclick: () => { if (layer()?.hidden) ed.hide([k], false); else ed.crop(k) },
+        click: e => { const k = at(); if (state() === 'empty' && !e.metaKey && !e.ctrlKey && !e.shiftKey) return ed.crop(k); ed.choose(e.metaKey || e.ctrlKey ? (ed.chosen.peek().includes(k) ? ed.chosen.peek().filter(c => c !== k) : [...ed.chosen.peek(), k]) : e.shiftKey ? ed.range(k) : [k]) },
+        dblclick: () => { if (layer()?.hidden) ed.hide([at()], false); else ed.crop(at()) },
       },
     }, h('img', { src: () => photoUrl(photo(), 200) || null, alt: '', draggable: 'false', style: { objectPosition: () => `${layer()?.crop_x ?? 50}% ${layer()?.crop_y ?? 50}%` } }), () => state() === 'hidden' ? icon('eye-off') : state() === 'empty' && icon('plus')))
   }
-  const list = h('ol', { class: 'sc-film__list', 'aria-label': 'Photos from the closest to the furthest. Drag, or use the arrow keys, to change their order.' }, each(order, i => i, row))
+  const list = h('ol', { class: 'sc-film__list', 'aria-label': 'Photos from the closest to the furthest. Drag, or use the arrow keys, to change their order.' }, each(() => order().map(i => ed.layers()[i]), l => l.id, row))
   sortable(list, { onMove: (from, to) => ed.place(order()[from], to) })
   return h('div', { class: 'glass glass--pane sc-film' }, list,
     iconButton({ label: 'Add photos', icon: 'plus', onClick: () => ed.add(), class: 'sc-film__add' }))
@@ -140,16 +147,15 @@ export function inspector(ed) {
     if (l.hidden) return `Hidden on ${DEVICES[ed.device()]}.`
     return !off ? '' : `Not shown: ${DEVICES[ed.device()]} show the ${CAP[ed.device()]} closest photos. Bring it closer to include it.`
   }
-  const set = (key, label) => v => ed.edit(label, s => { s[key] = v })
-  const value = key => () => ed.scene()?.[key] ?? ''
+  const own = (key, label) => bind(label, s => s.home.scenes.find(x => x.id === ed.id), key)
   const forScene = () => [
     h('div', { class: 'sc-pane__head' }, h('h2', { class: 'sc-pane__title' }, 'Scene'), h('span', { class: 'sc-only-phone' }, scenePicker(ed))),
-    area({ label: 'Words after the last photo', rows: 2, value: value('text'), onInput: set('text', 'Scene words') }),
-    text({ label: 'Smaller line below', value: value('caption'), onInput: set('caption', 'Scene caption') }),
-    segmented({ label: 'Flight', value: value('intensity'), onInput: set('intensity', 'Scene flight'), options: [{ value: 'subtle', label: 'Subtle' }, { value: 'balanced', label: 'Even' }, { value: 'dramatic', label: 'Full' }] }),
-    segmented({ label: 'Length', value: value('length'), onInput: set('length', 'Scene length'), options: [{ value: 'short', label: 'Short' }, { value: 'standard', label: 'Medium' }, { value: 'long', label: 'Long' }] }),
-    segmented({ label: 'In the air', value: value('atmosphere'), onInput: set('atmosphere', 'Scene air'), options: [{ value: 'none', label: 'Clear' }, { value: 'stars', label: 'Dust' }, { value: 'vignette', label: 'Dusk' }] }),
-    text({ label: 'Name, only for you', value: value('name'), onInput: set('name', 'Scene name') }),
+    area({ label: 'Words after the last photo', rows: 2, ...own('text', 'Scene words') }),
+    text({ label: 'Smaller line below', ...own('caption', 'Scene caption') }),
+    segmented({ label: 'Flight', ...own('intensity', 'Scene flight'), options: [{ value: 'subtle', label: 'Subtle' }, { value: 'balanced', label: 'Even' }, { value: 'dramatic', label: 'Full' }] }),
+    segmented({ label: 'Length', ...own('length', 'Scene length'), options: [{ value: 'short', label: 'Short' }, { value: 'standard', label: 'Medium' }, { value: 'long', label: 'Long' }] }),
+    segmented({ label: 'In the air', ...own('atmosphere', 'Scene air'), options: [{ value: 'none', label: 'Clear' }, { value: 'stars', label: 'Dust' }, { value: 'vignette', label: 'Dusk' }] }),
+    text({ label: 'Name, only for you', ...own('name', 'Scene name') }),
   ]
   const photos = h('div', { class: 'sc-pane__part', hidden: () => !ed.chosen().length }, forPhotos()), scene = h('div', { class: 'sc-pane__part', hidden: () => ed.chosen().length > 0 }, forScene())
   return h('aside', { class: 'glass glass--pane sc-pane', 'aria-label': 'Details', hidden: () => !ed.paneOpen() }, h('div', { class: 'sc-pane__scroll' }, photos, scene))
