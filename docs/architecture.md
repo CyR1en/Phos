@@ -76,7 +76,7 @@ now.
 A photo or a folder that is merely gone, because somebody took it away or a disk is not there, has no entry. Its name
 and its `print` are in `gone`, and its places and its words wait for it. Nothing new gets a name that is in `gone`, or
 that the site, the draft, an earlier version, the words in a folder or an unfinished move still means. Only the
-same picture gets its name back. When an earlier version, a `_meta.yaml` or a
+same picture gets its name back, whatever its file is called now. When an earlier version, a `_meta.yaml` or a
 `_meta.damaged-1.yaml` cannot be read, nobody knows which names those are, and nothing is added or moved until it can
 be.
 

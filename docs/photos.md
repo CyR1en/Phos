@@ -16,8 +16,8 @@ undo and earlier versions all follow. A photo you move by hand is a new photo to
 When a photo is not there, because its disk is away or you took the file out by hand, its places on your site
 stay empty until it is back, or show another photo where Phos chooses. Its name and words are kept for it: another
 photo with the same name gets a number, such as `harbour-2.jpg`. When you upload the very same file again, it gets
-its name, its words and its places back. The name of a category that is away is kept in the same way. To put a newer
-file in the place of an old one, use "Replace the file".
+its name, its words and its places back, even if the file is called something else by now. The name of a category
+that is away is kept in the same way. To put a newer file in the place of an old one, use "Replace the file".
 
 Your originals are never changed. Deleting photos or a category, or replacing a photo with another file, moves
 the old ones to a folder in `.trash/` in the photos folder, named after the moment. Their names and

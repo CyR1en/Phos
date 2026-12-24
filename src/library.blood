@@ -494,24 +494,33 @@ pub fn create_category(photos: str, name: str, order: f64, kept: Set<str>) -> st
 }
 
 /// Stores an upload and returns the photo's id. A name that is taken gets `-2`, `-3` and so on: by a file, by
-/// words that wait for their photo, or because it is one of `kept`, names in small letters that stand for
-/// another photo somewhere. `back` says that the name was this very photo's before it went away. Then it gets it
-/// back, with its words and all its places.
-pub fn add_photo(photos: str, category: str, file: str, bytes: [u8], kept: Set<str>, back: bool = false) -> str needs { std.sys.Fs } fails { phos.Trouble } {
+/// words that wait for their photo, or because it is one of `kept`, names as `fold` has them that stand for
+/// another photo somewhere. `was` are the names that this very picture had here. When it is not there any more under one
+/// of them, it gets that one back, with its words and all its places.
+pub fn add_photo(photos: str, category: str, file: str, bytes: [u8], kept: Set<str>, was: Vec<str> = []) -> str needs { std.sys.Fs } fails { phos.Trouble } {
     let name = file_name(file)
     if !has_photo_extension(name) { fail not_a_photo() }
     let dir = category_dir(photos, category)?
     let taken = claimed_in(dir, kept)?
-    if back && !names_in(dir)?.contains(name.lower()) { let _ = taken.remove(name.lower()) }
+    for old in was {
+        if std.sys.Fs.exists(std.path.join(dir, old)) ?? true { continue }
+        name = old.clone()
+        let _ = taken.remove(fold(old))
+        break
+    }
     settle_crop(dir)?
     let temp = put_aside(photos, bytes)?
     loop {
-        let next = free_name(taken, name)
-        let done: Result<(), std.sys.IoError> = try hand_over(std.path.join(photos, temp), std.path.join(dir, next))
+        let next = free_name(dir, taken, name)
+        let done: Result<(), std.sys.IoError> = try second_name(std.path.join(photos, temp), std.path.join(dir, next))
         match done {
-            .Ok(_) => return "$category/$next",
+            .Ok(_) => {
+                // Whatever happens to the first name now: no photo is in there.
+                drop_aside(photos, temp)
+                return "$category/$next"
+            }
             // Something else took the name a moment ago.
-            .Err(e) if e.kind is .Exists => { let _ = taken.insert(next.lower()) }
+            .Err(e) if e.kind is .Exists => { let _ = taken.insert(fold(next)) }
             .Err(e) => {
                 drop_aside(photos, temp)
                 fail phos.store.trouble(e, "store the photo")
@@ -598,7 +607,7 @@ pub fn place_in(photos: str, id: str, to: str, kept: Set<str>) -> str needs { st
     let (category, file) = photo_parts(photos, id)?
     let target = category_dir(photos, to)?
     readable(std.path.join(photos, category))?
-    "$to/${free_name(claimed_in(target, kept)?, file)}"
+    "$to/${free_name(target, claimed_in(target, kept)?, file)}"
 }
 
 /// The id of the photo `id` after `bytes` have taken its place: the same, but for the ending when the
@@ -612,7 +621,7 @@ pub fn place_of_new(photos: str, id: str, bytes: [u8], kept: Set<str>) -> str ne
     let dir = std.path.join(photos, category)
     readable(dir)?
     let dot = std.text.rfind(file, ".") ?? file.len()
-    "$category/${free_name(claimed_in(dir, kept)?, "${file[0..dot]}$ending")}"
+    "$category/${free_name(dir, claimed_in(dir, kept)?, "${file[0..dot]}$ending")}"
 }
 
 /// Opens a folder in the trash for the photos `ids`, or for categories, whose ids end with `/`. Returns where each
@@ -914,21 +923,6 @@ priv fn second_name(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoE
     sync_dir(dir)
 }
 
-/// Moves the file at `from` to `to`, which nothing may have yet. It has one of its names at every moment,
-/// whatever happens.
-priv fn hand_over(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    second_name(from, to)?
-    std.sys.Fs.remove(from) catch {
-        e => {
-            // Two names would be two photos. Go back to how it was.
-            std.sys.Fs.remove(to) catch { std.sys.IoError { .. } => {} }
-            fail e
-        }
-    }
-    let (dir, _name) = split_path(from)
-    sync_dir(dir)
-}
-
 /// Makes what is in a file last through a power cut.
 priv fn flush(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd: std.os.Fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
@@ -942,28 +936,30 @@ priv fn sync_dir(dir: str) needs { std.sys.Fs } {
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir)) catch { std.sys.IoError { .. } => {} }
 }
 
-/// The names of all files in `dir`. In small letters, because names that differ only in case are the
-/// same file on macOS and Windows.
-priv fn names_in(dir: str) -> Set<str> needs { std.sys.Fs } fails { phos.Trouble } {
-    let out: Set<str> = Set.new<str>()
-    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { e => fail phos.store.trouble(e, "open that category") }
-    for e in entries { let _ = out.insert(e.name.lower()) }
+/// Names that some system takes for one and the same are the same here: on macOS and Windows those that differ only in
+/// case, and on macOS also an accented letter that is stored as one character or as two.
+pub fn fold(name: str) -> str {
+    let out = ""
+    for c in name.lower().chars() {
+        let bare = if c < 128 { "-" } else { latin(c) }
+        if bare == "-" { std.text.push_scalar(mut out, c) } else { out.push(bare) }
+    }
     out
 }
 
 /// The names in `dir` that something has: a file, a photo of `kept`, or words. Those can wait for a photo that is away and
 /// may come back. Fails when nobody can tell which those are, because some of the words cannot be read, wherever they are
-/// kept by now. Until then no photo leaves either, because it could lose its own. All in small letters.
+/// kept by now. Until then no photo leaves either, because it could lose its own. All as `fold` has them.
 priv fn claimed_in(dir: str, kept: Set<str>) -> Set<str> needs { std.sys.Fs } fails { phos.Trouble } {
     let out = kept.clone()
     let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { e => fail phos.store.trouble(e, "open that category") }
     for e in entries {
-        let _ = out.insert(e.name.lower())
+        let _ = out.insert(fold(e.name))
         if e.name != META && !(e.name.starts_with(DAMAGED) && e.name.ends_with(".yaml")) { continue }
         let t = tree_in(dir, e.name)?
-        if child(t, "photos") is .Some(words) { for pair in words.pairs { let _ = out.insert(pair.key.text.lower()) } }
+        if child(t, "photos") is .Some(words) { for pair in words.pairs { let _ = out.insert(fold(pair.key.text)) } }
         let cover = text_at(t, "cover")
-        if cover != "" { let _ = out.insert(cover.lower()) }
+        if cover != "" { let _ = out.insert(fold(cover)) }
     }
     out
 }
@@ -981,16 +977,17 @@ priv fn tree_in(dir: str, name: str = META) -> Node needs { std.sys.Fs } fails {
     }
 }
 
-/// `name`, or `name-2` and so on when it is taken.
-priv fn free_name(taken: Set<str>, name: str) -> str {
-    if !taken.contains(name.lower()) { return name.clone() }
+/// `name`, or `name-2` and so on when it is `taken` or the disk says that there is one.
+priv fn free_name(dir: str, taken: Set<str>, name: str) -> str needs { std.sys.Fs } {
     let dot = std.text.rfind(name, ".") ?? name.len()
+    let next = name.clone()
     let n: u64 = 2
-    loop {
-        let next = "${name[0..dot]}-$n${name[dot..name.len()]}"
-        if !taken.contains(next.lower()) { return next }
+    while taken.contains(fold(next)) || (std.sys.Fs.exists(std.path.join(dir, next)) ?? false) {
+        let ending = "-$n${name[dot..name.len()]}"
+        next = "${name[0..name.floor_char_boundary(std.num.min(dot, 255 - ending.len()))]}$ending"
         n += 1
     }
+    next
 }
 
 /// What the `_meta.yaml` in `dir` says about `file`.

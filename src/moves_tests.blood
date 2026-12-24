@@ -156,3 +156,11 @@ test "a name means what it meant when somebody read it" {
     let now = renamed(ids, j, 0)
     assert now.len() == 2 && now.contains("b/x.jpg") && now.contains("d/1.jpg")
 }
+
+test "a picture is known by what is in it, and by its name only when nobody had read it" {
+    let all: Vec<Gone> = [Gone { name: "a/x.jpg", print: "0b" }, Gone { name: "a/y.jpg", print: "~7-99" }, Gone { name: "a/z.jpg", print: "0b" }, Gone { name: "a/", print: "" }]
+    assert was_called(all, "0b", 7, ["new.jpg"]) == ["x.jpg", "z.jpg"]
+    assert was_called(all, "0b", 7, ["z.jpg"]) == ["z.jpg", "x.jpg"]
+    assert was_called(all, "0c", 7, ["y.jpg"]) == ["y.jpg"] && was_called(all, "0c", 8, ["y.jpg"]).is_empty()
+    assert was_called(all, "0c", 7, ["x.jpg"]).is_empty()
+}

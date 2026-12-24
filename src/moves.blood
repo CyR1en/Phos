@@ -273,10 +273,20 @@ pub fn notice(mut j: Journal, was: phos.Library, now: phos.Library) -> bool {
     true
 }
 
-/// Whether the picture `print` was called `id` when somebody took it away.
-pub fn was_called(j: Journal, id: str, print: str) -> bool {
-    for g in j.gone { if g.name == id && g.print == print { return true } }
-    false
+/// What the picture `print` was called among the photos `all` of one folder. It has `size` bytes, and comes as one of
+/// `names`: those are first when it had several.
+pub fn was_called(all: Vec<Gone>, print: str, size: u64, names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let others: Vec<str> = []
+    for g in all {
+        let file = g.name.split("/").get_cloned(1) ?? ""
+        let named = names.contains(file)
+        // Nobody had read some of them, and then the length and the name have to do.
+        if g.print != print && !(named && g.print.starts_with("~$size-")) { continue }
+        if named { out.push(move file) } else { others.push(move file) }
+    }
+    out.append_move(move others)
+    out
 }
 
 /// Adds `m`, which has happened.

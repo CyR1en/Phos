@@ -891,3 +891,25 @@ test "the inbox goes on where a deleted message was" {
         assert inbox(app, "m119", 0).messages.is_empty()
     }
 }
+
+test "the very same picture gets its name back, whatever it is called now" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let png = b"\x89PNG\r\n\x1a\n and more"
+        let odd = "Tom & Jerry's 50% #1.png"
+        std.sys.Fs.write("/photos/cars/$odd", png.to_vec())?
+        let app = start()?
+        defer app.release()
+        let _named = edit_photo(app, "cars/$odd", .None, PhotoPatch { title: .Some("Both") })?
+        // Nobody has read it yet, so the name has to be right.
+        std.sys.Fs.remove("/photos/cars/$odd")?
+        let _lib = rescan(app)?
+        assert upload(app, "cars", .None, odd, png)?.photo.title == "Both"
+        Shared.with_mutex(app.state, { mut s => { for c in mut s.library.categories { for p in mut c.photos { if p.file == odd { p.print = phos.develop.names_of(png).print } } } } })
+        std.sys.Fs.remove("/photos/cars/$odd")?
+        assert upload(app, "cars", .None, "Another name.png", png)?.photo.id == "cars/$odd"
+        // It is there, so this is one more. And it is a photo of its own in another category.
+        assert upload(app, "cars", .None, "Another name.png", png)?.photo.id == "cars/Another name.png"
+        assert upload(app, "wedding", .None, odd, png)?.photo.id == "wedding/${phos.library.file_name(odd)}"
+    }
+}

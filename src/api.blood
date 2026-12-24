@@ -654,7 +654,7 @@ priv fn meant_photo(app: phos.server.App, name: str, at: Option<i64>, print: str
     fail trouble(412, "Another file has taken the place of that photo since you looked at it. Nothing was changed. Look at the photo that is there now, and do it again if you still want to.")
 }
 
-/// Every name of a photo, and of a folder with a `/` behind it, that nothing new may get, in small letters. What had it
+/// Every name of a photo, and of a folder with a `/` behind it, that nothing new may get, as `fold` has them. What had it
 /// may be away right now, but something still means it: a document, an earlier version, a window, or a change that is
 /// not done with it. Fails when an earlier version cannot be read, because nobody knows what that one means. Call with
 /// the desk held.
@@ -691,13 +691,13 @@ priv fn spoken_for(app: phos.server.App) -> Set<str> needs { std.sys.Fs } fails 
         for one in n.files { let _ = ids.insert(phos.moves.inside(n.to, one)) }
     }
     let out: Set<str> = Set.new<str>()
-    for id in ids.items_view() { let _ = out.insert(id.lower()) }
+    for id in ids.items_view() { let _ = out.insert(phos.library.fold(id)) }
     out
 }
 
 /// Those of them that are files in `category`.
 priv fn kept_names(app: phos.server.App, category: str) -> Set<str> needs { std.sys.Fs } fails { phos.Trouble } {
-    let folder = "${category.lower()}/"
+    let folder = "${phos.library.fold(category)}/"
     let out: Set<str> = Set.new<str>()
     let all = spoken_for(app)?
     for id in all.items_view() {
@@ -715,9 +715,16 @@ priv fn kept_folders(app: phos.server.App) -> Set<str> needs { std.sys.Fs } fail
     out
 }
 
-/// Whether the picture `print` had the name `id` before it went away. Call with the desk held.
-priv fn was_here(app: phos.server.App, id: str, print: str) -> bool {
-    Shared.with_mutex(app.state, { mut s => phos.moves.was_called(s.journal, id, print) || s.photo(id) is .Some(p) && p.print == print })
+/// What the picture in `file` was called in `category` before somebody took it away, or now. Call with the desk held.
+priv fn was_called(app: phos.server.App, category: str, file: str, bytes: [u8], print: str) -> Vec<str> {
+    let all = Shared.with_mutex(app.state, { mut s => {
+        let out = s.journal.gone.clone()
+        // Somebody may have taken it away a moment ago.
+        if s.category(category) is .Some(c) { for p in c.photos { out.push(phos.moves.Gone { name: p.id.clone(), print: p.print.clone() }) } }
+        out
+    } })
+    all.retain { g => g.name.starts_with("$category/") }
+    phos.moves.was_called(all, print, bytes.len(), [file.clone(), phos.library.file_name(file)])
 }
 
 // -- Photos ------------------------------------------------------------------
@@ -996,8 +1003,7 @@ priv fn upload(app: phos.server.App, name: str, at: Option<i64>, file: str, byte
         let category = today_category(app, name, at)?
         let _there = known_category(app, category)?
         let print = phos.develop.names_of(bytes).print
-        let back = was_here(app, "$category/${phos.library.file_name(file)}", print)
-        let id = phos.library.add_photo(app.config.photos, category, file, bytes, kept_names(app, category)?, back)?
+        let id = phos.library.add_photo(app.config.photos, category, file, bytes, kept_names(app, category)?, was_called(app, category, file, bytes, print))?
         // Listed even when its folder cannot be read right now. Developing finds out the rest.
         put_known(app, phos.library.stored(app.config.photos, id, print))
         let stale = look_into(app, [category.clone()], [id.clone()])
