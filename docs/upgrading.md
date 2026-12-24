@@ -52,6 +52,14 @@ photos and their descriptions carry over.
    docker compose up -d --build
    ```
 
+   If `git pull` stops because you have changed `docker-compose.yml`, keep your file beside the copy from step 2 and take
+   the new one. Then make your changes in that. The ports, the folders and the variables have the same names there:
+
+   ```sh
+   cp docker-compose.yml ../phos-1.x/
+   git checkout docker-compose.yml && git pull
+   ```
+
    If the build stops with `CPU ISA level is lower than required`, the processor is too old for the compiler. If it
    stops with `exit code: 137`, there was not enough memory: it takes about 2 GB. In both cases, replace `build: .` in
    `docker-compose.yml` with the `image:` line below it, and enter `docker compose up -d`.

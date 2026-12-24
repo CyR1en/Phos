@@ -41,8 +41,8 @@ shown, and goes when the folder is back. When Phos moves or deletes a photo and 
 not show that file any more either, and removes it as soon as it may.
 
 Unfinished uploads are in `.phos/` in the photos folder, and Phos clears them away when it starts. It leaves every
-other hidden file alone, because that may be yours. So after a power cut you may find one such as
-`._meta.yaml.blood-tmp-12-3`. You can delete it.
+other hidden file alone, because that may be yours. So after a power cut, or after Phos could not move a photo that is
+locked in the Finder, you may find one such as `._meta.yaml.blood-tmp-12-3`. You can delete it.
 
 ## Words
 

@@ -2,7 +2,7 @@ services:
   phos:
     build: .
     # To skip building, use the published image instead:
-    # image: ghcr.io/cyr1en/phos:latest
+    # image: ghcr.io/cyr1en/phos:2
     container_name: phos
     restart: unless-stopped
     ports:
