@@ -340,13 +340,18 @@ test "a name is the same however its accents are stored, and never too long" {
         let root = t.path()
         assert fold("\u{c9}t\u{e9}.JPG") == fold("e\u{301}te\u{301}.jpg") && fold("\u{6771}.jpg") != fold("\u{4eac}.jpg")
         let long = "${"x".repeat(249)}.jpg"
+        let there = ["\u{e9}te\u{301}.jpg", long.clone(), "\u{304b}\u{3099}.jpg"]
         for file in ["e\u{301}t\u{e9}.jpg", long.clone(), "\u{304c}.jpg"] { put_file(std.path.join(root, "a"), file, "one $file")? }
-        for file in ["\u{e9}te\u{301}.jpg", long.clone(), "\u{304b}\u{3099}.jpg"] { put_file(std.path.join(root, "b"), file, "two $file")? }
+        for file in there { put_file(std.path.join(root, "b"), file, "two $file")? }
+        // Beyond Latin letters the disk decides: a Mac takes the last two for one name, Linux has room for both.
+        let both = !(std.sys.Fs.exists(std.path.join(root, "b/\u{304c}.jpg"))?)
         for p in scan(root, phos.Library {})?.categories[0].photos {
             let next = relocate(root, p.id, "b")?
-            assert next.ends_with("-2.jpg") && next.len() <= 257
+            assert next.ends_with("-2.jpg") != (both && p.id == "a/\u{304c}.jpg") && next.len() <= 257
         }
+        // Either way every photo is there, and none has taken the place of another.
         assert scan(root, phos.Library {})?.categories[1].photos.len() == 6
+        for file in there { assert std.sys.Fs.read_text(std.path.join(root, "b/$file"))? == "two $file" }
         // Words wait for a photo by any way to write its name.
         put_file(std.path.join(root, "a"), "_meta.yaml", "photos:\n  \u{e9}.jpg:\n    title: Away\n")?
         assert add_photo(root, "a", "e\u{301}.jpg", JPEG, nothing())? == "a/e\u{301}-2.jpg"
