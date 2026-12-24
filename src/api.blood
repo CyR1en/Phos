@@ -200,8 +200,11 @@ pub fn signed_in(app: phos.server.App, req: http.Request) -> bool needs { std.sy
 
 /// Whether another website made the browser send this.
 pub fn foreign(app: phos.server.App, req: http.Request) -> bool {
+    // No page can write this header, only the browser. So it says enough, also behind a proxy that passes on a `Host` of
+    // its own. Browsers leave it out on plain http and before 2023, and then the addresses have to tell.
     if req.header("sec-fetch-site") is .Some(from) {
-        if from != "same-origin" && from != "none" { return true }
+        if from == "same-origin" { return false }
+        if from != "none" { return true }
     }
     let .Some(origin) = req.header("origin") else { return false }
     if app.config.origin != "" && origin.lower() == app.config.origin { return false }
@@ -216,15 +219,23 @@ pub fn gate(app: phos.server.App, req: http.Request, signing_in: bool) -> Option
     if (req.header("x-phos") ?? "") != "1" {
         return .Some(phos.server.problem(403, "This request is missing its X-Phos header."))
     }
-    if foreign(app, req) { return .Some(phos.server.problem(403, "This request came from another website.")) }
+    if foreign(app, req) {
+        return .Some(phos.server.problem(403, "This request came from another address than the one that Phos knows. If a proxy is in front of Phos, let it pass on the Host header, or set PUBLIC_SITE_URL to the address in your browser."))
+    }
     if signing_in { return .None }
     if !signed_in(app, req) { return .Some(phos.server.problem(401, "Sign in first.")) }
     .None
 }
 
 /// The visitor's network as the proxy reports it, or empty when nobody vouches for it.
-pub fn client(app: phos.server.App, req: http.Request) -> str {
-    if !app.config.trust_proxy { return "" }
+pub fn client(app: phos.server.App, req: http.Request) -> str needs { std.sys.Stdio } {
+    if !app.config.trust_proxy {
+        // Anybody can write this header, so it only counts when the owner says that there is a proxy.
+        if req.header("x-forwarded-for") is .Some(_) && Shared.with_mutex(app.state, { mut s => !std.mem.replace(mut s.hinted, true) }) {
+            phos.server.log("somebody signed in or sent a message with the header X-Forwarded-For. If a reverse proxy is in front of Phos, set TRUST_PROXY=1. Until then all visitors count as one, so a few wrong passwords or many messages of one of them hold up everybody. Without a proxy, leave it off.")
+        }
+        return ""
+    }
     // The last entry is the one our own proxy added. Everything before it is up to the visitor.
     let hops = last_value(req, "x-forwarded-for").split(",")
     network(hops.pop() ?? "")
@@ -404,7 +415,7 @@ priv fn login(app: phos.server.App, req: http.Request) -> http.Response
             let cookie = std.enc.hex_str(random)
             Shared.with_mutex(app.state, { mut s => s.door.admit(cookie, now) })
             phos.server.log("signed in")
-            phos.server.json(200, SignedIn { signed_in: true }).with_header("Set-Cookie", set_cookie(app, cookie, phos.auth.SESSION_SECONDS.to_u64()))
+            phos.server.json(200, SignedIn { signed_in: true }).with_header("Set-Cookie", set_cookie(app, req, cookie, phos.auth.SESSION_SECONDS.to_u64()))
         }
         .Wrong => {
             phos.server.log("wrong password")
@@ -424,14 +435,19 @@ priv fn login(app: phos.server.App, req: http.Request) -> http.Response
     }
 }
 
-priv fn set_cookie(app: phos.server.App, value: str, age: u64) -> str {
-    http.Cookie.format(COOKIE, value, http.CookieOptions { http_only: true, secure: app.config.https, same_site: .Strict, path: "/", max_age: .Some(age) }) ?? ""
+/// A cookie that is `Secure` never goes out over plain http, and a page that came over plain http gets no such cookie: the
+/// browser throws it away. That is how the owner opens a server at home, or before its proxy is there. `Origin` is the
+/// address of the page. Without it the public address counts.
+priv fn set_cookie(app: phos.server.App, req: http.Request, value: str, age: u64) -> str {
+    let page = (req.header("origin") ?? "").lower()
+    let secure = page.starts_with("https://") || (app.config.https && !page.starts_with("http://"))
+    http.Cookie.format(COOKIE, value, http.CookieOptions { http_only: true, secure, same_site: .Strict, path: "/", max_age: .Some(age) }) ?? ""
 }
 
 priv fn logout(app: phos.server.App, req: http.Request) -> http.Response {
     let cookie = http.Cookie.get(req.header("cookie") ?? "", COOKIE) ?? ""
     Shared.with_mutex(app.state, { mut s => s.door.dismiss(cookie) })
-    phos.server.json(200, SignedIn { signed_in: false }).with_header("Set-Cookie", set_cookie(app, "", 0))
+    phos.server.json(200, SignedIn { signed_in: false }).with_header("Set-Cookie", set_cookie(app, req, "", 0))
 }
 
 // -- The site ----------------------------------------------------------------

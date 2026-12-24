@@ -36,6 +36,54 @@ test "one household is one visitor" {
     for odd in ["", ":", "::", ":::::::::", "[", "[]", "é", "a".repeat(65)] { assert network(odd).len() <= 64 }
 }
 
+fn an_app(move config: phos.config.Config) -> phos.server.App {
+    phos.server.App.new(move config, phos.server.State { live: phos.Site {}, door: phos.auth.Door.new("light", b"0123") })
+}
+
+test "a request is foreign when another website made it, whatever a proxy passes on" {
+    let app = an_app(phos.config.Config { origin: "https://example.com" })
+    defer app.release()
+    // They all say `Host: x`.
+    for (headers, is_it) in [
+        ("", false), ("Origin: http://x\r\n", false), ("Origin: https://X\r\n", false), ("Origin: https://Example.com\r\n", false),
+        ("Origin: https://www.example.com\r\n", true), ("Origin: https://x.evil.example\r\n", true), ("Origin: null\r\n", true), ("Origin: https://\r\n", true),
+        ("Sec-Fetch-Site: cross-site\r\n", true), ("Sec-Fetch-Site: same-site\r\nOrigin: http://x\r\n", true), ("Sec-Fetch-Site: none\r\n", false),
+        ("Sec-Fetch-Site: none\r\nOrigin: https://evil.example\r\n", true),
+        // The owner comes by www., and the proxy says `Host: x` whatever they come by.
+        ("Sec-Fetch-Site: same-origin\r\nOrigin: https://www.example.com\r\n", false),
+    ] { assert "$headers${foreign(app, asked(headers))}" == "$headers$is_it" }
+}
+
+test "the cookie keeps off plain http unless the owner signs in there" {
+    for (https, headers, secure) in [
+        (true, "", true), (true, "Origin: https://example.com\r\n", true), (true, "Origin: http://192.168.1.5:8080\r\n", false), (true, "Origin: null\r\n", true),
+        (false, "", false), (false, "Origin: http://localhost:8080\r\n", false), (false, "Origin: https://example.com\r\n", true),
+    ] {
+        let app = an_app(phos.config.Config { https })
+        defer app.release()
+        for value in ["ab", ""] {
+            let cookie = set_cookie(app, asked(headers), value, 60)
+            assert "$https $headers${cookie.contains("; Secure")}" == "$https $headers$secure"
+            assert cookie.starts_with("$COOKIE=$value;") && cookie.contains("; HttpOnly") && cookie.contains("; SameSite=Strict")
+        }
+    }
+}
+
+test "nobody is taken for a proxy, but the log says once that there may be one" {
+    let app = an_app(phos.config.Config {})
+    defer app.release()
+    provide { std.sys.Host } {
+        assert client(app, asked("")) == ""
+        assert !Shared.with_mutex(app.state, { mut s => s.hinted })
+        assert client(app, asked("X-Forwarded-For: 203.0.113.9\r\n")) == ""
+        assert Shared.with_mutex(app.state, { mut s => s.hinted })
+        let behind = an_app(phos.config.Config { trust_proxy: true })
+        defer behind.release()
+        assert client(behind, asked("X-Forwarded-For: 203.0.113.9\r\n")) == "203.0.113.9"
+        assert !Shared.with_mutex(behind.state, { mut s => s.hinted })
+    }
+}
+
 test "words that could not be saved do not look saved" {
     provide { std.sys.Host } {
         let lib = phos.Library { categories: [phos.Category { slug: "cars", photos: [phos.Photo { id: "cars/a.jpg", category: "cars", file: "a.jpg", title: "Before" }] }] }

@@ -150,7 +150,8 @@ real page in a frame with `/?preview=draft`, which only answers with the draft t
 
 All of it is under `/api/`, as JSON, with a session cookie that scripts cannot read and that other sites
 cannot send. Requests that change something also need the header `X-Phos: 1` and must come from the same
-origin.
+origin. The browser says so in `Sec-Fetch-Site`. Where it does not, `Origin` has to be `PUBLIC_SITE_URL` or the `Host`
+of the request. The cookie is `Secure` unless the page that signs in came over plain http.
 
 Saving, publishing, discarding and going back to a version need `If-Match` with the revision the window has
 in front of it. Phos accepts every revision since the last real edit, so a photo that moved meanwhile is no

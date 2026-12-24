@@ -39,6 +39,8 @@ pub struct State {
     pub remembered: Option<Set<str>> = .None
     pub letters: phos.contact.Pace = phos.contact.Pace {}
     pub door: phos.auth.Door
+    /// The log has said that there may be a proxy.
+    pub hinted: bool = false
     pub assets: Assets = Assets {}
     pub logo: Option<File> = .None
     pub favicon: Option<File> = .None

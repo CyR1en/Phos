@@ -6,6 +6,8 @@ import { button, icon } from '../lib/ui.js'
 // The logo and the name as they stand on the site. The server puts them into the page.
 const sign = () => document.getElementById('sign')?.content.firstElementChild?.cloneNode(true)
 
+const NOT_KEPT = 'That is the right password, but this browser did not keep the cookie that says so. Allow cookies for this address, or open the admin area by its https:// address.'
+
 /** Shows the sign-in screen and resolves when the owner is in. */
 export function signIn({ name = '', configured = true, again = false } = {}) {
   return new Promise(resolve => {
@@ -18,6 +20,9 @@ export function signIn({ name = '', configured = true, again = false } = {}) {
       if (!input.value) { input.focus(); return }
       try {
         await api.post('login', { password: input.value })
+        // What says so is a cookie, and a browser can refuse to keep one. Then every request would be a stranger's again.
+        const { signed_in = true } = await api.get('session').catch(() => ({}))
+        if (!signed_in) throw new Error(NOT_KEPT)
         door.dataset.leaving = ''
         setTimeout(() => { if (door.open) door.close(); door.remove(); resolve() }, matchMedia('(prefers-reduced-motion:reduce)').matches ? 0 : 420)
       } catch (e) { error.set(e.message); input.select() }

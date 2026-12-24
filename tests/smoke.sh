@@ -187,6 +187,10 @@ gets "a wrong password is refused" 401 -X POST -H 'X-Phos: 1' -d '{"password":"n
 sign_in "the right one is not"
 head_has "the cookie is private" '^set-cookie: phos_session=.*httponly'
 head_has "and stays on this site" '^set-cookie:.*samesite=strict'
+# The browser vouches for its own pages, whatever Host a proxy passes on. Nobody else can.
+gets "a proxy may pass on another host" 200 -X POST -H 'X-Phos: 1' -H 'Host: inside:8080' -H 'Origin: https://photos.example' -H 'Sec-Fetch-Site: same-origin' -d "@$tmp/login" "$url/api/login"
+head_has "and over https the cookie stays there" '^set-cookie:.*secure'
+gets "another website may not" 403 -X POST -H 'X-Phos: 1' -H 'Host: inside:8080' -H 'Origin: https://photos.example' -d "@$tmp/login" "$url/api/login"
 api GET state
 is "the state" "$status" 200
 ask -b "$tmp/jar" -X POST "$url/api/publish"

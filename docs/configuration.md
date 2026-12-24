@@ -101,7 +101,11 @@ location / {
 }
 ```
 
-Set `PUBLIC_SITE_URL` to the `https://` address. Phos then also asks browsers to stay on HTTPS.
+By `Host` Phos knows its own address when you sign in, and by `X-Forwarded-For` it tells visitors apart.
+
+Set `PUBLIC_SITE_URL` to the `https://` address. Phos then also asks browsers to stay on HTTPS. You can still sign in
+at a plain address in your own network, such as `http://192.168.1.5:8080/admin/`, but nothing protects your password on
+the way there.
 
 Only set `TRUST_PROXY` when there is a proxy. Otherwise visitors could write their own address.
 

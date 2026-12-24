@@ -35,6 +35,11 @@ photos and their descriptions carry over.
 3. Check that `.env` sets `ADMIN_PASSWORD`. The compose file no longer falls back to `admin`, and
    without a password there is no admin area. Leave `PUBLIC_SITE_URL` as it is: by that address Phos
    knows the pictures of your own site.
+
+   If a reverse proxy is in front of Phos, add `TRUST_PROXY=1`, and see that the proxy passes on `Host` and
+   `X-Forwarded-For`, as [shown here](configuration.md#https). 1.x believed that header from anybody. Phos 2 only
+   does so when you say that there is a proxy. Otherwise all visitors count as one, and a stranger who tries out
+   passwords keeps you waiting too.
 4. Get your photos ready. Convert TIFF, BMP and AVIF photos to JPEG, see [below](#tiff-bmp-and-avif), because Phos 2
    shows JPEG, PNG and WebP. And look into folders that have nearly the same name, see
    [further below](#folders-that-1x-took-for-one).
