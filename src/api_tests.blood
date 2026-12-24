@@ -892,6 +892,34 @@ test "the inbox goes on where a deleted message was" {
     }
 }
 
+test "a full disk keeps nobody from seeing the site, and what is new gets written down later" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let first = start()?
+        defer first.release()
+        save_dirty_library(first)
+        std.sys.Fs.remove("/photos/cars/b.jpg")?
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 })
+        let app = start()?
+        defer app.release()
+        assert titles(app) == "cars/a.jpg=Title a wedding/a.jpg=Title w" && documents(app).contains("Live: cars/a.jpg cars/b.jpg")
+        // Nothing else happens as long as that is not on disk.
+        assert status_of(try upload(app, "cars", .None, "b.jpg", JPEG)) == 500 && !(std.sys.Fs.exists("/config/moves.json")?)
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        assert upload(app, "cars", .None, "b.jpg", JPEG)?.photo.id == "cars/b-2.jpg"
+        assert std.sys.Fs.read_text("/config/moves.json")?.contains("cars/b.jpg")
+        // Nor without a good site.json, or with one that cannot be put aside.
+        std.sys.Fs.write("/config/site.json", b"{")?
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 })
+        let again = start()?
+        defer again.release()
+        assert documents(again).contains("Live: cars/a.jpg cars/b.jpg")
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        phos.server.write_down(again)?
+        assert std.sys.Fs.read_text("/config/site.json")?.contains("cars/a.jpg")
+    }
+}
+
 test "the very same picture gets its name back, whatever it is called now" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
         lay_out()?

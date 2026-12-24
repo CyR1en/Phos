@@ -22,6 +22,8 @@ pub struct Opened {
     /// The live site was just taken over from 1.x, and nothing but the settings is on disk yet. Once
     /// its photos are known, `publish` makes it permanent.
     pub imported: bool
+    /// There was no good `site.json`, and the live site is not written down yet.
+    pub unsaved: bool
     pub journal: phos.moves.Journal
     pub settings: phos.Settings
     pub messages: Vec<phos.Message>
@@ -45,9 +47,13 @@ pub fn open(dir: str, origin: str = "") -> Opened needs { std.sys.Fs, std.sys.Cl
     }
     let settings: phos.Settings = load<phos.Settings>(dir, "settings.json")? ?? phos.Settings {}
     let imported = false
+    let unsaved = false
     let live: phos.Site = match move load<phos.Site>(dir, "site.json")? {
         .Some(site) => fitted("site.json", move site),
-        .None => first_site(dir, origin, mut settings, mut imported)?,
+        .None => {
+            unsaved = true
+            first_site(dir, origin, mut settings, mut imported)?
+        }
     }
     let draft: Option<phos.Site> = match move load<phos.Site>(dir, "draft.json")? {
         .Some(site) => .Some(fitted("draft.json", move site)),
@@ -58,7 +64,7 @@ pub fn open(dir: str, origin: str = "") -> Opened needs { std.sys.Fs, std.sys.Cl
     journal.since = std.num.max(journal.since, reached(journal, live, draft))
     let messages: Vec<phos.Message> = load<Vec<phos.Message>>(dir, "messages.json")? ?? []
     let shelf: Shelf = load<Shelf>(dir, "library.json")? ?? Shelf {}
-    Opened { live, draft, imported, journal, settings, messages, library: shelf.library.clone(), library_moved: shelf.moved }
+    Opened { live, draft, imported, unsaved, journal, settings, messages, library: shelf.library.clone(), library_moved: shelf.moved }
 }
 
 /// How far the documents have followed, when that is further than `journal` goes: the file was lost, or an
@@ -93,7 +99,6 @@ priv fn first_site(dir: str, origin: str, mut settings: phos.Settings, mut impor
         if move found is .Some(site) {
             std.sys.Stdio.eprintln("phos: site.json is missing or damaged, so the version published at ${v.id} is live again.")
             site.published = v.id.clone()
-            save_live(dir, site)?
             return site
         }
     }
@@ -109,11 +114,7 @@ priv fn first_site(dir: str, origin: str, mut settings: phos.Settings, mut impor
             imported = true
             site
         }
-        .None => {
-            let site = clean(phos.Site {})
-            save_live(dir, site)?
-            site
-        }
+        .None => clean(phos.Site {}),
     }
 }
 
@@ -374,10 +375,8 @@ priv fn load<T: std.Json>(dir: str, name: str) -> Option<T>
         .Ok(x) => .Some(move x),
         .Err(bad) => {
             let aside = "$name.damaged-${stamp(std.sys.Clock.wall().ns / 1_000_000)}"
-            std.sys.Fs.rename(path, std.path.join(dir, aside)) catch {
-                e => fail trouble(e, "move the damaged $name aside"),
-            }
-            std.sys.Stdio.eprintln("phos: $name is damaged (${bad.format()}), so it was kept as $aside and Phos went back to the last good copy or the defaults.")
+            let kept = try { std.sys.Fs.rename(path, std.path.join(dir, aside))?; "it was kept as $aside and" } catch { std.sys.IoError { .. } => "" }
+            std.sys.Stdio.eprintln("phos: $name is damaged (${bad.format()}), so $kept Phos went back to the last good copy or the defaults.")
             .None
         }
     }

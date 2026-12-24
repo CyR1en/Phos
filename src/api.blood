@@ -457,7 +457,8 @@ priv fn seen(req: http.Request) -> str fails { phos.Trouble } {
 
 /// Refuses to change, publish or drop a draft that somebody edited since the sender has seen it. Photos that
 /// moved since do not count, because every document that arrives here follows them. Call with the desk held.
-priv fn agree(app: phos.server.App, seen: str) fails { phos.Trouble } {
+priv fn agree(app: phos.server.App, seen: str) needs { std.sys.Fs } fails { phos.Trouble } {
+    phos.server.write_down(app)?
     if seen == "*" { return }
     let n = std.num.parse_u64(seen) ?? 0
     let (edited, now) = Shared.with_mutex(app.state, { mut s => (s.edited, s.revision) })
@@ -659,6 +660,7 @@ priv fn meant_photo(app: phos.server.App, name: str, at: Option<i64>, print: str
 /// not done with it. Fails when an earlier version cannot be read, because nobody knows what that one means. Call with
 /// the desk held.
 priv fn spoken_for(app: phos.server.App) -> Set<str> needs { std.sys.Fs } fails { phos.Trouble } {
+    phos.server.write_down(app)?
     let (known, journal) = Shared.with_mutex(app.state, { mut s => (s.remembered.clone(), s.journal.clone()) })
     let ids: Set<str> = Set.new<str>()
     if known is .Some(all) { ids = all.clone() } else {
@@ -797,9 +799,11 @@ priv fn look_again(app: phos.server.App) needs { std.sys.Fs, std.sys.Clock, std.
 priv fn take_notice(app: phos.server.App, was: phos.Library, now: phos.Library) needs { std.sys.Fs, std.sys.Stdio } {
     let journal = Shared.with_mutex(app.state, { mut s => s.journal.clone() })
     if !phos.moves.notice(mut journal, was, now) { return }
-    Shared.with_mutex(app.state, { mut s => { s.journal = journal.clone() } })
-    // From memory it is written down with the next change at the latest.
-    phos.store.save_moves(app.config.dir, journal) catch { phos.Trouble { message, .. } => phos.server.log(message) }
+    Shared.with_mutex(app.state, { mut s => {
+        s.journal = journal.clone()
+        s.unwritten = true
+    } })
+    phos.server.write_down(app) catch { phos.Trouble { message, .. } => phos.server.log("$message Phos tries again.") }
 }
 
 /// Gives what a site from 1.x shows its place as soon as it is there. Call with the desk held.
@@ -929,6 +933,7 @@ priv fn order(app: phos.server.App, wish: Order, at: Option<i64> = .None) -> Lib
         // is written into it. So there is no order until it is repaired.
         let was: Vec<f64> = []
         for slug in sorted { was.push(phos.library.order_of(photos, slug)?) }
+        phos.server.write_down(app)?
         let moved = Shared.with_mutex(app.state, { mut s => phos.moves.last(s.journal) })
         phos.store.save_places(dir, phos.store.Places { moved, places: [phos.store.Place { slug: sorted[i].clone(), place: i.to_f64() + 1.0 } for i in 0..sorted.len()] })?
         for i in 0..sorted.len() {
@@ -1350,15 +1355,14 @@ priv fn relocate(app: phos.server.App, steps: Vec<Step>, temp: str = "", fresh: 
 }
 
 /// Takes `journal` in, and lets every document follow what is new in it. That has happened, so nothing here may
-/// fail: whatever cannot be saved now is made up for at the next start, because every document says how far it has
-/// followed. Call with the desk held.
+/// fail: whatever cannot be saved now is made up for later, because every document says how far it has followed. Call
+/// with the desk held.
 priv fn adopt(app: phos.server.App, journal: phos.moves.Journal) needs { std.sys.Fs, std.sys.Stdio } {
     let (live, draft) = Shared.with_mutex(app.state, { mut s => (s.live.clone(), s.draft.clone()) })
     let changed = phos.moves.catch_up(mut live, journal)
-    let draft_changed = false
     if draft is .Some(d) {
         let copy = d.clone()
-        draft_changed = phos.moves.catch_up(mut copy, journal)
+        if phos.moves.catch_up(mut copy, journal) { changed = true }
         draft = .Some(move copy)
     }
     Shared.with_mutex(app.state, { mut s => {
@@ -1366,20 +1370,13 @@ priv fn adopt(app: phos.server.App, journal: phos.moves.Journal) needs { std.sys
         if s.remembered is .Some(ids) { s.remembered = .Some(phos.moves.renamed(ids, journal, then)) }
         phos.moves.follow(mut s.library, journal, then)
         s.journal = journal.clone()
+        s.unwritten = true
         s.live = live.clone()
         s.draft = draft.clone()
-        if changed || draft_changed { s.revision += 1 }
+        if changed { s.revision += 1 }
         s.library_changed()
     } })
-    try {
-        phos.store.save_moves(app.config.dir, journal)?
-        // Even when no photo in it moved: from what it says there, the next start can tell that the journal is
-        // complete.
-        phos.store.save_live(app.config.dir, live)?
-        if draft_changed && draft is .Some(d) { phos.store.save_draft(app.config.dir, d)? }
-    } catch {
-        phos.Trouble { message, .. } => phos.server.log("$message Phos will try again at the next start."),
-    }
+    phos.server.write_down(app) catch { phos.Trouble { message, .. } => phos.server.log("$message Phos tries again.") }
 }
 
 /// Starts developing a photo again whose developed files are gone, for example because the cache folder

@@ -58,15 +58,15 @@ pub fn prepare(move config: phos.config.Config) -> App
         }
     }
     if find_waiting(config, mut journal, library) { news = true }
-    // Before any document, because a document says how much of the journal it has followed.
-    if news { phos.store.save_moves(config.dir, journal)? }
     if !phos.moves.reaches(journal, live.moved) { log("site.json is older than the list of moves in moves.json. Look through the photos on your pages: some may be others now.") }
     let live_changed = phos.moves.catch_up(mut live, journal)
     // Now that its photos have their right names, a site from 1.x becomes the first version here.
+    // Only that has to be on disk before anything is shown.
     if opened.imported {
+        phos.store.save_moves(config.dir, journal)?
         let before = live.clone()
         let _first = phos.store.publish(config.dir, before, mut live)?
-    } else if live_changed || live.moved != opened.live.moved { phos.store.save_live(config.dir, live)? }
+    } else if live_changed || live.moved != opened.live.moved || opened.unsaved { news = true }
     if old {
         let done: Vec<str> = []
         for c in all.categories { for p in c.photos { if phos.library.is_unread(p.file) { done.push(p.id.clone()) } } }
@@ -82,7 +82,7 @@ pub fn prepare(move config: phos.config.Config) -> App
             phos.store.discard_draft(config.dir) catch { phos.Trouble { message, .. } => log(message) }
             draft = .None
         } else {
-            if draft_changed || old { phos.store.save_draft(config.dir, mine)? }
+            if draft_changed || old { news = true }
             draft = .Some(move mine)
         }
     }
@@ -103,6 +103,7 @@ pub fn prepare(move config: phos.config.Config) -> App
         outbox: phos.contact.unsent(opened.messages),
         messages: opened.messages.clone(),
         journal: move journal,
+        unwritten: news,
         library: move library,
         library_dirty: true,
         news: 1,
@@ -111,10 +112,23 @@ pub fn prepare(move config: phos.config.Config) -> App
         assets: move assets,
     }
     let app = App.new(move config, move state)
+    write_down(app) catch { phos.Trouble { message, .. } => log("$message Phos goes on without it and tries again.") }
     load_brand(app)
     load_snippets(app)
     turn_year(app)
     app
+}
+
+/// Writes down what the journal and the documents say, when that is news to the disk. The journal goes first, because a
+/// document says how much of it it has followed. Until this has worked, nothing else may change: after a crash the
+/// journal would take that for something it knows. Call with the desk held.
+pub fn write_down(app: App) needs { std.sys.Fs } fails { phos.Trouble } {
+    let (due, journal, live, draft) = Shared.with_mutex(app.state, { mut s => (s.unwritten, s.journal.clone(), s.live.clone(), s.draft.clone()) })
+    if !due { return }
+    phos.store.save_moves(app.config.dir, journal)?
+    phos.store.save_live(app.config.dir, live)?
+    if draft is .Some(d) { phos.store.save_draft(app.config.dir, d)? }
+    Shared.with_mutex(app.state, { mut s => { s.unwritten = false } })
 }
 
 priv fn ensure_dir(path: str, name: str) needs { std.sys.Fs } fails { phos.Trouble } {

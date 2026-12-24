@@ -29,6 +29,8 @@ pub struct State {
     pub outbox: Vec<str> = []
     /// Where photos went.
     pub journal: phos.moves.Journal = phos.moves.Journal {}
+    /// The journal, or a document that followed it, is not on disk yet. See `write_down`.
+    pub unwritten: bool = false
     /// Ids of all photos that some earlier version shows, once somebody asked. See `phos.api.kept_names`.
     pub remembered: Option<Set<str>> = .None
     pub letters: phos.contact.Pace = phos.contact.Pace {}

@@ -68,6 +68,9 @@ is where it stays. No file goes away that is not somewhere else as well, and one
 alone. As long as one of the folders cannot be looked at, the entry waits. A planned one goes to the end of the list
 once it is settled, because documents may have followed later ones already.
 
+When the list or a document that followed it cannot be written, for example because the disk is full, Phos shows the
+site all the same and tries again every few seconds. Until it has worked, nothing else is changed.
+
 When Phos starts and the list has more than 20,000 entries, it brings all versions up to date and keeps the newest
 15,000. A deleted category is one entry. `since` says from where on the list is complete. A document from
 before that, for example after `moves.json` was lost, still opens, but Phos says that its photos may be others
