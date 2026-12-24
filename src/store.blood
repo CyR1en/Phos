@@ -501,8 +501,19 @@ pub fn tidied(move site: phos.Site, mut cuts: Vec<str>) -> phos.Site {
         line(mut one.platform, "The name of a footer link", mut cuts)
         clean_url(mut one.url, mut cuts)
     }
+    let taken: Set<str> = Set.new<str>()
+    for one in mut s.social { keep_id(mut one.id, mut taken) }
+    for one in mut s.social { find_id(mut one.id, "${one.platform} ${one.url}", mut taken) }
     s
 }
+
+/// Two steps give everything in a list an id of its own. First each keeps the one it has, unless another one before it
+/// has the same.
+priv fn keep_id(mut id: str, mut taken: Set<str>) { if !is_id(id) || !taken.insert(id.clone()) { id = "" } }
+
+/// Then those that have none get one, made of what they say. So the same document always gets the same ones, and a
+/// quote from before there were ids has one and the same in the draft, in the live site and in an earlier version.
+priv fn find_id(mut id: str, says: str, mut taken: Set<str>) { if id == "" { id = unique(id_from(says), mut taken) } }
 
 priv fn clean_home(mut h: phos.Home, mut cuts: Vec<str>) {
     clean_seo(mut h.seo, "the home page", mut cuts)
@@ -536,6 +547,9 @@ priv fn clean_home(mut h: phos.Home, mut cuts: Vec<str>) {
         line(mut q.role, "The line under the author of a quote", mut cuts)
         photo_id(mut q.photo)
     }
+    let taken: Set<str> = Set.new<str>()
+    for q in mut h.words.items { keep_id(mut q.id, mut taken) }
+    for q in mut h.words.items { find_id(mut q.id, "${q.quote} ${q.author} ${q.role} ${q.photo}", mut taken) }
     line(mut h.invite.heading, "The heading of the invitation", mut cuts)
     paragraph(mut h.invite.text, "The text of the invitation", mut cuts)
     line(mut h.invite.button, "The button of the invitation", mut cuts)
@@ -572,8 +586,8 @@ priv fn clean_scenes(mut scenes: Vec<phos.Scene>, mut cuts: Vec<str>) {
         one_of(mut s.atmosphere, ATMOSPHERES)
         at_most(mut s.mobile, MAX_LAYERS, "A scene on phones", "photos", mut cuts)
         at_most(mut s.desktop, MAX_LAYERS, "A scene on large screens", "photos", mut cuts)
-        for l in mut s.mobile { clean_layer(mut l) }
-        for l in mut s.desktop { clean_layer(mut l) }
+        clean_layers(mut s.mobile)
+        clean_layers(mut s.desktop)
     }
 }
 
@@ -611,6 +625,13 @@ priv fn has_scene(scenes: Vec<phos.Scene>, id: str) -> bool {
         if s.id == id { return true }
     }
     false
+}
+
+priv fn clean_layers(mut layers: Vec<phos.Layer>) {
+    for l in mut layers { clean_layer(mut l) }
+    let taken: Set<str> = Set.new<str>()
+    for l in mut layers { keep_id(mut l.id, mut taken) }
+    for l in mut layers { find_id(mut l.id, "${l.photo} ${l.x} ${l.y} ${l.w} ${l.h} ${l.z}", mut taken) }
 }
 
 priv fn clean_layer(mut l: phos.Layer) {
@@ -723,12 +744,13 @@ priv fn shortened(slug: str, most: u64) -> str {
     if slug.len() <= most { slug.clone() } else { slug[0..most].clone().trim_matches("-") }
 }
 
-priv fn id_from(address: str) -> str {
-    let b: [u8] = address
+priv fn id_from(what: str) -> str {
+    let b: [u8] = what
     std.text.to_hex(std.hash.blake3(b).to_vec())[0..32].clone()
 }
 
-/// Whoever makes a gallery chooses its id, and has to find it again by that. So nearly anything will do.
+/// Whoever makes a gallery, a quote, a link or a layer chooses its id, and has to find it again by that. So nearly
+/// anything will do.
 priv fn is_id(s: str) -> bool {
     if s == "" || s.len() > 100 { return false }
     let b: [u8] = s

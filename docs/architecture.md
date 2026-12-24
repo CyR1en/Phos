@@ -159,6 +159,10 @@ After a restart Phos knows none of them. Then the revision still stops a second 
 `X-Phos-Again: 1` answers with the photo that arrived the first time, if it did. Replacing a photo with the file
 that is there already changes nothing.
 
+Quotes, footer links and the photos of a scene have an `id`, like scenes and galleries, so that a window can say which
+one it means after another window has changed the list. What comes without one gets it when the document is tidied,
+made from what it says, so the same quote has the same id in the draft, the live site and an earlier version.
+
 An answer with something from the library has `moved` and `seen: { run, n }`. `run` is another one after each
 start and `n` grows with each change, so of two answers the newer one can be told. A change to one photo or
 category answers with just that. `stale` in it means that somebody changed other words of that category by hand,

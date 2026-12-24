@@ -432,6 +432,34 @@ test "a gallery has an id that stays, and the same document always gets the same
     assert clean(move c).galleries[7].id != id
 }
 
+test "quotes, links and layers have ids that stay, and the same document always gets the same ones" {
+    let s = phos.Site {}
+    s.identity.name = "A"
+    s.social = [phos.Social { platform: "Mail", url: "mailto:a@b.c" }, phos.Social { platform: "Mail", url: "mailto:a@b.c" }, phos.Social { id: "mine", platform: "X" }, phos.Social { id: "mine", platform: "Y" }]
+    s.home.words.items = [phos.Quote { quote: "Good" }, phos.Quote { quote: "Better" }, phos.Quote { id: "no good", quote: "Good" }]
+    let layers: Vec<phos.Layer> = [phos.Layer { photo: "cars/a.jpg" }, phos.Layer { photo: "cars/a.jpg" }, phos.Layer { photo: "cars/b.jpg" }]
+    s.home.scenes = [phos.Scene { id: "work", mobile: layers.clone(), desktop: layers }]
+    let first = clean(s.clone())
+    let ids: Vec<Vec<str>> = [[], [], [], []]
+    for one in first.social { ids[0].push(one.id.clone()) }
+    for q in first.home.words.items { ids[1].push(q.id.clone()) }
+    for l in first.home.scenes[0].mobile { ids[2].push(l.id.clone()) }
+    for l in first.home.scenes[0].desktop { ids[3].push(l.id.clone()) }
+    for list in ids {
+        let seen: Set<str> = Set.new<str>()
+        for id in list { assert id != "" && seen.insert(id.clone()) }
+    }
+    assert ids[0][2] == "mine" && ids[2] == ids[3]
+    assert std.json.encode(clean(move s)) == std.json.encode(first) && std.json.encode(clean(first.clone())) == std.json.encode(first)
+    // Other words and another place change none of them.
+    let later = first.clone()
+    let q = later.home.words.items.remove(0) ?? phos.Quote {}
+    q.quote = "Best"
+    later.home.words.items.push(move q)
+    let c = clean(move later)
+    assert c.home.words.items[2].id == ids[1][0] && c.home.words.items[0].id == ids[1][1]
+}
+
 test "only an address that could not be kept leads somewhere else" {
     let long = std.text.repeat("abcdefghi-", 60)
     long.push("end")

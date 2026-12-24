@@ -78,6 +78,9 @@ pub struct Heading {
 
 @derive(std.Json)
 pub struct Social {
+    /// Stays, wherever the link stands and whatever it says. Unique within the list, and never shown. See
+    /// `phos.store.tidied`, which gives one to every link, quote and layer that has none.
+    pub id: str = ""
     pub platform: str = ""
     pub url: str = ""
 }
@@ -148,6 +151,8 @@ pub struct Scene {
 /// `z` is depth: higher is closer to the visitor, moves faster and sits on top.
 @derive(std.Json)
 pub struct Layer {
+    /// Unique within one arrangement, see `Social`.
+    pub id: str = ""
     pub photo: str = ""
     pub x: f64 = 0.0
     pub y: f64 = 0.0
@@ -195,6 +200,8 @@ pub struct Words {
 
 @derive(std.Json)
 pub struct Quote {
+    /// See `Social`.
+    pub id: str = ""
     pub quote: str = ""
     pub author: str = ""
     pub role: str = ""
