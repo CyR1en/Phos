@@ -25,7 +25,8 @@ young, Phos is not for you yet.
 ## Quick start
 
 You need Docker with Compose, on an x86-64 or arm64 machine. The compiler asks for an Intel Haswell (2013), AMD Zen
-(2017) or Raspberry Pi 5 processor, or a newer one. On an older machine, use the published image.
+(2017) or Raspberry Pi 5 processor, or a newer one, and for 2 GB of free memory. On an older or smaller machine, use
+the published image.
 
 ```sh
 git clone https://github.com/CyR1en/Phos.git && cd Phos

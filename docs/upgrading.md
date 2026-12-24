@@ -46,8 +46,9 @@ photos and their descriptions carry over.
    docker compose up -d --build
    ```
 
-   If the build stops with `CPU ISA level is lower than required`, the processor is too old for the compiler. In
-   `docker-compose.yml`, replace `build: .` with the `image:` line below it, and enter `docker compose up -d`.
+   If the build stops with `CPU ISA level is lower than required`, the processor is too old for the compiler. If it
+   stops with `exit code: 137`, there was not enough memory: it takes about 2 GB. In both cases, replace `build: .` in
+   `docker-compose.yml` with the `image:` line below it, and enter `docker compose up -d`.
 6. Look through the site and the admin area. On its first start Phos imports `site.db` from the
    config folder, or `site-config.json` if there is no database. `docker compose logs phos` says what
    it found, and what it had to leave out or change.
