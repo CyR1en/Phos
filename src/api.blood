@@ -14,7 +14,7 @@ priv struct SignedIn { signed_in: bool }
 @derive(std.Json)
 priv struct Done { ok: bool = true }
 @derive(std.Json)
-priv struct Sent { sent: bool = true }
+priv struct Sent { sent: bool = true, settings: phos.Settings }
 @derive(std.Json)
 pub struct Developing { pub done: u64 = 0, pub total: u64 = 0 }
 @derive(std.Json)
@@ -108,6 +108,9 @@ priv struct SettingsBody { settings: phos.Settings }
 /// The same without its wrapper. Has no default, so that an empty body cannot erase the settings.
 @derive(std.Json)
 priv struct BareSettings { smtp: phos.Smtp }
+/// `over` has the settings that their sender had in front of them, if they say so.
+@derive(std.Json)
+priv struct SettingsSeen { over: Option<phos.Settings> = .None }
 @derive(std.Json)
 priv struct InboxBody {
     messages: Vec<phos.Message>
@@ -348,7 +351,7 @@ priv fn route(app: phos.server.App, req: http.Request) -> http.Response
                 return phos.server.json(201, upload(app, b, as_of(req)?, c, req.body_bytes())?)
             }
             if n == 2 && a == "settings" {
-                return phos.server.json(200, save_settings(app, sent_settings(req)?)?)
+                return phos.server.json(200, save_settings(app, sent_settings(req)?, body<SettingsSeen>(req)?.over)?)
             }
             if n == 3 && a == "brand" { return brand(app, b, req.body_bytes())? }
         }
@@ -1562,15 +1565,30 @@ pub fn develop_lost(app: phos.server.App, key: str, width: str) {
 
 priv fn settings(app: phos.server.App) -> phos.Settings { Shared.with_mutex(app.state, { mut s => hidden(s.settings) }) }
 
-priv fn save_settings(app: phos.server.App, move wish: phos.Settings) -> SettingsBody needs { std.sys.Fs } fails { phos.Trouble } {
+/// Saves `wish`. When `over` says what its sender had in front of them, and that is not what is there any more, nothing
+/// is saved.
+priv fn save_settings(app: phos.server.App, move wish: phos.Settings, over: Option<phos.Settings> = .None) -> SettingsBody needs { std.sys.Fs } fails { phos.Trouble } {
     if phos.contact.settings_problem(wish.smtp) is .Some(why) { fail trouble(400, why) }
     Shared.with_mutex(app.desk, { mut _d => {
+        let now = Shared.with_mutex(app.state, { mut s => s.settings.clone() })
         let next = wish.clone()
-        if next.smtp.pass == HIDDEN { next.smtp.pass = Shared.with_mutex(app.state, { mut s => s.settings.smtp.pass.clone() }) }
+        if next.smtp.pass == HIDDEN { next.smtp.pass = now.smtp.pass.clone() }
+        if over is .Some(seen) && is_behind(seen.smtp, now.smtp, next.smtp) {
+            fail trouble(409, "Somebody has changed the mail server in another window, so nothing was saved. This is what it is now, with what you typed. Check it, then save again.")
+        }
         phos.store.save_settings(app.config.dir, next)?
         Shared.with_mutex(app.state, { mut s => { s.settings = next.clone() } })
     } })
     SettingsBody { settings: settings(app) }
+}
+
+/// Whether `wish` would write over something in `now` that its sender has not `seen`. One part is enough, because they
+/// belong together: a password must not go to another server than the one that it was typed for.
+priv fn is_behind(seen: phos.Smtp, now: phos.Smtp, wish: phos.Smtp) -> bool {
+    let shown = hidden(phos.Settings { smtp: now.clone() }).smtp
+    (now.host != seen.host && now.host != wish.host) || (now.port != seen.port && now.port != wish.port)
+        || (now.user != seen.user && now.user != wish.user) || (shown.pass != seen.pass && now.pass != wish.pass)
+        || (now.from != seen.from && now.from != wish.from) || (now.to != seen.to && now.to != wish.to)
 }
 
 priv fn test_mail(app: phos.server.App) -> http.Response
@@ -1580,7 +1598,7 @@ priv fn test_mail(app: phos.server.App) -> http.Response
     if smtp.host == "" { fail trouble(400, "Add your mail server first.") }
     let letter = phos.Message { at: phos.server.unix(), name: "Phos", text: "This is a test message from $name. If you can read it, mail works." }
     if phos.contact.send(app, smtp, letter) is .Some(why) { fail trouble(400, why) }
-    phos.server.json(200, Sent {})
+    phos.server.json(200, Sent { settings: hidden(phos.Settings { smtp }) })
 }
 
 /// The newest messages, or those after the one called `before`, which came in at `at`. When somebody deleted that

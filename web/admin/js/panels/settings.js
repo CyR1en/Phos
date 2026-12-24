@@ -148,8 +148,17 @@ const PAGES = {
   mail: () => {
     const { now, changed } = mail
     const f = key => ({ value: () => now()[key], onInput: v => typed.update(d => ({ ...d, [key]: v })) })
+    // Nothing tells this window what another one has saved. So it looks when the form opens, and says with what it saves what
+    // it had in front of it.
+    const look = async () => { const had = store.settings.peek(), r = await api.get('settings'); if (store.settings.peek() === had) store.settings.set(r.settings) }
+    look().catch(() => {})
     const save = async () => {
-      const sent = typed.peek(), smtp = untrack(now), r = await api.put('settings', { smtp: { ...smtp, port: Math.round(smtp.port) || 587 } })
+      const sent = typed.peek(), smtp = untrack(now), over = store.settings.peek()
+      let r
+      try { r = await api.put('settings', { smtp: { ...smtp, port: Math.round(smtp.port) || 587 }, over }) } catch (error) {
+        if (error.status === 409) await look()
+        throw error
+      }
       batch(() => { store.settings.set(r.settings); typed.update(all => Object.fromEntries(Object.entries(all).filter(([k, v]) => sent[k] !== v))) })
     }
     return [
@@ -164,7 +173,12 @@ const PAGES = {
         text({ label: 'To', type: 'email', placeholder: 'you@example.com', hint: 'Where the copies go.', ...f('to') })),
       h('div', { class: 'form__buttons' },
         button({ label: 'Save', kind: 'primary', disabled: () => !changed(), onClick: async () => { await save(); toast('Mail server saved') } }),
-        button({ label: 'Send a test email', disabled: () => !now().host, onClick: async () => { if (untrack(changed)) await save(); await api.post('settings/test-mail'); toast(`Sent to ${untrack(now).to || 'your address'}. It can take a minute to arrive.`) } })),
+        button({ label: 'Send a test email', disabled: () => !now().host, onClick: async () => {
+          if (untrack(changed)) await save()
+          const { settings } = await api.post('settings/test-mail')
+          store.settings.set(settings)
+          toast(`Sent to ${settings.smtp.to}. It can take a minute to arrive.`)
+        } })),
     ]
   },
 

@@ -205,6 +205,37 @@ test "a cover is a photo of its category" {
     }
 }
 
+test "a window that is behind cannot write over the mail server" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
+        lay_out()?
+        let app = start()?
+        defer app.release()
+        let first = phos.Smtp { host: "old.example.com", user: "u", pass: "one", from: "site@example.com", to: "me@example.com" }
+        let seen = save_settings(app, phos.Settings { smtp: first.clone() })?.settings
+        assert seen.smtp.pass == HIDDEN
+        // Another window moves to another server.
+        let second = phos.Smtp { host: "new.example.com", port: 465, user: "v", pass: "two", ..first.clone() }
+        let now = save_settings(app, phos.Settings { smtp: second.clone() }, .Some(seen.clone()))?.settings
+        // This one only changes who gets the copies, or the password, and still shows the old server.
+        for wish in [phos.Smtp { to: "you@example.com", ..seen.smtp.clone() }, phos.Smtp { pass: "three", ..seen.smtp.clone() }] {
+            assert status_of(try save_settings(app, phos.Settings { smtp: wish.clone() }, .Some(seen.clone()))) == 409
+            assert Shared.with_mutex(app.state, { mut s => s.settings.smtp.clone() }) == second
+        }
+        // Then it has seen the new one. The answer gets lost, so it sends the same again, and something more.
+        let wish = phos.Smtp { to: "you@example.com", ..now.smtp.clone() }
+        for next in [wish.clone(), wish.clone(), phos.Smtp { user: "w", ..wish.clone() }] {
+            assert save_settings(app, phos.Settings { smtp: next.clone() }, .Some(now.clone()))?.settings.smtp == next
+        }
+        assert Shared.with_mutex(app.state, { mut s => s.settings.smtp.clone() }) == phos.Smtp { user: "w", to: "you@example.com", ..second.clone() }
+        // A password that appeared is a change too. What is wished for anyway is none.
+        let there = phos.Smtp { pass: "", ..settings(app).smtp }
+        assert status_of(try save_settings(app, phos.Settings { smtp: phos.Smtp { to: "x@example.com", ..there.clone() } }, .Some(phos.Settings { smtp: there.clone() }))) == 409
+        for _ in 0..2u64 { assert save_settings(app, phos.Settings { smtp: there.clone() }, .Some(phos.Settings { smtp: phos.Smtp { pass: HIDDEN.clone(), ..there.clone() } }))?.settings.smtp.pass == "" }
+        // Whoever does not say what they have seen has the last word.
+        assert save_settings(app, phos.Settings { smtp: first.clone() })?.settings.smtp.host == "old.example.com"
+    }
+}
+
 test "the owner's focal point stays until the owner lets go of it" {
     provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } {
         lay_out()?

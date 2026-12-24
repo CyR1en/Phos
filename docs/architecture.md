@@ -176,8 +176,9 @@ answer names the photo in `left_out`. Each quote and each photo of a scene is a 
 Photos and categories have no revision, so a change to one of them says what its sender had in front of them when they
 began: `over` has the old value of every part that is to change. If the library has something else there by now, and not
 what is wished for either, that part stays as it is and the answer names it in `left_out`. For the order of the
-categories `over` has the order before, and when somebody has changed that since, the answer is 409. Without `over`,
-whatever comes last counts.
+categories `over` has the order before, and when somebody has changed that since, the answer is 409. The same goes for
+the mail server, all of it together, so that a password never goes to another server than the one it was typed for.
+Without `over`, whatever comes last counts.
 
 An answer can get lost, so a request can be sent twice, by the browser or by the admin area. It does its work once.
 Each request that changes something has an id of its own in `X-Phos-Request`, and the same id for the same address

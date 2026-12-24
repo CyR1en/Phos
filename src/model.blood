@@ -376,7 +376,7 @@ pub struct Settings {
     pub smtp: Smtp = Smtp {}
 }
 
-@derive(std.Json)
+@derive(std.Json, std.Eq)
 pub struct Smtp {
     pub host: str = ""
     pub port: u32 = 587
