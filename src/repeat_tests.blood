@@ -18,17 +18,13 @@ test "the same request works once, and waits for the answer while it does" {
     assert turn_of(mut a, "1", 3) == "one" && turn_of(mut a, "1", 4) == "one" && turn_of(mut a, "2", 4) == "wait"
 }
 
-test "a request that failed for no fault of its own may work the next time" {
-    for status in [401u64, 429, 500, 503, 507] {
+test "a request that was refused may work the next time" {
+    for status in [401u64, 409, 415, 422, 429, 500, 503, 507] {
         let a = Answers.new()
         assert turn_of(mut a, "1", 0) == "work"
         a.finish("1", phos.server.problem(status, "Not now."), 1)
         assert turn_of(mut a, "1", 2) == "work"
     }
-    let a = Answers.new()
-    assert turn_of(mut a, "1", 0) == "work"
-    a.finish("1", phos.server.problem(409, "Changed elsewhere."), 1)
-    assert turn_of(mut a, "1", 2).contains("Changed elsewhere.")
 }
 
 test "only so many answers are kept, but always the latest one, and those still at work" {

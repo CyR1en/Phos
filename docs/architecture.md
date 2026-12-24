@@ -152,8 +152,8 @@ answer names the photo in `left_out`.
 An answer can get lost, so a request can be sent twice, by the browser or by the admin area. It does its work once.
 Each request that changes something has an id of its own in `X-Phos-Request`, and the same id for the same address
 gets the same answer again. While the first one is still at work, the second one waits. Phos remembers the last 100
-answers for ten minutes, 16 MB of them at most, and only in memory. A failure of the server (5xx), 401 and 429 are not
-remembered, so the same request can be tried again.
+answers for ten minutes, 16 MB of them at most, and only in memory. A request that was refused has changed nothing, so
+that is not remembered, and the same one can be tried again.
 
 After a restart Phos knows none of them. Then the revision still stops a second edit, and an upload with
 `X-Phos-Again: 1` answers with the photo that arrived the first time, if it did. Replacing a photo with the file

@@ -41,11 +41,11 @@ pub fn Answers.turn(mut a: Answers, key: str, now: i64) -> Turn {
     .Work
 }
 
-/// Remembers what the request `key` was answered. Trouble of the server and requests that came too fast are forgotten:
-/// the same request may well work the next time.
+/// Remembers what the request `key` was answered, when it has worked. One that was refused has changed nothing, and may
+/// well work the next time.
 pub fn Answers.finish(mut a: Answers, key: str, answer: http.Response, now: i64) {
     a.all.retain { one => one.key != key }
-    if answer.status < 500 && answer.status != 429 && answer.status != 401 {
+    if answer.status < 300 {
         a.all.push(Kept { key: key.clone(), at: now, answer: .Some(answer.clone()) })
     }
     a.tidy(now)

@@ -130,7 +130,7 @@ async function send(job) {
     if (answer.moved === store.moved.peek()) batch(() => { land(job, answer.photo.id); store.setLibrary(answer) })
     else landLater(job, answer)
   } catch (error) {
-    if (error.status) return patch(job.key, { phase: 'failed', tried: true, request: says(error) ? job.request : newId(), unsure: job.tried && says(error), again: ![404, 410, 413, 415].includes(error.status), error: error.message })
+    if (error.status) return patch(job.key, { phase: 'failed', tried: true, unsure: job.tried && says(error), again: ![404, 410, 413, 415].includes(error.status), error: error.message })
     if (!jobs.peek().some(j => j.phase === 'away')) toast('Phos does not answer. Photos that were on their way are sent again as soon as it does, and none is added twice.', { kind: 'error' })
     patch(job.key, { phase: 'away', tried: true })
     reachable().then(() => { if (find(job.key)?.phase === 'away') retry(job.key) })
@@ -390,10 +390,7 @@ export function newName({ label, value = '', placeholder, action, kind = 'primar
     if (!input.value.trim() || over() || go.getAttribute('aria-busy')) return input.focus()
     go.setAttribute('aria-busy', 'true')
     if (wish.name !== input.value) wish = { name: input.value, id: newId() }
-    try { made(await createCategory(input.value, wish.id)) } catch (error) {
-      if (error.status && !says(error)) wish.name = ''
-      wrong.set(error.message)
-    } finally { go.removeAttribute('aria-busy') }
+    try { made(await createCategory(input.value, wish.id)) } catch (error) { wrong.set(error.message) } finally { go.removeAttribute('aria-busy') }
   }
   const go = button({ label: action, kind, type: 'submit' })
   return h('form', { class: 'lib-ask__form', on: { submit } }, h('div', { class: 'lib-ask__new' }, input, go), overNote(over, `${id}o`), h('p', { class: 'ui-over', role: 'alert', hidden: () => !wrong() }, wrong))
