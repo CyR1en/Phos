@@ -227,6 +227,50 @@ test "another site under the id of the live one is kept, and so is the live one"
     }
 }
 
+test "a live site that was put there by hand is still there after publishing" {
+    let none = phos.moves.Journal {}
+    // It is older than all that are kept, or says no time that there is. The newer ones have the same id every time.
+    for published in ["20200101-120000-000", "", "yesterday", "20261332-999999-999"] {
+        for newer in [0u64, 1, KEPT_VERSIONS - 1, KEPT_VERSIONS + 1] {
+            provide { std.sys.Host } {
+                let t = std.r#test.TempDir.with_prefix("phos-store")?
+                defer std.r#test.TempDir.close_quiet(move t)
+                let dir = t.path()
+                std.sys.Fs.make_dir_all(std.path.join(dir, "versions"))?
+                for i in 0..newer {
+                    let two = "${if i < 10 { "0" } else { "" }}$i"
+                    std.sys.write_text(std.path.join(dir, "versions/20210101-1200$two-000.json"), std.json.encode(site_named("Newer")))?
+                }
+                let site = site_named("By hand")
+                site.published = published.clone()
+                save_live(dir, site)?
+                let live = open(dir)?.live
+                let fine = published.starts_with("2020") && newer == 0
+                assert is_unfiled(dir, none, live) && file_if_missing(dir, none, mut live) == !fine
+                assert versions(dir)[0].id == live.published && filed_names(dir)?.starts_with("By hand") && !is_unfiled(dir, none, live)
+                assert !file_if_missing(dir, none, mut live)
+                save_live(dir, live)?
+                let _next = release(dir, "Next")?
+                assert filed_names(dir)?.starts_with(if newer == 0 { "Next By hand" } else { "Next By hand Newer" })
+            }
+        }
+    }
+    // An older version that somebody has copied over it is one more, or the next to be published would push it out.
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let one = release(dir, "One")?
+        let _two = release(dir, "Two")?
+        std.sys.write_text(std.path.join(dir, "site.json"), std.sys.Fs.read_text(std.path.join(dir, "versions/${one.id}.json"))?)?
+        let live = open(dir)?.live
+        assert file_if_missing(dir, none, mut live) && filed_names(dir)? == "One Two One"
+        // What a new site begins with is none that anybody goes back to.
+        let fresh = clean(phos.Site {})
+        assert !is_unfiled(dir, none, fresh) && !file_if_missing(dir, none, mut fresh) && fresh.published == ""
+    }
+}
+
 test "photos that have moved since make no other site of the live one" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("phos-store")?
@@ -243,8 +287,10 @@ test "photos that have moved since make no other site of the live one" {
         assert s.home.hero.photos == ["b/1.jpg"] && s.home.collections.items.len() == 1 && !is_unfiled(dir, j, s)
         s.home.hero.photos = ["b/2.jpg"]
         assert is_unfiled(dir, j, s)
-        // Without the list nobody can say.
-        assert !is_unfiled(dir, phos.moves.Journal { since: 200 }, s)
+        // Without the list nobody can say, so it is kept as another one, and once is enough.
+        let without = phos.moves.Journal { since: 200 }
+        assert file_if_missing(dir, without, mut s) && !file_if_missing(dir, without, mut s) && !is_unfiled(dir, without, s)
+        assert versions(dir).len() == 2 && version(dir, s.published)?.home.hero.photos == ["b/2.jpg"]
     }
 }
 

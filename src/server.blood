@@ -68,8 +68,8 @@ pub fn prepare(move config: phos.config.Config) -> App
     // Only that has to be on disk before anything is shown.
     if opened.imported {
         phos.store.save_moves(config.dir, journal)?
-        let before = live.clone()
-        let _first = phos.store.publish(config.dir, journal, before, mut live)?
+        // Nobody has seen another one here.
+        let _first = phos.store.publish(config.dir, journal, phos.Site {}, mut live)?
     } else if live_changed || live.moved != opened.live.moved || opened.unsaved { news = true }
     if old {
         let done: Vec<str> = []

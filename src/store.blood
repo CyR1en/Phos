@@ -215,53 +215,54 @@ priv enum Filed {
     Other
     /// Nothing that anybody can read.
     Nothing
-    /// A site, and nobody knows any more what the names in it mean.
-    Unsure
 }
 
 priv fn filed(dir: str, journal: phos.moves.Journal, site: phos.Site) -> Filed needs { std.sys.Fs } {
     let there: phos.Site = version(dir, site.published) catch { phos.Trouble { .. } => return .Nothing }
-    if !phos.moves.reaches(journal, there.moved) { return .Unsure }
-    let _any = phos.moves.catch_up(mut there, journal)
+    // When nobody knows any more what the names in it mean, only the very same ones are the same.
+    if phos.moves.reaches(journal, there.moved) { let _any = phos.moves.catch_up(mut there, journal) }
     if same(clean(move there), clean(site.clone())) { .Same } else { .Other }
 }
 
+/// Whether `live` is what a new site begins with. Nobody published that, and nobody goes back to it.
+priv fn is_new(live: phos.Site) -> bool { id_ms(live.published) is .None && same(clean(live.clone()), clean(phos.Site {})) }
+
 /// Whether nobody could go back to the live site, because it is missing from the earlier versions.
 pub fn is_unfiled(dir: str, journal: phos.moves.Journal, live: phos.Site) -> bool needs { std.sys.Fs } {
-    if id_ms(live.published) is .None { return false }
-    match filed(dir, journal, live) {
-        .Nothing | .Other => true,
-        .Same | .Unsure => false,
-    }
+    !is_new(live) && !(filed(dir, journal, live) is .Same)
 }
 
 /// Files the live site among the versions if it is missing there, for example because a stop came between the two.
-/// When another site has its id, it gets a new one, so that neither is lost. True then: `site.json` does not know yet.
+/// One that was put there by hand gets an id of its own, see `file_live`. True then: `site.json` does not know yet.
 pub fn file_if_missing(dir: str, journal: phos.moves.Journal, mut live: phos.Site) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    let old = live.published.clone()
     let new = file_live(dir, journal, mut live) catch {
         phos.Trouble { message, .. } => {
             std.sys.Stdio.eprintln("phos: $message")
             false
         }
     }
-    if new { std.sys.Stdio.eprintln("phos: site.json is another site than the one that was published as $old. Visitors see site.json, and it is among the earlier versions as ${live.published} now.") }
+    if new { std.sys.Stdio.eprintln("phos: site.json is not what was published last. Visitors see it, and it is among the earlier versions as ${live.published} now.") }
     new
 }
 
+/// What visitors see is always the newest version. When it is another site than the one with its id, has no id, or is older
+/// than the last one, somebody has put it there by hand. It gets a new id then. Under the old one it would take the place
+/// of another site, or be among the first that make room for new ones.
 priv fn file_live(dir: str, journal: phos.moves.Journal, mut live: phos.Site) -> bool needs { std.sys.Fs, std.sys.Clock } fails { phos.Trouble } {
-    if id_ms(live.published) is .None { return false }
-    match filed(dir, journal, live) {
-        .Same | .Unsure => return false,
-        .Nothing => {
-            file_version(dir, live)?
-            return false
+    if is_new(live) { return false }
+    let last = if versions(dir).get_view(0) is .Some(newest) { newest.id.clone() } else { "" }
+    if id_ms(live.published) is .Some(_) && live.published >= last {
+        match filed(dir, journal, live) {
+            .Same => return false,
+            .Nothing => {
+                file_version(dir, live)?
+                return false
+            }
+            .Other => {}
         }
-        .Other => {}
     }
-    let next = live.clone()
     // It has got one already when a stop came before anything else knew.
-    if versions(dir).get_view(0) is .Some(newest) { next.published = newest.id.clone() }
+    let next = phos.Site { published: last, ..live.clone() }
     if !(filed(dir, journal, next) is .Same) {
         next.published = next_id(dir, live)
         file_version(dir, next)?
