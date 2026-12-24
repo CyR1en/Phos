@@ -22,11 +22,19 @@ pub fn collections_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Libra
         items = site.home.collections.items.clone()
     }
     let body = http.HtmlBuf.new()
-    let seen: Vec<str> = []
+    let seen: Set<str> = Set.new<str>()
+    let names: Set<str> = Set.new<str>()
     let there = index(lib)
     for one in items {
-        if seen.contains(one.slug) { continue }
-        if home_panel(mut body, site, lib, there, one) { seen.push(one.slug.clone()) }
+        // A category and a gallery can have the same address.
+        let what = "${one.kind} ${one.slug}"
+        if seen.contains(what) { continue }
+        // A name may be used once on a page, or the browser drops the whole transition.
+        let morph = cover_name(one.slug)
+        if names.contains(morph) { morph = "" }
+        if !home_panel(mut body, site, lib, there, one, morph) { continue }
+        let _ = seen.insert(what)
+        let _ = names.insert(morph)
     }
     if seen.is_empty() { return }
     h.raw("<section class=\"stack\"")
@@ -42,7 +50,7 @@ pub fn collections_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Libra
     h.raw("</section>\n")
 }
 
-priv fn home_panel(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, there: Index, one: phos.CollectionItem) -> bool {
+priv fn home_panel(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, there: Index, one: phos.CollectionItem, morph: str) -> bool {
     if one.kind == "category" {
         let .Some(c) = category(lib, one.slug) else { return false }
         let .Some(p) = home_cover_of(lib, c) else { return false }
@@ -50,7 +58,7 @@ priv fn home_panel(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ther
         for x in c.photos { if x.key != "" { n += 1 } }
         let name = if one.title != "" { one.title.clone() } else { c.name.clone() }
         let text = if one.text != "" { one.text.clone() } else { c.description.clone() }
-        home_cover(mut h, p, album_href(site, c.slug), c.slug, name, text, n)
+        home_cover(mut h, p, album_href(site, c.slug), morph, name, text, n)
         return true
     }
     for g in site.galleries {
@@ -59,13 +67,13 @@ priv fn home_panel(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ther
         let .Some(p) = there.find(cover_id(there, g)) else { return false }
         let name = if one.title != "" { one.title.clone() } else { g.name.clone() }
         let text = if one.text != "" { one.text.clone() } else { g.description.clone() }
-        home_cover(mut h, p, gallery_href(g.slug), g.slug, name, text, n)
+        home_cover(mut h, p, gallery_href(g.slug), morph, name, text, n)
         return true
     }
     false
 }
 
-priv fn home_cover(mut h: http.HtmlBuf, p: phos.Photo, href: str, slug: str, name: str, text: str, n: u64) {
+priv fn home_cover(mut h: http.HtmlBuf, p: phos.Photo, href: str, morph: str, name: str, text: str, n: u64) {
     // Such a panel grows, so it cannot stand still while the next one slides over it.
     let endless = run_length(name) > ENDLESS
     let told = lines_in_room(text, COLUMN) > TOLD
@@ -75,7 +83,7 @@ priv fn home_cover(mut h: http.HtmlBuf, p: phos.Photo, href: str, slug: str, nam
     let more = if lines > 4 && !told { ";--more:${lines - 4}" } else { "" }
     h.raw("<li class=\"stack__item$long\"><a class=\"stack__panel on-photo\" href=\"${esc(href)}\"${bright(p)} style=\"--tone:${p.tone};--shade:${home_shade(p)};--bright:${num(luma_words(p))};--bright-tall:${num(luma_foot(p))};--lift:${num(lift(p))}$more\">")
     // The gallery page gives its first photo the same name, so the browser carries one into the other.
-    h.raw("<span class=\"stack__cover\" style=\"view-transition-name:${cover_name(slug)}\">")
+    h.raw(if morph == "" { "<span class=\"stack__cover\">" } else { "<span class=\"stack__cover\" style=\"view-transition-name:$morph\">" })
     img(mut h, p, Img { sizes: covering(p, 45.0), class: "stack__photo", alt: .Some("") })
     h.raw("</span><canvas class=\"stack__soft\" width=\"1\" height=\"1\" aria-hidden=\"true\"></canvas><span class=\"stack__words\"><span class=\"stack__name${if endless { " stack__name--long" } else { "" }} display\"${fitted_name(name)}>")
     h.text(name)

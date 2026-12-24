@@ -123,6 +123,16 @@ test "a home page with forty categories shows a few covers and a way to the rest
     assert !chosen.contains("See all galleries")
 }
 
+test "a category and a gallery with the same address both have their panel" {
+    let lib = phos.Library { categories: [phos.Category { slug: "wedding", name: "Folder", photos: [photo("wedding/a.jpg", "wedding", 3000, 2000)] }] }
+    let items: Vec<phos.CollectionItem> = [phos.CollectionItem { kind: "gallery", slug: "wedding" }, phos.CollectionItem { slug: "wedding" }, phos.CollectionItem { slug: "wedding", title: "Again" }]
+    let site = phos.Site { galleries: [phos.Gallery { slug: "wedding", name: "Set", photos: ["wedding/a.jpg"] }], home: phos.Home { sections: only("collections"), collections: phos.Collections { items } } }
+    let html = phos.view.home(site, lib, phos.view.Ask { path: "/" })
+    assert html.split("class=\"stack__item\"").len() == 3 && html.contains("href=\"/galleries/wedding/\"") && html.contains("href=\"/photos/all/?cat=wedding\"")
+    // Only one of them can go over into the page it leads to.
+    assert html.split("view-transition-name:cover-wedding").len() == 2 && !html.contains("view-transition-name:\"")
+}
+
 priv fn work(heading: str, text: str) -> str {
     page(phos.Home { work: phos.Work { heading: heading.clone(), text: text.clone() }, sections: only("work") })
 }
