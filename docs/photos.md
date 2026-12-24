@@ -19,6 +19,10 @@ photo with the same name gets a number, such as `harbour-2.jpg`. When you upload
 its name, its words and its places back, even if the file is called something else by now. The name of a category
 that is away is kept in the same way. To put a newer file in the place of an old one, use "Replace the file".
 
+Some systems leave an empty folder where a disk was. Phos takes that for the category. If you add a photo there while
+the disk is away, it lies in that folder, and once the disk is back nobody sees it, Phos included. So bring the disk
+back first.
+
 Your originals are never changed. Deleting photos or a category, or replacing a photo with another file, moves
 the old ones to a folder in `.trash/` in the photos folder, named after the moment. Their names and
 descriptions are in the `_meta.yaml` beside them. If the folder of a category is a disk of its own, its photos go
