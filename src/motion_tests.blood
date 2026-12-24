@@ -1,0 +1,185 @@
+namespace phos.motion
+
+// The numbers in the first four tests were computed with the TypeScript of Phos 1.9.
+
+priv fn near(a: f64, b: f64, slack: f64) -> bool { std.f64.abs(a - b) <= slack }
+
+priv fn layer(x: f64, y: f64, w: f64, h: f64, z: f64) -> phos.Layer { phos.Layer { photo: "a/b.jpg", x, y, w, h, z } }
+
+priv fn all(n: u64) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for _i in 0..n { out.push(true) }
+    out
+}
+
+/// Left, top, width and height in px on a stage of `sw` by `sh`.
+priv fn hangs(p: Placed, sw: f64, sh: f64, left: f64, top: f64, w: f64, h: f64) -> bool {
+    near(p.left * sw / 100.0, left, 0.001) && near(p.top * sh / 100.0, top, 0.001) && near(p.width * sw / 100.0, w, 0.001) && near(p.height * sh / 100.0, h, 0.001)
+}
+
+priv fn wide() -> Vec<phos.Layer> {
+    [
+        layer(-1.5, 4.0, 30.0, 22.5, 30.0),
+        layer(5.0, -23.0, 42.0, 27.0, 20.0),
+        layer(-32.0, -9.5, 24.0, 49.5, 10.0),
+        layer(32.0, 4.0, 30.0, 22.5, 30.0),
+        layer(5.0, 31.0, 24.0, 27.0, 20.0),
+        layer(-29.0, 28.75, 36.0, 22.5, 10.0),
+        layer(29.0, 24.25, 18.0, 13.5, 40.0),
+    ]
+}
+
+priv fn depths(zs: Vec<f64>) -> Vec<phos.Layer> {
+    let out: Vec<phos.Layer> = []
+    for z in zs { out.push(layer(0.0, 0.0, 20.0, 20.0, z)) }
+    out
+}
+
+test "a large screen hangs every print where 1.x did" {
+    let p = arrange(wide(), all(7), false)
+    assert p.len() == 7
+    assert hangs(p[0], 1440.0, 900.0, 506.16, 413.775, 388.8, 182.25)
+    assert hangs(p[1], 1440.0, 900.0, 512.64, 176.85, 544.32, 218.7)
+    assert hangs(p[2], 1440.0, 900.0, 149.76, 195.075, 311.04, 400.95)
+    assert hangs(p[3], 1440.0, 900.0, 940.32, 413.775, 388.8, 182.25)
+    assert hangs(p[4], 1440.0, 900.0, 629.28, 614.25, 311.04, 218.7)
+    assert hangs(p[5], 1440.0, 900.0, 110.88, 614.25, 466.56, 182.25)
+    assert hangs(p[6], 1440.0, 900.0, 979.2, 614.25, 233.28, 109.35)
+    assert near(p[0].rank, 0.666667, 0.00001) && near(p[1].rank, 0.333333, 0.00001) && p[2].rank == 0.0 && p[6].rank == 1.0
+}
+
+test "a phone hangs every print where 1.x did" {
+    let p = arrange([layer(-22.0, -28.0, 44.0, 22.0, 20.0), layer(20.0, -16.0, 40.0, 20.0, 10.0), layer(-26.0, -6.0, 46.0, 24.0, 30.0), layer(0.0, 0.0, 0.0, 0.0, 0.0)], all(4), true)
+    assert p.len() == 3
+    assert hangs(p[0], 390.0, 844.0, 40.56, 146.856, 154.44, 167.112)
+    assert hangs(p[1], 390.0, 844.0, 195.0, 245.604, 140.4, 151.92)
+    assert hangs(p[2], 390.0, 844.0, 23.01, 306.372, 161.46, 182.304)
+    assert p[0].rank == 0.5
+}
+
+test "only the closest prints are shown, and depth is ranked among those" {
+    let p = arrange(depths([5.0, 40.0, 10.0, 10.0, 30.0, 20.0, 10.0, 60.0, 70.0, 80.0]), all(10), false)
+    let index: Vec<u64> = []
+    for x in p { index.push(x.index) }
+    assert index == [1, 2, 3, 4, 5, 7, 8, 9]
+    assert near(p[0].rank, 0.428571, 0.00001) && near(p[3].rank, 0.285714, 0.00001) && near(p[5].rank, 0.714286, 0.00001)
+    let same = arrange(depths([10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]), all(7), true)
+    assert same.len() == 6
+    assert same[5].index == 5 && same[0].rank == 0.5
+}
+
+test "the crop moves and zooms as in 1.x" {
+    let a = crop(phos.Layer { crop_x: 30.0, crop_y: 80.0, crop_zoom: 1.6 })
+    assert near(a.x, 12.0, 0.0001) && near(a.y, -18.0, 0.0001) && a.zoom == 1.6
+    let b = crop(phos.Layer { crop_x: 0.0, crop_y: 100.0, crop_zoom: 9.0 })
+    assert b.x == 100.0 && b.y == -100.0 && b.zoom == 3.0
+}
+
+test "hidden layers and lost photos take no place and no depth" {
+    let xs = depths([10.0, 20.0, 99.0])
+    let p = arrange(xs, [true, true, false], false)
+    assert p.len() == 2 && p[1].rank == 1.0
+    assert arrange([], [], false).is_empty()
+}
+
+test "at the hold pose nothing is scaled, moved or faded" {
+    for strong in ["dramatic", "balanced", "subtle"] {
+        let prints = arrange(wide(), all(7), false)
+        let cam = camera(runway("standard", true), strength(strong), prints, true)
+        for p in prints {
+            let s = see(cam, p.rank, 0.4, 0.0)
+            assert s.scale == 1.0 && s.drop == 0.0 && s.opacity == 1.0
+        }
+    }
+}
+
+test "near prints pass first, and none grows without end" {
+    let prints = arrange(wide(), all(7), false)
+    let cam = camera(200.0, 1.0, prints, true)
+    let ends: Vec<f64> = []
+    for rank in [0.0f64, 0.5, 1.0] {
+        let before = 1.0
+        let end = 0.0
+        for y in positions(200.0) {
+            let s = see(cam, rank, 0.3, y)
+            if y >= 0.0 { assert s.scale >= before; before = s.scale }
+            // What a browser has to paint is as large as the largest print anyone can see.
+            if s.opacity > 0.0 { assert s.scale < 7.0 }
+            if s.opacity > 0.0 { end = y }
+        }
+        ends.push(end)
+    }
+    assert ends[2] < ends[1] && ends[1] < ends[0]
+    // The last one is gone before the stage lets go.
+    assert ends[0] < 200.0
+}
+
+test "a calmer scene passes the same prints at the same moments" {
+    let prints = arrange(wide(), all(7), false)
+    let bold = camera(200.0, strength("dramatic"), prints, true)
+    let calm = camera(200.0, strength("subtle"), prints, true)
+    for y in positions(200.0) {
+        assert see(bold, 0.5, 0.1, y).opacity == see(calm, 0.5, 0.1, y).opacity
+        assert see(bold, 0.5, 0.1, y).scale >= see(calm, 0.5, 0.1, y).scale
+    }
+}
+
+test "a print in the middle is sent past the visitor, not through them" {
+    let p = place(layer(0.0, 0.0, 30.0, 20.0, 1.0), 0, 0.5)
+    assert p.left == 50.0 - 13.5 && p.top == 52.5 - 9.0
+    // Five times as large it has left the middle of the stage to the lower left.
+    let right = p.left + p.width * p.origin_x / 100.0 + 5.0 * p.width * (1.0 - p.origin_x / 100.0)
+    assert right < 50.0
+}
+
+test "the words hold while the stage rests, and are gone when it has left" {
+    for run in [140.0f64, 200.0, 260.0] {
+        assert line(run, 0.0).opacity == 0.0
+        assert line(run, run - 40.0).opacity == 1.0 && line(run, run).opacity == 1.0 && line(run, run).scale == 1.0
+        assert line(run, run + 60.0).opacity == 0.0
+    }
+}
+
+test "no print is in the way of the words, however large it is" {
+    for run in [140.0f64, 200.0, 260.0] {
+        let cam = camera(run, 1.0, arrange(wide(), all(7), false), true)
+        for y in positions(run) {
+            if y < 0.0 || line(run, y).opacity < 0.6 { continue }
+            for rank in [0.0f64, 0.5, 1.0] { assert see(cam, rank, 1.0, y).opacity == 0.0 && see(cam, rank, 0.2, y).opacity == 0.0 }
+        }
+    }
+}
+
+test "thinned keyframes stay within their slack" {
+    let cam = camera(200.0, 1.0, arrange(wide(), all(7), false), true)
+    let keys: Vec<Key> = []
+    for y in positions(200.0) {
+        let s = see(cam, 0.3, 0.4, y)
+        keys.push(Key { y, a: s.scale, b: s.drop, c: s.opacity })
+    }
+    let few = thin(keys, Key { y: 0.0, a: 0.004, b: 0.12, c: 0.012 })
+    assert few.len() < 90 && few[0].y == -100.0 && few[few.len() - 1].y == 300.0
+    let at: u64 = 0
+    for k in keys {
+        while at + 2 < few.len() && few[at + 1].y < k.y { at += 1 }
+        let t = (k.y - few[at].y) / (few[at + 1].y - few[at].y)
+        assert near(few[at].a + (few[at + 1].a - few[at].a) * t, k.a, 0.0041 * std.f64.max(k.a, 1.0))
+        assert near(few[at].c + (few[at + 1].c - few[at].c) * t, k.c, 0.0121)
+    }
+}
+
+test "a print alone is there from the start" {
+    let prints = arrange(depths([10.0]), all(1), false)
+    let cam = camera(200.0, 1.0, prints, true)
+    for y in [0.0f64, 10.0, 20.0, 30.0, 40.0, 50.0] { assert see(cam, prints[0].rank, 0.3, y).opacity == 1.0 }
+}
+
+test "a small print asks for a small file" {
+    let prints = arrange(wide(), all(7), false)
+    let cam = camera(200.0, 1.0, prints, true)
+    for p in prints {
+        let vw = peak_width(cam, p, 1.5, 1.0, false)
+        assert vw >= p.width && vw <= 130.0
+    }
+    assert peak_width(cam, prints[6], 1.5, 1.0, false) < 60.0
+}

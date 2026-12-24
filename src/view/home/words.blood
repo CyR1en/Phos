@@ -1,0 +1,79 @@
+namespace phos.view
+
+/// What clients said, one at a time, each next to a print.
+pub fn words_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library) {
+    let words = site.home.words
+    let n: u64 = 0
+    for q in words.items { if q.quote.trim() != "" { n += 1 } }
+    if n == 0 { return }
+    h.raw("<section class=\"words\"")
+    h.raw(if words.heading == "" { " aria-label=\"What clients say\"" } else { " aria-labelledby=\"words-heading\"" })
+    h.raw(" data-words>")
+    if words.heading != "" { h.raw("<h2 class=\"words__heading wrap head whole\" id=\"words-heading\" style=\"${longest_word(words.heading)}\">"); h.text(words.heading); h.raw("</h2>") }
+    h.raw("<ul class=\"words__list\"${if n > 1 { " tabindex=\"0\"" } else { "" }}>")
+    let shown: Vec<str> = []
+    let there = index(lib)
+    let first = hero_photo(site, lib)
+    for q in words.items {
+        if q.quote.trim() == "" { continue }
+        let size = if q.quote.len() <= 90 { "short" } else if q.quote.len() <= 220 { "middle" } else { "long" }
+        h.raw("<li class=\"words__item\"><figure class=\"words__figure wrap\">")
+        let id = home_beside(q, first, lib, there, shown)
+        if find(lib, id) is .Some(p) {
+            h.raw("<a class=\"words__print\" style=\"--r:${num(ratio(p))}\"${view_attrs(p, "")}>")
+            img(mut h, p, Img { sizes: "(min-width: 60rem) 38vw, 90vw" })
+            h.raw("</a>")
+        }
+        shown.push(id)
+        h.raw("<blockquote class=\"words__quote words__quote--$size display whole\" style=\"${longest_word(q.quote)}\"><p>")
+        h.text(q.quote.trim())
+        h.raw("</p></blockquote>")
+        if q.author != "" || q.role != "" {
+            h.raw("<figcaption class=\"words__by\">")
+            if q.author != "" { h.elem("span", [("class", "words__author")], q.author) }
+            if q.role != "" { h.elem("span", [("class", "words__role")], q.role) }
+            h.raw("</figcaption>")
+        }
+        h.raw("</figure></li>")
+    }
+    h.raw("</ul>")
+    if n > 1 {
+        h.raw("<div class=\"words__turn wrap\" hidden><button class=\"words__button glass\" type=\"button\" data-turn=\"-1\" aria-label=\"Previous quote\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M14.5 5.5 8 12l6.5 6.5\"/></svg></button><button class=\"words__button glass\" type=\"button\" data-turn=\"1\" aria-label=\"Next quote\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9.5 5.5 16 12l-6.5 6.5\"/></svg></button></div>")
+    }
+    h.raw("</section>\n")
+}
+
+/// The photo next to a quote: the owner's choice, or one from the category that `role` mentions ("Wedding clients" finds
+/// `weddings`), or else from the category of the first screen. Not one of `shown` while there are others.
+priv fn home_beside(q: phos.Quote, first: str, lib: phos.Library, there: Index, shown: Vec<str>) -> str {
+    if there.find(q.photo).is_some() { return q.photo.clone() }
+    let slug = ""
+    for word in q.role.lower().split(" ") {
+        for c in lib.categories { if slug == "" && (one_of(c.name, word) || one_of(c.slug, word)) { slug = c.slug.clone() } }
+    }
+    if slug == "" { if find(lib, first) is .Some(p) { slug = p.category.clone() } }
+    let spare = ""
+    for c in lib.categories {
+        if c.slug != slug { continue }
+        for p in c.photos {
+            if p.key == "" { continue }
+            if p.id != first && !shown.contains(p.id) { return p.id.clone() }
+            if spare == "" || p.id != first { spare = p.id.clone() }
+        }
+    }
+    spare
+}
+
+/// Whether `name` has `word` in it, one or many of them: `Cars & bikes` has `car`.
+priv fn one_of(name: str, word: str) -> bool {
+    let want = singular(word)
+    if want.len() < 3 { return false }
+    for part in name.lower().replace("-", " ").replace("_", " ").split(" ") { if singular(part) == want { return true } }
+    false
+}
+
+priv fn singular(word: str) -> str {
+    let out = ""
+    for c in word.chars() { if c >= 128 || std.text.is_ascii_alnum(c.to_u8()) { std.text.push_scalar(mut out, c) } }
+    if out.ends_with("s") { out[0..out.len() - 1].clone() } else { out }
+}

@@ -1,0 +1,200 @@
+namespace phos.home_tests
+
+priv fn photo(id: str, category: str, w: u32, h: u32) -> phos.Photo {
+    phos.Photo { id: id.clone(), category: category.clone(), key: id.replace("/", "-"), widths: [480, 1200], width: w, height: h }
+}
+
+priv fn library() -> phos.Library {
+    phos.Library {
+        categories: [
+            phos.Category {
+                slug: "wedding", name: "Wedding & more", offer_service: true,
+                photos: [photo("wedding/a.jpg", "wedding", 3000, 2000), photo("wedding/b.jpg", "wedding", 2000, 3000)],
+            },
+            phos.Category {
+                slug: "cars", name: "Cars", description: "Metal and glass",
+                photos: [photo("cars/a.jpg", "cars", 3000, 2000), phos.Photo { id: "cars/new.jpg", category: "cars" }],
+            },
+            phos.Category { slug: "empty", name: "Empty" },
+        ],
+    }
+}
+
+priv fn page(home: phos.Home) -> str {
+    phos.view.home(phos.Site { home: home.clone() }, library(), phos.view.Ask { path: "/" })
+}
+
+priv fn only(kind: str) -> Vec<phos.Section> { [phos.Section { id: kind.clone(), kind: kind.clone() }] }
+
+test "empty fields leave their section out" {
+    let html = page(phos.Home { sections: [phos.Section { id: "intro", kind: "intro" }, phos.Section { id: "words", kind: "words" }] })
+    assert !html.contains("class=\"intro")
+    assert !html.contains("class=\"words")
+}
+
+test "sections keep the owner's order and a disabled one is absent" {
+    let html = page(phos.Home {
+        intro: "Slowly.",
+        sections: [
+            phos.Section { id: "collections", kind: "collections" },
+            phos.Section { id: "intro", kind: "intro" },
+            phos.Section { id: "work", kind: "work", enabled: false },
+        ],
+    })
+    let stack = html.find("class=\"stack\"") catch { std.NotFound { .. } => 0 }
+    let intro = html.find("class=\"intro ") catch { std.NotFound { .. } => 0 }
+    assert stack > 0 && intro > stack
+    assert !html.contains("class=\"work\"")
+}
+
+test "the owner's words are escaped" {
+    let html = page(phos.Home { intro: "<b>bold</b>", sections: only("intro") })
+    assert html.contains("&lt;b&gt;")
+    assert !html.contains("<b>bold")
+    assert page(phos.Home { sections: only("collections") }).contains("Wedding &amp; more")
+}
+
+test "work picks a mix, skips photos that are not developed, and avoids the hero" {
+    let picked = phos.view.home_mixed(library(), ["wedding/a.jpg"], 2)
+    assert picked.len() == 2
+    assert picked.contains("wedding/b.jpg") && picked.contains("cars/a.jpg")
+    // With nothing else left the hero's photo is better than a short strip.
+    let all = phos.view.home_mixed(library(), ["wedding/a.jpg"], 8)
+    assert all.len() == 3
+    assert !all.contains("cars/new.jpg")
+}
+
+test "collections link to their pages and skip empty categories" {
+    let html = page(phos.Home { sections: only("collections") })
+    assert html.contains("href=\"/galleries/wedding/\"")
+    assert html.contains("view-transition-name:cover-cars")
+    assert html.contains("1 photograph<")
+    assert !html.contains("/galleries/empty/")
+}
+
+test "services list only what can be booked" {
+    let html = page(phos.Home { sections: only("services") })
+    let offers = html[0..(html.find("<footer") ?? 0)].clone()
+    assert offers.contains("class=\"offer\"")
+    assert offers.contains("/galleries/wedding/\"")
+    assert !offers.contains("/galleries/cars/\"")
+}
+
+test "one quote needs no buttons" {
+    let one = phos.Quote { quote: "Lovely.", author: "Sam" }
+    let words = phos.Words { items: [one.clone()] }
+    assert !page(phos.Home { words: words.clone(), sections: only("words") }).contains("data-turn")
+    words.items.push(one.clone())
+    assert page(phos.Home { words: words.clone(), sections: only("words") }).contains("data-turn")
+}
+
+priv fn beside(role: str, photo: str, want: str) -> bool {
+    let one = phos.Quote { quote: "Lovely.", role: role.clone(), photo: photo.clone() }
+    let html = page(phos.Home { hero: phos.Hero { photos: ["wedding/a.jpg"] }, words: phos.Words { items: [one.clone()] }, sections: only("words") })
+    html.contains("words__print\" style=\"--r:1.5\" data-view=\"$want\"") || html.contains("words__print\" style=\"--r:0.667\" data-view=\"$want\"")
+}
+
+test "a quote stands next to a photo that fits it" {
+    assert beside("Car collector", "", "cars/a.jpg")
+    assert beside("Our wedding, 2024", "", "wedding/b.jpg")
+    assert beside("Career coach", "", "wedding/b.jpg")
+    assert beside("Car collector", "wedding/a.jpg", "wedding/a.jpg")
+    assert beside("Car collector", "gone/x.jpg", "cars/a.jpg")
+}
+
+test "invite falls back from a missing photo to the hero, then to the library" {
+    let hero = phos.Hero { photos: ["wedding/a.jpg", "cars/a.jpg"] }
+    let html = page(phos.Home { hero: hero.clone(), invite: phos.Invite { photo: "gone/x.jpg" }, sections: only("invite") })
+    let tail = html.split("invite__stage").get_cloned(1) ?? ""
+    assert tail.contains("/p/cars-a.jpg/")
+}
+
+test "a home page with forty categories shows a few covers and a way to the rest" {
+    let many = phos.Library {}
+    for i in 0..40 { many.categories.push(phos.Category { slug: "c$i", name: "C$i", photos: [photo("c$i/a.jpg", "c$i", 3000, 2000)] }) }
+    let unasked = phos.view.home(phos.Site { home: phos.Home { sections: only("collections") } }, many, phos.view.Ask { path: "/" })
+    assert unasked.split("class=\"stack__item\"").len() == 7
+    assert unasked.contains("See all galleries")
+    // What the owner chose is shown in full.
+    let items: Vec<phos.CollectionItem> = []
+    for i in 0..12 { items.push(phos.CollectionItem { kind: "category", slug: "c$i" }) }
+    let chosen = phos.view.home(phos.Site { home: phos.Home { sections: only("collections"), collections: phos.Collections { items } } }, many, phos.view.Ask { path: "/" })
+    assert chosen.split("class=\"stack__item\"").len() == 13
+    assert !chosen.contains("See all galleries")
+}
+
+test "a category and a gallery with the same address both have their panel" {
+    let lib = phos.Library { categories: [phos.Category { slug: "wedding", name: "Folder", photos: [photo("wedding/a.jpg", "wedding", 3000, 2000)] }] }
+    let items: Vec<phos.CollectionItem> = [phos.CollectionItem { kind: "gallery", slug: "wedding" }, phos.CollectionItem { slug: "wedding" }, phos.CollectionItem { slug: "wedding", title: "Again" }]
+    let site = phos.Site { galleries: [phos.Gallery { slug: "wedding", name: "Set", photos: ["wedding/a.jpg"] }], home: phos.Home { sections: only("collections"), collections: phos.Collections { items } } }
+    let html = phos.view.home(site, lib, phos.view.Ask { path: "/" })
+    assert html.split("class=\"stack__item\"").len() == 3 && html.contains("href=\"/galleries/wedding/\"") && html.contains("href=\"/photos/all/?cat=wedding\"")
+    // Only one of them can go over into the page it leads to.
+    assert html.split("view-transition-name:cover-wedding").len() == 2 && !html.contains("view-transition-name:\"")
+}
+
+priv fn work(heading: str, text: str) -> str {
+    page(phos.Home { work: phos.Work { heading: heading.clone(), text: text.clone() }, sections: only("work") })
+}
+
+test "selected work tells the style sheet how high its words stand" {
+    let html = work("", "")
+    // The words stand beside the photos when both together are lower than the place there.
+    assert html.contains(";--head:min(2.07rem*") && html.contains(";--body:0rem\"")
+    let text = "Photographs from the last two years. ".repeat(12)
+    let long = work("Everything we saw between the first snow and the last", text)
+    assert long.contains(";--head:${phos.view.height_in("Everything we saw between the first snow and the last", "2.25rem", "2.07rem", 11.5, 34.0)};--body:min(max(var(--step-lede)*1.38*")
+    // Much text is set in two columns once it stands above them.
+    assert long.contains("work__text work__text--much lede quiet") && !work("", "Short.").contains("work__text--much")
+}
+
+test "words without an end are marked, and ordinary long ones are not" {
+    assert work("W".repeat(500), "").contains("work__heading--long")
+    assert !work("Unternehmenskommunikation und Hochzeitsfotografie", "").contains("work__heading--long")
+    let endless = library()
+    endless.categories[0].name = "W".repeat(200)
+    let html = phos.view.home(phos.Site { home: phos.Home { sections: only("collections") } }, endless, phos.view.Ask { path: "/" })
+    // Only the panel that grows stops standing still.
+    assert html.count("stack__item--long") == 1
+    assert !page(phos.Home { sections: only("collections") }).contains("stack__item--long")
+}
+
+/// Selected work with one photo that has this title, and the frame that it hangs in.
+priv fn frame(title: str) -> str {
+    let lib = library()
+    lib.categories[0].photos[1].title = title.clone()
+    let home = phos.Home { work: phos.Work { photos: ["wedding/b.jpg"] }, sections: only("work") }
+    let html = phos.view.home(phos.Site { home }, lib, phos.view.Ask { path: "/" })
+    let rest = html.split("<li class=\"work__frame\" ").get_cloned(1) ?? ""
+    rest[0..(rest.find(">") ?? 0)].clone()
+}
+
+test "a caption tells the style sheet how high it stands under its photo" {
+    // The photo hangs 66 hundredths of the window down, and is two thirds as wide.
+    let long = "The afternoon we spent with family and friends, the rainstorms and the fleeting light. ".repeat(5).trim()
+    assert long.len() == 434
+    assert frame(long).contains(";--cap:calc(${phos.view.height_in(long, "1rem", "1.22rem", 44.0 * 0.18, 44.0)} + 0rem);--run:${phos.view.num(phos.view.run_length(long))}\"")
+    // The reported caption: 13 lines or more where the photo is 283 points wide, and there is room for five.
+    assert phos.view.lines_in_room(long, 283.0 / 16.0) >= 12
+    // One short line is one line in any window, and a photo without words needs no room.
+    assert frame("Dawn").contains(";--cap:calc(min(1.22rem*1) + 0rem)") && frame("").contains(";--cap:calc(0rem + 0rem)")
+}
+
+/// The panel of one category with this text about it.
+priv fn panel(text: str) -> str {
+    let collections = phos.Collections { items: [phos.CollectionItem { slug: "cars", text: text.clone() }] }
+    page(phos.Home { collections, sections: only("collections") })
+}
+
+test "what a panel says about itself is never cut: more than fits makes it grow" {
+    let text = "The afternoon we spent with family and friends. "
+    assert !panel(text).contains("stack__item--long") && !panel(text).contains("--more:")
+    // Six lines on a phone take the room of two from the name.
+    assert !panel(text.repeat(3)).contains("stack__item--long") && panel(text.repeat(3)).contains(";--more:")
+    let much = panel(text.repeat(200))
+    assert much.contains("stack__item stack__item--long stack__item--told") && !much.contains("stack__name--long") && !much.contains("--more:")
+    // The name of such a panel keeps its lines close together, but a name without an end does not.
+    let endless = library()
+    endless.categories[1].name = "W".repeat(200)
+    assert phos.view.home(phos.Site { home: phos.Home { sections: only("collections") } }, endless, phos.view.Ask { path: "/" }).count("stack__name stack__name--long") == 1
+}

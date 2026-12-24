@@ -1,0 +1,190 @@
+namespace phos.view
+
+// The document every page shares, and the one entry point that turns a path into HTML.
+// Rendering is pure: it needs no services, so the server, the admin preview, the `phos render`
+// command and the tests all get the same bytes for the same inputs.
+
+/// One request for a page.
+pub struct Ask {
+    /// Decoded path without the query, such as `/galleries/spring/`.
+    pub path: str
+    /// `?cat=` on `/photos/all/`.
+    pub cat: str = ""
+    /// `?sent=1` after the contact form.
+    pub sent: bool = false
+    /// Where `web/` is mounted, such as `/assets/3fa9c1`. No trailing slash.
+    pub assets: str = "/assets/dev"
+    /// `https://example.com`, or empty when unknown. No trailing slash.
+    pub origin: str = ""
+    /// The owner's logo. `ink` shows its shape in the colour of the text, `plain` shows it as it is. Empty when there is none.
+    pub logo: str = ""
+    pub logo_src: str = "/logo.svg"
+    /// Its width divided by its height.
+    pub logo_ratio: f64 = 1.0
+    /// For the line that says whose photographs these are. 0 leaves it out.
+    pub year: i64 = 0
+    /// The owner is looking at unpublished changes.
+    pub preview: bool = false
+    /// The owner's own HTML for the end of `<head>` and of `<body>`.
+    pub head_html: str = ""
+    pub body_html: str = ""
+}
+
+pub struct Rendered { pub status: u64 = 200, pub html: str }
+
+/// What one page says about itself to browsers, search engines and link previews.
+pub struct Doc {
+    /// `home`, `galleries`, `gallery`, `photos`, `about`, `contact` or `missing`: becomes `<body data-page>`.
+    pub kind: str
+    /// Shown before the site name. Empty on the home page.
+    pub title: str = ""
+    pub description: str = ""
+    /// Photo id for link previews. Empty falls back to the site's own.
+    pub photo: str = ""
+    /// Canonical path.
+    pub path: str = "/"
+    /// `#rrggbb` that tints the page before its photos arrive.
+    pub tone: str = ""
+    /// Extra JSON-LD, already serialised, or empty.
+    pub json_ld: str = ""
+    pub noindex: bool = false
+}
+
+pub fn render(site: phos.Site, lib: phos.Library, ask: Ask) -> Rendered {
+    let path = ask.path.trim_matches("/")
+    if path == "" { return Rendered { html: home(site, lib, ask) } }
+    if path == "about" { return Rendered { html: about(site, lib, ask) } }
+    if path == "contact" { return Rendered { html: contact(site, lib, ask) } }
+    if path == "galleries" { return Rendered { html: galleries(site, lib, ask) } }
+    if path == "photos/all" { return Rendered { html: photos(site, lib, ask) } }
+    let slug = path.strip_prefix("galleries/") ?? ""
+    if slug != "" {
+        if gallery(site, lib, ask, slug) is .Some(html) { return Rendered { html } }
+    }
+    Rendered { status: 404, html: missing(site, lib, ask) }
+}
+
+/// Everything up to and including `<main>`.
+pub fn open_page(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask, doc: Doc) {
+    let look = site.look
+    h.raw("<!doctype html>\n")
+    h.raw("<html lang=\"")
+    h.text(if site.identity.language == "" { "en" } else { site.identity.language })
+    h.raw("\" data-mode=\"")
+    h.text(look.mode)
+    h.raw("\" data-palette=\"")
+    h.text(look.palette)
+    h.raw("\" data-glass=\"")
+    h.text(look.glass)
+    h.raw("\" data-letterforms=\"")
+    h.text(look.letterforms)
+    h.raw("\" data-motion=\"")
+    h.text(look.motion)
+    h.raw("\"")
+    if ask.preview { h.raw(" data-preview") }
+    h.raw(">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n")
+    head(mut h, site, lib, ask, doc)
+    h.raw(ask.head_html)
+    h.raw("</head>\n<body data-page=\"")
+    h.text(doc.kind)
+    h.raw("\"")
+    if doc.tone != "" {
+        h.raw(" style=\"--tone:")
+        h.text(doc.tone)
+        h.raw("\"")
+    }
+    h.raw(">\n<a class=\"skip\" href=\"#main\">Skip to content</a>\n")
+    masthead(mut h, site, ask, doc)
+    h.raw("<main id=\"main\">\n")
+}
+
+/// `</main>`, the footer, the dock and the scripts.
+pub fn close_page(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask, doc: Doc) {
+    h.raw("</main>\n")
+    footer(mut h, site, lib, ask, doc)
+    dock(mut h, site, doc)
+    h.raw(ask.body_html)
+    h.raw("</body>\n</html>\n")
+}
+
+priv fn head(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask, doc: Doc) {
+    let name = site.identity.name
+    let title = if doc.title == "" { name.clone() } else { "${doc.title} – $name" }
+    let about = if doc.description == "" { site.identity.description.clone() } else { doc.description.clone() }
+    h.elem("title", [], title)
+    h.raw("\n")
+    if about != "" { meta(mut h, "name", "description", about) }
+    if doc.noindex || ask.preview { meta(mut h, "name", "robots", "noindex") }
+    meta(mut h, "name", "color-scheme", if site.look.mode == "auto" { "dark light" } else { site.look.mode })
+    if ask.origin != "" {
+        h.raw("<link rel=\"canonical\" href=\"")
+        h.text("${ask.origin}${doc.path}")
+        h.raw("\">\n")
+        meta(mut h, "property", "og:url", "${ask.origin}${doc.path}")
+    }
+    meta(mut h, "property", "og:type", "website")
+    meta(mut h, "property", "og:site_name", name)
+    meta(mut h, "property", "og:title", title)
+    if about != "" { meta(mut h, "property", "og:description", about) }
+    share_image(mut h, site, lib, ask, doc)
+    h.raw("<link rel=\"icon\" href=\"/favicon.svg\">\n")
+    if site.look.mode == "auto" { h.raw("<script src=\"${ask.assets}/site/js/mode.js\"></script>\n") }
+    h.raw("<link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin href=\"${ask.assets}/fonts/commissioner.woff2\">\n")
+    if site.identity.sign != "logo" { h.raw("<link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin href=\"${ask.assets}/fonts/name.woff2\">\n") }
+    h.raw("<link rel=\"stylesheet\" href=\"${ask.assets}/site.css\">\n")
+    h.raw("<script type=\"module\" src=\"${ask.assets}/site/js/main.js\"></script>\n")
+    if doc.json_ld != "" {
+        h.raw("<script type=\"application/ld+json\">")
+        // `<!--<script>` would hide the end of this element from the browser, so no `<` at all.
+        h.raw(doc.json_ld.replace("<", "\\u003c"))
+        h.raw("</script>\n")
+    }
+}
+
+priv fn share_image(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask, doc: Doc) {
+    if ask.origin == "" { return }
+    let id = if doc.photo != "" { doc.photo.clone() } else { site.identity.share_photo.clone() }
+    let .Some(p) = find(lib, id) else { return }
+    let w = width_near(p, 1200)
+    if w == 0 || p.width == 0 { return }
+    meta(mut h, "property", "og:image", "${ask.origin}${src(p, w)}")
+    meta(mut h, "property", "og:image:width", "$w")
+    meta(mut h, "property", "og:image:height", "${(w.to_u64() * p.height.to_u64()) / p.width.to_u64()}")
+    meta(mut h, "name", "twitter:card", "summary_large_image")
+}
+
+priv fn meta(mut h: http.HtmlBuf, key: str, name: str, content: str) {
+    h.raw("<meta $key=\"$name\" content=\"")
+    h.text(content)
+    h.raw("\">\n")
+}
+
+priv fn masthead(mut h: http.HtmlBuf, site: phos.Site, ask: Ask, doc: Doc) {
+    h.raw("<header class=\"mast\"><a${sign_attrs(site, ask, "mast__name")} href=\"/\"")
+    if doc.kind == "home" { h.raw(" aria-current=\"page\"") }
+    h.raw(">")
+    sign(mut h, site, ask)
+    h.raw("</a></header>\n")
+}
+
+/// The floating glass navigation. It sits last in the document and above everything on screen.
+priv fn dock(mut h: http.HtmlBuf, site: phos.Site, doc: Doc) {
+    h.raw("<nav class=\"dock glass\" aria-label=\"Main\" data-dock><ul class=\"dock__list\">")
+    dock_item(mut h, "/", "Home", doc.kind == "home")
+    dock_item(mut h, "/galleries/", "Galleries", doc.kind == "galleries" || doc.kind == "gallery" || doc.kind == "photos")
+    dock_item(mut h, "/about/", "About", doc.kind == "about")
+    dock_item(mut h, "/contact/", "Contact", doc.kind == "contact")
+    h.raw("</ul>")
+    if site.look.mode == "auto" {
+        h.raw("<button class=\"dock__mode\" type=\"button\" data-mode-toggle aria-label=\"Switch between dark and light\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"8.25\"/><path d=\"M12 3.75a8.25 8.25 0 0 1 0 16.5z\"/></svg></button>")
+    }
+    h.raw("</nav>\n")
+}
+
+priv fn dock_item(mut h: http.HtmlBuf, href: str, label: str, current: bool) {
+    h.raw("<li><a class=\"dock__link\" href=\"$href\"")
+    if current { h.raw(" aria-current=\"page\"") }
+    h.raw(">")
+    h.text(label)
+    h.raw("</a></li>")
+}

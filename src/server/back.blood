@@ -1,0 +1,69 @@
+namespace phos.server
+
+// The part of the server that may block: photos from disk, the admin API and the contact form.
+// Runs on the worker pool, several requests at a time.
+
+pub layer Back(app: App): http.WorkerHandler needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == R_PHOTO { return .Reply(photo(app, req, req.param(0) ?? "", req.param(1) ?? "")) }
+        if meta.route_id == R_CONTACT || meta.route_id == R_CONTACT + 100 { return .Reply(phos.contact.receive(app, req)) }
+        .Reply(phos.repeat.once(app, req) { phos.api.handle(app, req) })
+    }
+}
+
+/// `/p/<key>/<width>.jpg` from the cache folder, for as long as a photo is here that this was made of. So one that was
+/// deleted or replaced is off the web at once, wherever its developed files are by then.
+priv fn photo(app: App, req: http.Request, key: str, file: str) -> http.Response needs { std.sys.Fs } {
+    let width = std.text.strip_suffix(file, ".jpg") ?? ""
+    if !is_key(key) || !is_width(width) { return plain(404, "There is no such photo.") }
+    let .Some(made) = made_as(app, key, width) else { return plain(404, "There is no such photo.") }
+    let path = std.path.join(app.config.cache, "$key/$file")
+    let bytes: Vec<u8> = std.sys.Fs.read(path) ?? []
+    if !phos.develop.is_good(bytes, made) {
+        // Pages only name files that were there. If this is one of them, somebody emptied the cache, or the file
+        // is damaged.
+        phos.api.develop_lost(app, key, width)
+        return plain(404, "There is no such photo.")
+    }
+    let etag = "$key-$width"
+    if unchanged(req, etag) {
+        return http.Response.empty(304).with_header("ETag", "\"$etag\"").with_header("Cache-Control", PHOTO)
+    }
+    http.Response.bytes(200, move bytes)
+        .with_content_type("image/jpeg")
+        .with_header("ETag", "\"$etag\"")
+        .with_header("Cache-Control", PHOTO)
+}
+
+/// A developed file as it was made, which nobody knows when an earlier version did that. Nothing at all when no photo in
+/// the library has it.
+priv fn made_as(app: App, key: str, width: str) -> Option<phos.develop.Made> {
+    let w = (std.num.parse_u64(width) ?? 0).to_u32()
+    Shared.with_mutex(app.state, { mut s => {
+        for c in s.library.categories {
+            for p in c.photos { if p.key == key && p.widths.contains(w) { return .Some(phos.develop.made_as(p, w)) } }
+        }
+        .None
+    } })
+}
+
+/// Whether `path` is a file of `size` bytes. A full disk and a power cut can leave shorter ones, and empty ones. 0
+/// when nobody knows the size: then anything in it will do.
+pub fn is_there(path: str, size: u64) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { _ => return false }
+    st.kind is std.sys.FileKind.File && st.len > 0 && (size == 0 || st.len == size)
+}
+
+pub fn is_key(key: str) -> bool {
+    if key == "" || key.len() > 64 { return false }
+    let bytes: [u8] = key
+    for b in bytes { if !std.text.is_ascii_alnum(b) { return false } }
+    true
+}
+
+pub fn is_width(width: str) -> bool {
+    if width == "" || width.len() > 5 { return false }
+    let bytes: [u8] = width
+    for b in bytes { if !std.text.is_ascii_digit(b) { return false } }
+    true
+}

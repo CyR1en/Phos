@@ -1,0 +1,131 @@
+namespace phos.repeat
+
+// A request does its work once.
+//
+// When a connection breaks before the answer is there, nobody at the other end knows whether the work was done.
+// Browsers send some requests again by themselves then, and the admin area does so too. That must not add a photo or a
+// category twice, and must not look like a change from another window. So every request that changes something carries
+// an id of its own in `X-Phos-Request`. The same id again gets the answer that the first one got, and waits for it while
+// the first is still at work.
+//
+// The answers are only in memory, and not for long. But a window goes on asking for as long as it is open, also after a
+// laptop has slept or Phos was started again. By then somebody may have taken back what the request did, and it must not do
+// that once more. So a small note of it stays, in `library.json`: which request that was, and what it was about. The windows
+// say some things again by themselves, and those are the ones that get a note. The next one with that id changes nothing. It
+// hears what is there now, see `phos.api.done_by`. The draft needs no notes, because it has a revision.
+
+/// How many answers are kept, how large all of them may be together, and for how long. The latest one is kept whatever
+/// its size, because it is the one that is asked for again.
+pub const MOST: u64 = 100
+pub const BYTES: u64 = 16_000_000
+pub const SECONDS: i64 = 600
+
+/// How many notes are kept. They are small, and only the latest ones are asked for.
+pub const NOTES: u64 = 1000
+
+/// That a request has done its work.
+@derive(std.Json, std.Eq)
+pub struct Note {
+    pub id: str = ""
+    /// What kind of work, and for an upload also where to and which file.
+    pub work: str = ""
+    /// The photo that it was about, or the category with a `/` behind it, as that was called as of the entry `moved` of the
+    /// journal.
+    pub what: str = ""
+    pub moved: i64 = 0
+}
+
+/// Adds `note` to `all`, which has the oldest first.
+pub fn keep(mut all: Vec<Note>, note: Note) {
+    all.retain { one => one.id != note.id || one.work != note.work }
+    all.push(note.clone())
+    if all.len() > NOTES { all = all[all.len() - NOTES..all.len()].to_vec() }
+}
+
+priv struct Kept {
+    key: str
+    at: i64
+    /// Nothing while the request is still at work.
+    answer: Option<http.Response> = .None
+}
+
+/// Oldest first.
+pub struct Answers { priv all: Vec<Kept> = [] }
+
+pub fn Answers.new() -> Answers { Answers {} }
+
+/// What to do with a request.
+pub enum Turn { Work, Wait, Answer(http.Response) }
+
+/// Whose turn it is with the request `key`. After `Work` the caller has to call `finish`.
+pub fn Answers.turn(mut a: Answers, key: str, now: i64) -> Turn {
+    for one in a.all {
+        if one.key != key { continue }
+        return if one.answer is .Some(done) { .Answer(done.clone()) } else { .Wait }
+    }
+    a.all.push(Kept { key: key.clone(), at: now })
+    .Work
+}
+
+/// Remembers what the request `key` was answered, when it has worked. One that was refused has changed nothing, and may
+/// well work the next time.
+pub fn Answers.finish(mut a: Answers, key: str, answer: http.Response, now: i64) {
+    a.all.retain { one => one.key != key }
+    if answer.status < 300 {
+        a.all.push(Kept { key: key.clone(), at: now, answer: .Some(answer.clone()) })
+    }
+    a.tidy(now)
+}
+
+/// Drops the oldest ones that are too many, too large or too old. Never one that is still at work.
+pub fn Answers.tidy(mut a: Answers, now: i64) {
+    let (count, bytes): (u64, u64) = (0, 0)
+    let kept: Vec<Kept> = []
+    loop {
+        let one = a.all.pop() ?? break
+        let size = if one.answer is .Some(r) { r.body.len() } else { 0 }
+        let fits = count < MOST && (count == 0 || bytes + size <= BYTES) && now - one.at < SECONDS
+        if one.answer is .Some(_) {
+            if !fits { continue }
+            count += 1
+            bytes += size
+        }
+        kept.push(move one)
+    }
+    kept.reverse()
+    a.all = kept
+}
+
+pub fn tidy(app: phos.server.App) needs { std.sys.Clock } {
+    let now = phos.server.unix()
+    Shared.with_mutex(app.answers, { mut a => a.tidy(now) })
+}
+
+/// The id of a request, or empty when it has none that can be used.
+pub fn id_of(req: http.Request) -> str {
+    let id = (req.header("x-phos-request") ?? "").trim()
+    if id.len() > 100 { "" } else { id }
+}
+
+/// The answer to `req`: what `work` says, or what it said when the same request came before. Only for the owner, so that
+/// no stranger can fill the memory.
+pub fn once(app: phos.server.App, req: http.Request, work: || -> http.Response) -> http.Response needs { std.sys.Clock } {
+    let id = id_of(req)
+    if id == "" || req.method() is .Get | .Head || !phos.api.signed_in(app, req) { return work() }
+    let key = "$id ${std.text.from_utf8_lossy(req.path())}"
+    loop {
+        let now = phos.server.unix()
+        match Shared.with_mutex(app.answers, { mut a => a.turn(key, now) }) {
+            .Work => break
+            .Answer(done) => return done
+            .Wait => {
+                if phos.server.stopping(app) { return phos.server.problem(503, "Phos is stopping. Try again in a moment.") }
+                std.sys.Clock.sleep(std.time.millis(20))
+            }
+        }
+    }
+    let answer = work()
+    let now = phos.server.unix()
+    Shared.with_mutex(app.answers, { mut a => a.finish(key, answer, now) })
+    answer
+}

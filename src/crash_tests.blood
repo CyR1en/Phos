@@ -1,0 +1,353 @@
+namespace phos.api
+
+// What a power cut or a failing disk leaves behind. `std.sim` keeps a disk in memory. For a power cut it
+// runs each change again and again, cuts the power before and after every single write, and lets unsaved
+// names and bytes land or vanish as real disks do. After each cut Phos starts as it always does, and the
+// site has to be whole: every photo is in one place, its words are with it, every document names it where it
+// is, and the categories have one order. Words that Phos cannot read are never gone.
+
+priv const JPEG: [u8; 16] = b"\xff\xd8\xff\xe0 not really."
+priv const PNG: [u8; 20] = b"\x89PNG\r\n\x1a\n nor is this"
+
+priv bundle Machine = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+
+@derive(Copy, std.Eq)
+priv enum Change { Move, Delete, DeleteBoth, DeleteFolder, Replace, ReplaceWithPng, Publish, Order, Title, TitleOverText, TitleOverDamaged, Upload, Create }
+
+/// In groups, so that they can be tried at the same time.
+priv const LEAVING: [Change; 4] = [.Move, .Delete, .DeleteBoth, .DeleteFolder]
+priv const STAYING: [Change; 4] = [.Replace, .ReplaceWithPng, .Publish, .Order]
+priv const WORDS: [Change; 3] = [.Title, .TitleOverText, .TitleOverDamaged]
+priv const COMING: [Change; 2] = [.Upload, .Create]
+
+/// Words in the `_meta.yaml` of `cars` that Phos cannot keep in a new one: a line of text in the place of a photo's, and
+/// no YAML at all.
+priv fn odd_words(c: Change) -> str {
+    match c {
+        .TitleOverText => "name: Cars\ncover: a.jpg\nphotos:\n  a.jpg: A line of text\n  b.jpg:\n    title: Title b\n",
+        .TitleOverDamaged => "photos:\n  a.jpg:\n    title: Title a\nunfinished: [\n",
+        _ => "",
+    }
+}
+
+/// The photos, and below them the order of the categories and both documents, before any change.
+priv const BEFORE: (str, str) = (
+    "cars/a.jpg=a/Title a cars/b.jpg=b/Title b wedding/a.jpg=w/Title w",
+    "cars wedding\nLive: cars/a.jpg cars/b.jpg | cars | cars/a.jpg cars/b.jpg cars/a.jpg\nDraft: cars/a.jpg cars/b.jpg | cars | cars/a.jpg cars/b.jpg cars/a.jpg",
+)
+
+/// Before this change.
+priv fn before(c: Change) -> (str, str) {
+    let photos = match c {
+        .TitleOverText => BEFORE.0.replace("Title a", ""),
+        .TitleOverDamaged => BEFORE.0.replace("Title a", "").replace("Title b", ""),
+        _ => BEFORE.0.clone(),
+    }
+    (photos, BEFORE.1.clone())
+}
+
+priv const ONE_GONE: (str, str) = (
+    "cars/b.jpg=b/Title b wedding/a.jpg=w/Title w trash/a.jpg=a",
+    "cars wedding\nLive: cars/b.jpg | cars |  cars/b.jpg\nDraft: cars/b.jpg | cars |  cars/b.jpg",
+)
+
+/// The same after it. Deleting two photos can stop between them, and then this has both ways to find it.
+priv fn after(c: Change) -> Vec<(str, str)> {
+    let was = before(c)
+    let one = (ONE_GONE.0.clone(), ONE_GONE.1.clone())
+    match c {
+        .Move => [("cars/b.jpg=b/Title b wedding/a-2.jpg=a/Title a wedding/a.jpg=w/Title w", BEFORE.1.replace("cars/a.jpg", "wedding/a-2.jpg"))],
+        .Delete => [one],
+        .DeleteBoth => [one, ("wedding/a.jpg=w/Title w trash/a.jpg=a trash/b.jpg=b", "cars wedding\nLive:  | cars |  \nDraft:  | cars |  ")],
+        .DeleteFolder => [("wedding/a.jpg=w/Title w trash/a.jpg=a trash/b.jpg=b", "wedding\nLive:  |  |  \nDraft:  |  |  ")],
+        .Replace => [("cars/a.jpg=jpeg/Title a cars/b.jpg=b/Title b wedding/a.jpg=w/Title w trash/a.jpg=a", was.1)],
+        .ReplaceWithPng => [("cars/a.png=png/Title a cars/b.jpg=b/Title b wedding/a.jpg=w/Title w trash/a.jpg=a", was.1.replace("cars/a.jpg", "cars/a.png"))],
+        .Publish => [(was.0, "cars wedding\nDraft: cars/a.jpg cars/b.jpg | cars | cars/a.jpg cars/b.jpg cars/a.jpg\nno draft")],
+        .Order => [(was.0, was.1.replace("cars wedding", "wedding cars"))],
+        .Title | .TitleOverText | .TitleOverDamaged => [(was.0.replace("a/Title a", "a/").replace("=a/", "=a/New"), was.1)],
+        .Upload => [(was.0.replace(" wedding", " cars/x.jpg=jpeg/ wedding"), was.1)],
+        .Create => [(was.0, was.1.replace("cars wedding", "cars wedding dogs"))],
+    }
+}
+
+/// Returns how far it got: a place in `after`, counted from 1.
+priv fn carry(app: phos.server.App, c: Change) -> u64 needs { Machine } fails { phos.Trouble } {
+    match c {
+        .Move => { let _done = move_photo(app, "cars/a.jpg", .None, MoveTo { to: "wedding" })? }
+        .Delete => { let _done = drop_all(app, .None, Picked { photos: ["cars/a.jpg"] })? }
+        .DeleteBoth => {
+            let done = drop_all(app, .None, Picked { photos: ["cars/a.jpg", "cars/b.jpg"] })?
+            // The answer tells how much of it there is to tell.
+            if (done.trouble == "") != (done.deleted.len() == 2) { fail trouble(500, "The answer is wrong.") }
+            return done.deleted.len()
+        }
+        .DeleteFolder => { let _done = drop_all(app, .None, Picked { category: "cars" })? }
+        .Replace => swap_in(app, JPEG)?,
+        .ReplaceWithPng => swap_in(app, PNG)?,
+        .Publish => { let _done = publish(app, "*")? }
+        .Order => { let _done = order(app, Order { slugs: ["wedding", "cars"] })? }
+        .Title | .TitleOverText | .TitleOverDamaged => { let _done = edit_photo(app, "cars/a.jpg", .None, PhotoPatch { title: .Some("New") })? }
+        .Upload => { let _done = upload(app, "cars", .None, "x.jpg", JPEG)? }
+        .Create => { let _done = add_category(app, NewCategory { name: "Dogs" })? }
+    }
+    1
+}
+
+/// Replacing a photo, but for the developing, which takes a process of its own.
+priv fn swap_in(app: phos.server.App, bytes: [u8], id: str = "cars/a.jpg") needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    let temp = phos.library.put_aside(app.config.photos, bytes)?
+    let _now = put_in_place(app, id, temp, phos.Photo { key: "new" }, bytes) catch {
+        why => {
+            phos.library.drop_aside(app.config.photos, temp)
+            fail why
+        }
+    }
+}
+
+/// The same, with the words that this change is about.
+priv fn lay_out_for(c: Change) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, phos.Trouble } {
+    lay_out()?
+    if odd_words(c) != "" { std.sys.Fs.write_durable("/photos/cars/_meta.yaml", std.bytes.of_str(odd_words(c)), .Stable)? }
+}
+
+/// Two categories, a published site and a draft that differ in their heading.
+priv fn lay_out() needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, phos.Trouble } {
+    std.sys.Fs.make_dir_all("/config")?
+    std.sys.Fs.make_dir_all("/cache")?
+    for dir in ["/photos/cars", "/photos/wedding"] { std.sys.Fs.make_dir_all(dir)? }
+    for (path, text) in [
+        ("/photos/cars/a.jpg", "photo a"), ("/photos/cars/b.jpg", "photo b"), ("/photos/wedding/a.jpg", "photo w"),
+        ("/photos/cars/_meta.yaml", "name: Cars\ncover: a.jpg\nphotos:\n  a.jpg:\n    title: Title a\n  b.jpg:\n    title: Title b\n"),
+        ("/photos/wedding/_meta.yaml", "name: Weddings\nphotos:\n  a.jpg:\n    title: Title w\n"),
+    ] { std.sys.Fs.write_durable(path, std.bytes.of_str(text), .Stable)? }
+    for dir in ["/", "/photos", "/photos/cars", "/photos/wedding", "/config"] { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))? }
+    let live = phos.store.clean(phos.Site {})
+    live.home.hero.heading = "Live"
+    live.home.hero.photos = ["cars/a.jpg", "cars/b.jpg"]
+    live.home.collections.items = [phos.CollectionItem { slug: "cars" }]
+    live.galleries = [phos.Gallery { slug: "best", name: "Best", cover: "cars/a.jpg", photos: ["cars/b.jpg", "cars/a.jpg"] }]
+    let _version = phos.store.publish("/config", phos.moves.Journal {}, phos.Site {}, mut live)?
+    let draft = live.clone()
+    draft.home.hero.heading = "Draft"
+    phos.store.save_draft("/config", draft)?
+}
+
+priv fn start() -> phos.server.App needs { Machine } fails { phos.Trouble } {
+    phos.server.prepare(phos.config.Config { photos: "/photos", dir: "/config", cache: "/cache", web: "/web", password: "light" })?
+}
+
+/// The photos of the library and of the trash as `place=content/title`, sorted by place.
+priv fn everything(app: phos.server.App) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    let lib = Shared.with_mutex(app.state, { mut s => s.library.clone() })
+    for c in lib.categories { for p in c.photos { out.push("${p.id}=${content(p.id)?}/${p.title}") } }
+    out.sort()
+    for bin in std.sys.Fs.list("/photos/.trash") ?? [] {
+        for folder in std.sys.Fs.list("/photos/.trash/${bin.name}")? {
+            for f in std.sys.Fs.list("/photos/.trash/${bin.name}/${folder.name}")? {
+                if f.name != "_meta.yaml" { out.push("trash/${f.name}=${content(".trash/${bin.name}/${folder.name}/${f.name}")?}") }
+            }
+        }
+    }
+    std.text.join(out, " ")
+}
+
+priv fn content(id: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read("/photos/$id")?
+    if bytes.len() > 0 && bytes[0] == 0x89 { "png" } else if bytes.len() > 0 && bytes[0] == 0xff { "jpeg" } else { std.text.from_utf8_lossy(bytes).replace("photo ", "") }
+}
+
+/// The order of the categories, and what both documents say, with the heading of each.
+priv fn documents(app: phos.server.App) -> str {
+    Shared.with_mutex(app.state, { mut s => "${slugs_of(s.library)}\n${pictures(s.live)}\n${if s.draft is .Some(d) { pictures(d) } else { "no draft" }}" })
+}
+
+priv fn slugs_of(lib: phos.Library) -> str { std.text.join([c.slug.clone() for c in lib.categories], " ") }
+
+priv fn pictures(s: phos.Site) -> str {
+    let items = ""
+    for i in s.home.collections.items { items.push(i.slug) }
+    "${s.home.hero.heading}: ${std.text.join(s.home.hero.photos, " ")} | $items | ${s.galleries[0].cover} ${std.text.join(s.galleries[0].photos, " ")}"
+}
+
+/// An interrupted deletion may leave a second copy in the trash. That is untidy, but nothing is lost.
+priv fn same_photos(is: str, was: str) -> bool { is[0..(is.find(" trash/") ?? is.len())] == was[0..(was.find(" trash/") ?? was.len())] }
+
+/// Starts Phos, and says what is wrong with what it finds. It may have got as far as `from` to `to`: 0 is the state
+/// before the change, and the others are places in `after`.
+priv fn wrong(c: Change, from: u64, to: u64) -> str needs { Machine } fails { std.sys.IoError } {
+    // Before anybody can make up for it.
+    for slug in ["cars", "wedding"] {
+        if std.sys.Fs.exists("/photos/$slug")? && !std.sys.Fs.exists("/photos/$slug/_meta.yaml")? { return "the words of $slug are gone" }
+    }
+    let kept = odd_words(c) == ""
+    if !kept { for e in std.sys.Fs.list("/photos/cars")? { if e.name.starts_with("_meta.") && (std.sys.Fs.read_text("/photos/cars/${e.name}") ?? "") == odd_words(c) { kept = true } } }
+    if !kept { return "words that Phos cannot read are gone" }
+    let app = start() catch { phos.Trouble { message, .. } => return "does not start: $message" }
+    defer app.release()
+    let photos = everything(app) catch { std.sys.IoError { path, .. } => return "$path cannot be read" }
+    let texts = documents(app)
+    let ways = after(c)
+    let good = from == 0 && same_photos(photos, before(c).0) && texts == before(c).1
+    for i in std.num.max(from, 1u64)..to + 1 {
+        let whole = if i == ways.len() { photos == ways[i - 1].0 } else { same_photos(photos, ways[i - 1].0) }
+        if whole && texts == ways[i - 1].1 { good = true }
+    }
+    if !good { return "found $photos\n$texts" }
+    let again = start() catch { phos.Trouble { message, .. } => return "does not start again: $message" }
+    defer again.release()
+    if everything(again)? != photos || documents(again) != texts { return "the second start changed something" }
+    if !phos.moves.held(Shared.with_mutex(app.state, { mut s => s.journal.clone() })).is_empty() { return "a plan is left, or what it left behind" }
+    let list = std.sys.Fs.read_text("/config/moves.json") ?? ""
+    if list.contains("planned") || list.contains("decided") { return "a plan is left on disk" }
+    if std.sys.Fs.exists("/config/order.json")? { return "an order is left" }
+    if !(std.sys.Fs.list("/photos/.phos") ?? []).is_empty() { return "an unfinished upload is left" }
+    // The list of versions always has the one that visitors see at its top.
+    let top = phos.store.versions("/config").get_cloned(0) ?? phos.Version {}
+    if top.id != Shared.with_mutex(app.state, { mut s => s.live.published.clone() }) { return "the versions do not start with what is live" }
+    ""
+}
+
+priv layer Cut(change: Change): std.sim.CutSweepTarget needs { Machine } {
+    fn setup() fails { std.sys.IoError } { lay_out_for(change) catch { std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }, phos.Trouble { .. } => fail std.sys.io(.Invalid, "setup") } }
+    fn run() fails { std.sys.IoError } {
+        let app = start() catch { phos.Trouble { .. } => fail std.sys.io(.Invalid, "start") }
+        defer app.release()
+        let _far = carry(app, change) catch { phos.Trouble { .. } => fail std.sys.io(.Invalid, "run") }
+    }
+    fn verify() -> bool fails { std.sys.IoError } { wrong(change, 0, after(change).len())? == "" }
+}
+
+priv fn verdict(s: std.sim.CutSweep) -> str {
+    let (at, before) = s.first_bad()
+    if s.passed() && s.edges() > 8 { "whole" } else { "after ${s.checks()} cuts at ${s.edges()} writes: broken at $at, ${if before { "before" } else { "after" }} it" }
+}
+
+test "a power cut never tears a move apart" {
+    let s = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs, Cut(.Move) } { std.sim.sim_fs_cut_sweep()? }
+    assert verdict(s) == "whole"
+}
+
+test "a power cut never tears a deletion apart" {
+    let s = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs, Cut(.Delete) } { std.sim.sim_fs_cut_sweep()? }
+    assert verdict(s) == "whole"
+}
+
+test "a power cut never tears one of several deletions apart" {
+    let s = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs, Cut(.DeleteBoth) } { std.sim.sim_fs_cut_sweep()? }
+    assert verdict(s) == "whole"
+}
+
+test "a power cut never leaves half an order" {
+    let s = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs, Cut(.Order) } { std.sim.sim_fs_cut_sweep()? }
+    assert verdict(s) == "whole"
+}
+
+test "a power cut never tears the deletion of a category apart" {
+    let s = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs, Cut(.DeleteFolder) } { std.sim.sim_fs_cut_sweep()? }
+    assert verdict(s) == "whole"
+}
+
+test "a power cut never tears a replacement apart" {
+    let s = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs, Cut(.Replace) } { std.sim.sim_fs_cut_sweep()? }
+    assert verdict(s) == "whole"
+}
+
+test "a power cut never tears a replacement of another kind apart" {
+    let s = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs, Cut(.ReplaceWithPng) } { std.sim.sim_fs_cut_sweep()? }
+    assert verdict(s) == "whole"
+}
+
+test "a power cut never tears words apart" {
+    let s = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs, Cut(.Title) } { std.sim.sim_fs_cut_sweep()? }
+    assert s.passed() && s.edges() > 3
+}
+
+test "a power cut never takes words away that Phos cannot keep" {
+    let s = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs, Cut(.TitleOverText) } { std.sim.sim_fs_cut_sweep()? }
+    assert s.passed() && s.edges() > 3
+    let d = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs, Cut(.TitleOverDamaged) } { std.sim.sim_fs_cut_sweep()? }
+    assert d.passed() && d.edges() > 3
+}
+
+test "a power cut never tears an upload apart" {
+    let s = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs, Cut(.Upload) } { std.sim.sim_fs_cut_sweep()? }
+    assert verdict(s) == "whole"
+}
+
+test "a power cut never tears publishing apart" {
+    let s = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs, Cut(.Publish) } { std.sim.sim_fs_cut_sweep()? }
+    assert verdict(s) == "whole"
+}
+
+/// Carries out a change on a disk that starts to fail as `faults` says, and returns what is wrong then in
+/// memory or after the next start on a disk that works again. Counts the changes that were refused.
+priv fn failing(c: Change, faults: std.sim.SimFsFaults, mut refused: u64) -> str needs { Machine, std.sim.Disk } fails { std.sys.IoError, phos.Trouble } {
+    lay_out_for(c)?
+    let app = start()?
+    defer app.release()
+    std.sim.Disk.faults(faults)
+    let far = carry(app, c) catch { phos.Trouble { .. } => 0 }
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+    if far < after(c).len() { refused += 1 }
+    let (photos, texts) = if far > 0 { after(c)[far - 1].clone() } else { before(c) }
+    if documents(app) != texts { return "memory, got to $far: ${documents(app)}" }
+    let there = everything(app) catch { std.sys.IoError { path, .. } => "$path cannot be read" }
+    if !same_photos(there, photos) { return "memory, got to $far: $there" }
+    // When the disk does not even take the old order back, the next start finishes the new one.
+    let why = wrong(c, far, if c == .Order { 1 } else { far })?
+    if why == "" { "" } else { "disk, got to $far: $why" }
+}
+
+/// Lets the disk fail at every single read, write and look, one after the other.
+priv fn fails_once(changes: [Change]) needs { std.sys.Host } fails { std.sys.IoError, phos.Trouble } {
+    for c in changes {
+        let refused: u64 = 0
+        for n in 1..400u64 {
+            for what in 0..3u64 {
+                let faults = std.sim.SimFsFaults { eio_at: if what == 0 { n } else { 0 }, space: 0, meta_eio_at: if what == 1 { n } else { 0 }, read_eio_at: if what == 2 { n } else { 0 } }
+                let why = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } { failing(c, faults, mut refused)? }
+                if why != "" { std.sys.Stdio.eprintln("${after(c)[0].0}: ${["write", "look", "read"][what]} $n: $why") }
+                assert why == ""
+            }
+        }
+        assert refused > 2
+    }
+}
+
+test "a disk that fails once, anywhere, changes all or nothing when photos leave" {
+    provide { std.sys.Host } { fails_once(LEAVING)? }
+}
+
+test "a disk that fails once, anywhere, changes all or nothing when they stay" {
+    provide { std.sys.Host } { fails_once(STAYING)? }
+}
+
+test "a disk that fails once, anywhere, changes all or nothing about words and what is new" {
+    provide { std.sys.Host } {
+        fails_once(WORDS)?
+        fails_once(COMING)?
+    }
+}
+
+/// Leaves room for more and more.
+priv fn fills_up(changes: [Change]) needs { std.sys.Host } fails { std.sys.IoError, phos.Trouble } {
+    for c in changes {
+        let refused: u64 = 0
+        for n in 0..120u64 {
+            let why = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } { failing(c, std.sim.SimFsFaults { eio_at: 0, space: 1 + n * 400 }, mut refused)? }
+            if why != "" { std.sys.Stdio.eprintln("${after(c)[0].0}: room for ${n * 400}: $why") }
+            assert why == ""
+        }
+        assert refused > 0
+    }
+}
+
+test "a disk that is full changes all or nothing" {
+    provide { std.sys.Host } {
+        fills_up(LEAVING)?
+        fills_up(STAYING)?
+        fills_up(WORDS)?
+        fills_up(COMING)?
+    }
+}

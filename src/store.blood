@@ -1,0 +1,993 @@
+namespace phos.store
+
+// The documents in `CONFIG_DIR`. Every write is atomic: a crash leaves the old file or the new
+// one, never half of either.
+//
+//   site.json            what visitors see
+//   draft.json           unpublished changes, when there are any
+//   versions/<id>.json   every published site, newest kept
+//   moves.json           where photos went, see `phos.moves`
+//   order.json           the order of the categories, until it is written into the folder of each of them
+//   settings.json        private values, readable by the owner only
+//   messages.json        the contact inbox
+//   library.json         what is known about each photo, rebuilt when missing
+
+/// How many published versions stay on disk.
+pub const KEPT_VERSIONS: u64 = 50
+
+/// Everything `open` found, or made.
+pub struct Opened {
+    pub live: phos.Site
+    pub draft: Option<phos.Site>
+    /// The live site was just taken over from 1.x, and nothing but the settings is on disk yet. Once
+    /// its photos are known, `publish` makes it permanent.
+    pub imported: bool
+    /// There was no good `site.json`, and the live site is not written down yet.
+    pub unsaved: bool
+    pub journal: phos.moves.Journal
+    pub settings: phos.Settings
+    pub messages: Vec<phos.Message>
+    /// The last known library, and as of when its photos are called that. See `phos.moves`.
+    pub library: phos.Library
+    pub library_moved: i64
+    /// What was developed of photos that were not in it any more, by its keys. See `phos.server.clear_shelf`.
+    pub spare: Vec<str>
+    /// Requests that have done their work. See `phos.repeat`.
+    pub done: Vec<phos.repeat.Note>
+}
+
+/// `library.json`.
+@derive(std.Json)
+priv struct Shelf {
+    moved: i64 = 0
+    spare: Vec<str> = []
+    done: Vec<phos.repeat.Note> = []
+    library: phos.Library = phos.Library {}
+}
+
+/// Loads the documents. With no `site.json` it imports a 1.x `site.db` found in `dir`, and with
+/// neither it starts a new site. `origin` is where the site is: a 1.x site can name its pictures by it.
+pub fn open(dir: str, origin: str = "") -> Opened needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    std.sys.Fs.make_dir_all(dir) catch {
+        e => fail trouble(e, "create the config folder"),
+    }
+    let settings: phos.Settings = load<phos.Settings>(dir, "settings.json")? ?? phos.Settings {}
+    let imported = false
+    let unsaved = false
+    let live: phos.Site = match move load<phos.Site>(dir, "site.json", true)? {
+        .Some(site) => fitted("site.json", move site),
+        .None => {
+            unsaved = true
+            first_site(dir, origin, mut settings, mut imported)?
+        }
+    }
+    let draft: Option<phos.Site> = match move load<phos.Site>(dir, "draft.json", true)? {
+        .Some(site) => .Some(fitted("draft.json", move site)),
+        .None => .None,
+    }
+    let journal: phos.moves.Journal = load<phos.moves.Journal>(dir, "moves.json")? ?? phos.moves.Journal {}
+    if move behind(journal, live, draft) is .Some(why) { std.sys.Stdio.eprintln("phos: $why") }
+    journal.since = std.num.max(journal.since, reached(journal, live, draft))
+    let messages: Vec<phos.Message> = load<Vec<phos.Message>>(dir, "messages.json")? ?? []
+    let shelf: Shelf = load<Shelf>(dir, "library.json")? ?? Shelf {}
+    Opened { live, draft, imported, unsaved, journal, settings, messages, library: shelf.library.clone(), library_moved: shelf.moved, spare: shelf.spare.clone(), done: shelf.done.clone() }
+}
+
+/// How far the documents have followed, when that is further than `journal` goes: the file was lost, or an
+/// older copy was put back. 0 when nothing is missing.
+priv fn reached(journal: phos.moves.Journal, live: phos.Site, draft: Option<phos.Site>) -> i64 {
+    let known = journal.since
+    for m in journal.moves { known = std.num.max(known, m.at) }
+    let far = live.moved
+    if draft is .Some(d) { far = std.num.max(far, d.moved) }
+    if far > known { far } else { 0 }
+}
+
+priv fn behind(journal: phos.moves.Journal, live: phos.Site, draft: Option<phos.Site>) -> Option<str> {
+    if reached(journal, live, draft) == 0 { return .None }
+    .Some("moves.json does not say where photos went up to now. The site is fine, but in an earlier version a name can stand for another photo by now. Look through its photos when you go back to one.")
+}
+
+/// `site`, cleaned. Says so in the log when something in it is too long to keep.
+priv fn fitted(file: str, move site: phos.Site) -> phos.Site needs { std.sys.Stdio } {
+    let cuts: Vec<str> = []
+    let out = tidied(move site, mut cuts)
+    for why in cuts { std.sys.Stdio.eprintln("phos: $file: $why The rest of it is left out.") }
+    out
+}
+
+/// The live site when there is no readable `site.json`: the newest good version, else a 1.x site,
+/// else a new one.
+priv fn first_site(dir: str, origin: str, mut settings: phos.Settings, mut imported: bool) -> phos.Site
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    for v in versions(dir) {
+        let found: Option<phos.Site> = (try version(dir, v.id)).ok()
+        if move found is .Some(site) {
+            std.sys.Stdio.eprintln("phos: site.json is missing or damaged, so the version published at ${v.id} is live again.")
+            site.published = v.id.clone()
+            return site
+        }
+    }
+    match move phos.legacy.import(dir, origin)? {
+        .Some(old) => {
+            let site = fitted("the 1.x site", move old.site)
+            site.moved = phos.moves.OLD_NAMES
+            // Settings that already exist here are newer than anything 1.x knew.
+            if settings.smtp.host == "" && settings.smtp.user == "" && settings.smtp.to == "" {
+                settings = move old.settings
+                save_settings(dir, settings)?
+            }
+            imported = true
+            site
+        }
+        .None => clean(phos.Site {}),
+    }
+}
+
+pub fn save_draft(dir: str, site: phos.Site) needs { std.sys.Fs } fails { phos.Trouble } {
+    write(dir, "draft.json", std.json.encode_pretty(site), false)?
+}
+
+pub fn discard_draft(dir: str) needs { std.sys.Fs } fails { phos.Trouble } {
+    std.sys.Fs.remove(std.path.join(dir, "draft.json")) catch {
+        e => {
+            if !(e.kind is .NotFound) { fail trouble(e, "discard the draft") }
+        }
+    }
+}
+
+/// Saves the live site without adding a version: its words are the same, and only the places of its
+/// photos are not.
+pub fn save_live(dir: str, site: phos.Site) needs { std.sys.Fs } fails { phos.Trouble } {
+    write(dir, "site.json", std.json.encode_pretty(site), false)?
+}
+
+pub fn save_moves(dir: str, journal: phos.moves.Journal) needs { std.sys.Fs } fails { phos.Trouble } {
+    write(dir, "moves.json", std.json.encode(journal), false)?
+}
+
+/// Places of categories that are not written down in their folders yet. Each category has its own place in its own
+/// file, so a stop can come between two of them, and a folder can be away.
+@derive(std.Json)
+pub struct Places {
+    /// As of when the categories are called that. See `phos.moves`.
+    pub moved: i64 = 0
+    pub places: Vec<Place> = []
+}
+
+@derive(std.Json)
+pub struct Place {
+    pub slug: str = ""
+    pub place: f64 = 0.0
+}
+
+/// Keeps `places` until they are written down. None at all is nothing to keep.
+pub fn save_places(dir: str, places: Places) needs { std.sys.Fs } fails { phos.Trouble } {
+    if !places.places.is_empty() {
+        write(dir, "order.json", std.json.encode(places), false)?
+        return
+    }
+    std.sys.Fs.remove(std.path.join(dir, "order.json")) catch { std.sys.IoError { .. } => {} }
+}
+
+pub fn load_places(dir: str) -> Places needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    load<Places>(dir, "order.json")? ?? Places {}
+}
+
+/// Makes `site` what visitors see, as a new version. `now` is what they see until then, and `journal` says where photos
+/// went.
+///
+/// `site.json` is the moment it counts. Until then nothing has changed. After it nothing can fail any
+/// more: a version that could not be filed and a draft that could not be removed are for later. What is
+/// replaced is filed first if it was not, because after that nobody has it any more.
+pub fn publish(dir: str, journal: phos.moves.Journal, now: phos.Site, mut site: phos.Site) -> phos.Version
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    let was = now.clone()
+    let _new_id = file_live(dir, journal, mut was) catch {
+        phos.Trouble { message, .. } => fail phos.Trouble { status: 500, message: "Nothing was published, because the site as it is now would be lost: it is missing from the earlier versions. $message" },
+    }
+    let next = site.clone()
+    next.published = next_id(dir, site)
+    save_live(dir, next)?
+    site = move next
+    try { file_version(dir, site)? } catch {
+        phos.Trouble { message, .. } => std.sys.Stdio.eprintln("phos: ${UNFILED} $message"),
+    }
+    try { discard_draft(dir)? } catch {
+        phos.Trouble { message, .. } => std.sys.Stdio.eprintln("phos: the site is published, but draft.json is still there. $message"),
+    }
+    phos.Version { id: site.published.clone(), at: published_at(site) }
+}
+
+/// An id for `site` as a new version. Ids must rise even when the clock steps back, because the newest id is the newest
+/// version.
+priv fn next_id(dir: str, site: phos.Site) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let ms = std.num.max(std.sys.Clock.wall().ns / 1_000_000, (id_ms(site.published) ?? 0) + 1)
+    if versions(dir).get_view(0) is .Some(newest) { ms = std.num.max(ms, (id_ms(newest.id) ?? 0) + 1) }
+    stamp(ms)
+}
+
+/// For the owner, while `is_unfiled`.
+pub const UNFILED: str = "The site is published, but it could not be added to the earlier versions. Check that the disk has room and that Phos may write to the folder \"versions\" in its config folder. Phos tries again when you publish next and when it starts."
+
+/// What is among the versions under the id of a site.
+priv enum Filed {
+    /// The site, though photos in it may have moved since.
+    Same
+    /// Another one, because somebody changed one of the two files by hand or took it from a copy.
+    Other
+    /// Nothing that anybody can read.
+    Nothing
+}
+
+priv fn filed(dir: str, journal: phos.moves.Journal, site: phos.Site) -> Filed needs { std.sys.Fs } {
+    let there: phos.Site = version(dir, site.published) catch { phos.Trouble { .. } => return .Nothing }
+    // When nobody knows any more what the names in it mean, only the very same ones are the same.
+    if phos.moves.reaches(journal, there.moved) { let _any = phos.moves.catch_up(mut there, journal) }
+    if same(clean(move there), clean(site.clone())) { .Same } else { .Other }
+}
+
+/// Whether `live` is what a new site begins with. Nobody published that, and nobody goes back to it.
+priv fn is_new(live: phos.Site) -> bool { id_ms(live.published) is .None && same(clean(live.clone()), clean(phos.Site {})) }
+
+/// Whether nobody could go back to the live site, because it is missing from the earlier versions.
+pub fn is_unfiled(dir: str, journal: phos.moves.Journal, live: phos.Site) -> bool needs { std.sys.Fs } {
+    !is_new(live) && !(filed(dir, journal, live) is .Same)
+}
+
+/// Files the live site among the versions if it is missing there, for example because a stop came between the two.
+/// One that was put there by hand gets an id of its own, see `file_live`. True then: `site.json` does not know yet.
+pub fn file_if_missing(dir: str, journal: phos.moves.Journal, mut live: phos.Site) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let new = file_live(dir, journal, mut live) catch {
+        phos.Trouble { message, .. } => {
+            std.sys.Stdio.eprintln("phos: $message")
+            false
+        }
+    }
+    if new { std.sys.Stdio.eprintln("phos: site.json is not what was published last. Visitors see it, and it is among the earlier versions as ${live.published} now.") }
+    new
+}
+
+/// What visitors see is always the newest version. When it is another site than the one with its id, has no id, or is older
+/// than the last one, somebody has put it there by hand. It gets a new id then. Under the old one it would take the place
+/// of another site, or be among the first that make room for new ones.
+priv fn file_live(dir: str, journal: phos.moves.Journal, mut live: phos.Site) -> bool needs { std.sys.Fs, std.sys.Clock } fails { phos.Trouble } {
+    if is_new(live) { return false }
+    let last = if versions(dir).get_view(0) is .Some(newest) { newest.id.clone() } else { "" }
+    if id_ms(live.published) is .Some(_) && live.published >= last {
+        match filed(dir, journal, live) {
+            .Same => return false,
+            .Nothing => {
+                file_version(dir, live)?
+                return false
+            }
+            .Other => {}
+        }
+    }
+    // It has got one already when a stop came before anything else knew.
+    let next = phos.Site { published: last, ..live.clone() }
+    if !(filed(dir, journal, next) is .Same) {
+        next.published = next_id(dir, live)
+        file_version(dir, next)?
+    }
+    live = move next
+    true
+}
+
+/// Brings all earlier versions up to date with `next`, so that nothing needs the oldest entries of the
+/// journal any more. Fails when one cannot be read right now.
+pub fn refile_versions(dir: str, next: |mut phos.Site| -> ()) needs { std.sys.Fs } fails { phos.Trouble } {
+    for v in listed(dir)? {
+        let site = version(dir, v.id) catch {
+            // Nobody can go back to that one anyway.
+            phos.Trouble { status, .. } if status == DAMAGED => continue
+            _ => ?
+        }
+        next(mut site)
+        write(std.path.join(dir, "versions"), "${v.id}.json", std.json.encode_pretty(site), false)?
+    }
+}
+
+/// Writes `site` under the id it was published as, and drops versions beyond the limit. Something with that name that is
+/// no version is kept beside it.
+priv fn file_version(dir: str, site: phos.Site) needs { std.sys.Fs } fails { phos.Trouble } {
+    let folder = std.path.join(dir, "versions")
+    std.sys.Fs.make_dir_all(folder) catch {
+        e => fail trouble(e, "create the versions folder"),
+    }
+    let path = std.path.join(folder, "${site.published}.json")
+    let good: Result<phos.Site, phos.Trouble> = try version(dir, site.published)
+    if good is .Err(_) && (std.sys.Fs.exists(path) ?? true) {
+        let n: u64 = 1
+        while std.sys.Fs.exists(std.path.join(folder, "${site.published}.damaged-$n.json")) ?? false { n += 1 }
+        std.sys.Fs.rename(path, std.path.join(folder, "${site.published}.damaged-$n.json")) catch { e => fail trouble(e, "move a damaged version aside") }
+    }
+    write(folder, "${site.published}.json", std.json.encode_pretty(site), false)?
+    let all = versions(dir)
+    for i in KEPT_VERSIONS..std.num.max(KEPT_VERSIONS, all.len()) {
+        // An old version that will not go away is not worth a failure.
+        if all.get_view(i) is .Some(old) {
+            std.sys.Fs.remove(std.path.join(folder, "${old.id}.json")) catch { std.sys.IoError { .. } => {} }
+        }
+    }
+}
+
+/// When `site` was published, in seconds, or 0.
+pub fn published_at(site: phos.Site) -> i64 { (id_ms(site.published) ?? 0) / 1000 }
+
+/// Whether two sites say the same, whenever they were written.
+pub fn same(a: phos.Site, b: phos.Site) -> bool {
+    let twin = a.clone()
+    twin.moved = b.moved
+    twin.published = b.published.clone()
+    std.json.encode(twin) == std.json.encode(b)
+}
+
+/// Newest first, as far as they can be read.
+pub fn versions(dir: str) -> Vec<phos.Version> needs { std.sys.Fs } { listed(dir) ?? [] }
+
+/// The same, and fails when nobody can say which there are.
+pub fn listed(dir: str) -> Vec<phos.Version> needs { std.sys.Fs } fails { phos.Trouble } {
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(std.path.join(dir, "versions")) catch {
+        e => {
+            if e.kind is .NotFound { return [] }
+            fail trouble(e, "read the earlier versions")
+        }
+    }
+    let out: Vec<phos.Version> = []
+    for e in entries {
+        if !(e.kind is .File) { continue }
+        let id = e.name.strip_suffix(".json") ?? ""
+        if id_ms(id) is .Some(ms) { out.push(phos.Version { id, at: ms / 1000 }) }
+    }
+    out.sort_by { a, b => b.id.cmp(a.id) }
+    out
+}
+
+/// The status of a version that is there and cannot be used.
+pub const DAMAGED: u64 = 422
+
+pub fn version(dir: str, id: str) -> phos.Site needs { std.sys.Fs } fails { phos.Trouble } {
+    // The id comes from a URL. Anything `stamp` did not write never reaches the file system.
+    if id_ms(id) is .None { fail phos.Trouble { status: 404, message: "That version no longer exists." } }
+    let path = std.path.join(std.path.join(dir, "versions"), "$id.json")
+    let bytes: Vec<u8> = std.sys.Fs.read(path) catch {
+        e => {
+            if e.kind is .NotFound { fail phos.Trouble { status: 404, message: "That version no longer exists." } }
+            fail trouble(e, "read that version")
+        }
+    }
+    let broken = phos.Trouble { status: DAMAGED, message: "That version is damaged and cannot be restored." }
+    let site: phos.Site = std.json.decode_bytes<phos.Site>(bytes) catch { std.json.Bad => fail broken }
+    if !is_site(bytes) { fail broken }
+    site.published = id.clone()
+    clean(move site)
+}
+
+pub fn save_settings(dir: str, settings: phos.Settings) needs { std.sys.Fs } fails { phos.Trouble } {
+    write(dir, "settings.json", std.json.encode_pretty(settings), true)?
+}
+
+/// Messages hold visitors' names and addresses, so they are as private as the settings.
+pub fn save_messages(dir: str, messages: Vec<phos.Message>) needs { std.sys.Fs } fails { phos.Trouble } {
+    write(dir, "messages.json", std.json.encode(messages), true)?
+}
+
+/// `moved` is as of when the photos in it are called that. `spare` and `done` as in `Opened`.
+pub fn save_library(dir: str, library: phos.Library, moved: i64, spare: Vec<str>, done: Vec<phos.repeat.Note>) needs { std.sys.Fs } fails { phos.Trouble } {
+    // Made again from the photos when it is lost, all but `done`, which is only missed when an answer got lost just then. So it
+    // can skip the flush that the others pay for.
+    std.sys.Fs.write_atomic(std.path.join(dir, "library.json"), std.json.encode(Shelf { moved, spare: spare.clone(), done: done.clone(), library: library.clone() })) catch {
+        e => fail trouble(e, "save the photo library"),
+    }
+}
+
+/// A file operation that failed, in words the owner can act on. `doing` completes
+/// "Phos could not ...".
+pub fn trouble(e: std.sys.IoError, doing: str) -> phos.Trouble {
+    let why = match e.kind {
+        .Denied => "Permission was denied. Check the owner and the permissions of the folder.",
+        .Other(code) if code == std.os.ENOSPC => "The disk is full.",
+        .Other(code) if code == std.os.EROFS => "The folder is read-only.",
+        .NotFound => "The folder or file is missing.",
+        _ => "The system said: ${std.sys.IoKind.message(e.kind)}.",
+    }
+    phos.Trouble { status: 500, message: "Phos could not $doing. $why" }
+}
+
+/// `20261223-180512-123`, in UTC: sorts by time and is safe as a file name.
+pub fn stamp(ms: i64) -> str {
+    // Year 1970 to 2262, so the arithmetic and the four digits always fit.
+    let t = if ms < 0 { 0i64 } else if ms > 9_223_372_036_000 { 9_223_372_036_000i64 } else { ms }
+    let d = std.time.utc(std.time.Timestamp { ns: t * 1_000_000 })
+    let out = std.time.format_civil(d, "%Y%m%d-%H%M%S")
+    out.push("-")
+    std.text.push_u64_pad_start(mut out, (t % 1000).to_u64(), 3, std.text.Char(48))
+    out
+}
+
+/// The time in an id made by `stamp`, or nothing when it is not one.
+priv fn id_ms(id: str) -> Option<i64> {
+    if id.len() != 19 { return .None }
+    let b: [u8] = id
+    for i in 0..19u64 {
+        let dash = i == 8 || i == 15
+        if dash && b[i] != '-' { return .None }
+        if !dash && !std.text.is_ascii_digit(b[i]) { return .None }
+    }
+    let text = "${id[0..4]}-${id[4..6]}-${id[6..8]}T${id[9..11]}:${id[11..13]}:${id[13..15]}.${id[16..19]}Z"
+    let t: std.time.Timestamp = std.time.parse_rfc3339(text) catch { std.Malformed { .. } => return .None }
+    .Some(t.ns / 1_000_000)
+}
+
+/// Whether a document has what every site has that Phos has written. Without it `{}` would pass for a new site.
+priv fn is_site(bytes: [u8]) -> bool {
+    let doc = std.json.Value.parse_bytes(bytes) catch { _ => return false }
+    let (identity, home) = (false, false)
+    if doc is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            if keys[i] == "identity" { identity = true }
+            if keys[i] == "home" { home = true }
+        }
+    }
+    identity && home
+}
+
+/// Reads one document, which may have to be a site. A missing file is `.None`. One that does not parse, or is no site, is
+/// moved aside, never overwritten, and is `.None` too. One that cannot be read at all is a failure: treating it as
+/// missing would replace it.
+priv fn load<T: std.Json>(dir: str, name: str, site: bool = false) -> Option<T>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    let path = std.path.join(dir, name)
+    let bytes: Vec<u8> = std.sys.Fs.read(path) catch {
+        e => {
+            if e.kind is .NotFound { return .None }
+            let t = trouble(e, "read $name")
+            fail phos.Trouble { status: t.status, message: t.message }
+        }
+    }
+    let doc: Result<T, std.json.Bad> = try std.json.decode_bytes<T>(bytes)
+    let why = match move doc {
+        .Ok(x) => {
+            if !site || is_site(bytes) { return .Some(move x) }
+            "it is no site"
+        }
+        .Err(bad) => bad.format(),
+    }
+    let aside = "$name.damaged-${stamp(std.sys.Clock.wall().ns / 1_000_000)}"
+    let kept = try { std.sys.Fs.rename(path, std.path.join(dir, aside))?; "it was kept as $aside and" } catch { std.sys.IoError { .. } => "" }
+    std.sys.Stdio.eprintln("phos: $name is damaged ($why), so $kept Phos went back to the last good copy or the defaults.")
+    .None
+}
+
+priv fn write(dir: str, name: str, text: str, private: bool) needs { std.sys.Fs } fails { phos.Trouble } {
+    put_file(dir, name, text, if private { PRIVATE } else { PUBLIC }) catch {
+        e => fail trouble(e, "save $name"),
+    }
+}
+
+/// Who may read a file: everybody, or its owner only.
+pub const PUBLIC: u32 = 420 // 0644
+pub const PRIVATE: u32 = 384 // 0600
+
+/// Replaces `dir/name` in one step and flushes it, so that a power cut keeps the old or the new. `mode` is
+/// who can read it, from the moment it exists. A failure always means that the old one is still there.
+pub fn put_file(dir: str, name: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(std.path.join(dir, name), mode)?
+    let written: Result<(), std.sys.IoError> = try file.write_all(bytes)
+    if written is .Err(e) {
+        file.abort()
+        fail e
+    }
+    file.commit_durable_staged(.Ordered) catch {
+        // The new one can be in place already, when only its folder could not be flushed.
+        e => { if !e.is_published() { fail e.into_io_error() } }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cleaning
+// ---------------------------------------------------------------------------
+
+const SIGNS: [str; 3] = ["both", "logo", "name"]
+const LOGO_LOOKS: [str; 2] = ["auto", "original"]
+const MODES: [str; 3] = ["auto", "dark", "light"]
+const PALETTES: [str; 8] = ["phos", "nord", "noir", "slate", "rose-pine", "everforest", "solarized", "bone"]
+const GLASSES: [str; 3] = ["clear", "frosted", "solid"]
+const LETTERFORMS: [str; 3] = ["flared", "plain", "volume"]
+const MOTIONS: [str; 3] = ["full", "calm", "still"]
+const EFFECTS: [str; 2] = ["step-back", "still"]
+const INTENSITIES: [str; 3] = ["dramatic", "balanced", "subtle"]
+const LENGTHS: [str; 3] = ["short", "standard", "long"]
+const ATMOSPHERES: [str; 3] = ["stars", "vignette", "none"]
+/// Every kind that appears once, in the order a new site has them. Scenes come after `intro`.
+const SINGLES: [str; 6] = ["intro", "work", "collections", "services", "words", "invite"]
+const SAFE_SCHEMES: [str; 4] = ["http", "https", "mailto", "tel"]
+
+/// The longest text of each kind, in characters. Far beyond what anybody writes: they keep a page that
+/// can be shown, and nothing that is too long is ever cut without a word.
+pub const LINE: u64 = 500
+pub const PARAGRAPH: u64 = 10_000
+priv const PAGE: u64 = 200_000
+/// The longest address that Phos makes for a gallery. One that comes with a gallery may have up to `LINE`.
+priv const ADDRESS: u64 = 120
+/// Longest id of a photo: two names and the slash between them.
+priv const ID: u64 = 511
+/// Photos in one scene on one device.
+pub const MAX_LAYERS: u64 = 24
+
+/// Returns `site` with every closed-set value valid, ids unique, sections complete and numbers in
+/// range, so that nothing downstream has to check again. Called on every document that comes in.
+///
+/// Rows the owner has only just added may still be empty, so empty entries stay. Ids of photos
+/// that are not in the library stay too, because photos can come back.
+pub fn clean(move site: phos.Site) -> phos.Site {
+    let cuts: Vec<str> = []
+    tidied(move site, mut cuts)
+}
+
+/// The same, and adds a sentence to `cuts` for everything that is too long and was shortened.
+pub fn tidied(move site: phos.Site, mut cuts: Vec<str>) -> phos.Site {
+    let s: phos.Site = move site
+    s.version = 1
+    if id_ms(s.published) is .None { s.published = "" }
+    // Before anything else, because the home page names galleries by their address.
+    let _moved = settle_galleries(mut s)
+
+    line(mut s.identity.name, "The name of the site", mut cuts)
+    if s.identity.name.trim() == "" { s.identity.name = "Phos" }
+    one_of(mut s.identity.sign, SIGNS)
+    one_of(mut s.identity.logo_look, LOGO_LOOKS)
+    paragraph(mut s.identity.description, "The description of the site", mut cuts)
+    if !is_language(s.identity.language) { s.identity.language = "en" }
+    photo_id(mut s.identity.share_photo)
+
+    one_of(mut s.look.mode, MODES)
+    one_of(mut s.look.palette, PALETTES)
+    one_of(mut s.look.glass, GLASSES)
+    one_of(mut s.look.letterforms, LETTERFORMS)
+    one_of(mut s.look.motion, MOTIONS)
+
+    clean_home(mut s.home, mut cuts)
+    clean_heading(mut s.galleries_page, "the galleries page", mut cuts)
+
+    line(mut s.about.name, "The name on the About page", mut cuts)
+    line(mut s.about.email, "The email address on the About page", mut cuts)
+    paragraph(mut s.about.intro, "The introduction on the About page", mut cuts)
+    cap(mut s.about.bio, PAGE, "The biography", mut cuts)
+    photo_id(mut s.about.photo)
+    line(mut s.about.gear_heading, "The heading of the gear", mut cuts)
+    at_most(mut s.about.gear, 500, "The list of gear", "entries", mut cuts)
+    for g in mut s.about.gear { line(mut g, "An entry in the list of gear", mut cuts) }
+    line(mut s.about.invite_heading, "The invitation on the About page", mut cuts)
+    line(mut s.about.invite_button, "The button on the About page", mut cuts)
+    clean_seo(mut s.about.seo, "the About page", mut cuts)
+
+    line(mut s.contact.heading, "The heading of the contact page", mut cuts)
+    paragraph(mut s.contact.text, "The text of the contact page", mut cuts)
+    line(mut s.contact.button, "The button of the contact form", mut cuts)
+    paragraph(mut s.contact.sent, "The text after a message was sent", mut cuts)
+    clean_seo(mut s.contact.seo, "the contact page", mut cuts)
+
+    line(mut s.not_found.heading, "The heading of the page for missing addresses", mut cuts)
+    paragraph(mut s.not_found.text, "The text of the page for missing addresses", mut cuts)
+    line(mut s.not_found.button, "The button of the page for missing addresses", mut cuts)
+
+    clean_galleries(mut s.galleries, mut cuts)
+    at_most(mut s.social, 100, "The footer", "links", mut cuts)
+    for one in mut s.social {
+        line(mut one.platform, "The name of a footer link", mut cuts)
+        clean_url(mut one.url, mut cuts)
+    }
+    let taken: Set<str> = Set.new<str>()
+    for one in mut s.social { keep_id(mut one.id, mut taken) }
+    for one in mut s.social { find_id(mut one.id, "${one.platform} ${one.url}", mut taken) }
+    s
+}
+
+/// Two steps give everything in a list an id of its own. First each keeps the one it has, unless another one before it
+/// has the same.
+priv fn keep_id(mut id: str, mut taken: Set<str>) { if !is_id(id) || !taken.insert(id.clone()) { id = "" } }
+
+/// Then those that have none get one, made of what they say. So the same document always gets the same ones, and a
+/// quote from before there were ids has one and the same in the draft, in the live site and in an earlier version.
+priv fn find_id(mut id: str, says: str, mut taken: Set<str>) { if id == "" { id = unique(id_from(says), mut taken) } }
+
+priv fn clean_home(mut h: phos.Home, mut cuts: Vec<str>) {
+    clean_seo(mut h.seo, "the home page", mut cuts)
+    line(mut h.hero.heading, "The heading of the first screen", mut cuts)
+    paragraph(mut h.hero.text, "The text of the first screen", mut cuts)
+    line(mut h.hero.primary, "The first button of the first screen", mut cuts)
+    line(mut h.hero.secondary, "The second button of the first screen", mut cuts)
+    clean_ids(mut h.hero.photos, 500, "The first screen", mut cuts)
+    one_of(mut h.hero.effect, EFFECTS)
+    h.hero.dim = within(h.hero.dim, 0.0, 1.0, 0.35)
+    paragraph(mut h.intro, "The opening text", mut cuts)
+
+    line(mut h.work.heading, "The heading of the selected work", mut cuts)
+    paragraph(mut h.work.text, "The text of the selected work", mut cuts)
+    clean_ids(mut h.work.photos, 1_000, "The selected work", mut cuts)
+
+    line(mut h.collections.heading, "The heading of the collections", mut cuts)
+    at_most(mut h.collections.items, 500, "The list of collections", "entries", mut cuts)
+    for item in mut h.collections.items {
+        if item.kind != "gallery" { item.kind = "category" }
+        if item.slug.len() > ID { item.slug = "" }
+        line(mut item.title, "The title of a collection", mut cuts)
+        paragraph(mut item.text, "The text of a collection", mut cuts)
+    }
+    clean_heading(mut h.services, "the services", mut cuts)
+    line(mut h.words.heading, "The heading of the quotes", mut cuts)
+    at_most(mut h.words.items, 500, "The home page", "quotes", mut cuts)
+    for q in mut h.words.items {
+        paragraph(mut q.quote, "A quote", mut cuts)
+        line(mut q.author, "The author of a quote", mut cuts)
+        line(mut q.role, "The line under the author of a quote", mut cuts)
+        photo_id(mut q.photo)
+    }
+    let taken: Set<str> = Set.new<str>()
+    for q in mut h.words.items { keep_id(mut q.id, mut taken) }
+    for q in mut h.words.items { find_id(mut q.id, "${q.quote} ${q.author} ${q.role} ${q.photo}", mut taken) }
+    line(mut h.invite.heading, "The heading of the invitation", mut cuts)
+    paragraph(mut h.invite.text, "The text of the invitation", mut cuts)
+    line(mut h.invite.button, "The button of the invitation", mut cuts)
+    photo_id(mut h.invite.photo)
+
+    let sections = std.mem.take(mut h.sections)
+    // A document without sections is a new site: nobody can get here by switching things off.
+    if sections.is_empty() && h.scenes.is_empty() { h.scenes.push(starter_scene()) }
+    clean_scenes(mut h.scenes, mut cuts)
+    h.sections = arrange(move sections, h.scenes)
+}
+
+/// The scene of a new site: the standard composition, waiting for photos.
+priv fn starter_scene() -> phos.Scene {
+    let s = phos.Scene { id: "scene-1" }
+    for i in 0..6u64 { s.mobile.push(default_layer(false, i)) }
+    for i in 0..7u64 { s.desktop.push(default_layer(true, i)) }
+    s
+}
+
+priv fn clean_scenes(mut scenes: Vec<phos.Scene>, mut cuts: Vec<str>) {
+    at_most(mut scenes, 50, "The home page", "scenes", mut cuts)
+    let taken: Set<str> = Set.new<str>()
+    for k in SINGLES { let _ = taken.insert(k.clone()) }
+    for s in mut scenes {
+        // Used in ids, class names and addresses, so only a slug will do.
+        let want = phos.library.slugify(s.id)
+        s.id = unique(if want == "" { "scene-1" } else { want }, mut taken)
+        line(mut s.name, "The name of a scene", mut cuts)
+        line(mut s.caption, "The caption of a scene", mut cuts)
+        paragraph(mut s.text, "The text of a scene", mut cuts)
+        one_of(mut s.intensity, INTENSITIES)
+        one_of(mut s.length, LENGTHS)
+        one_of(mut s.atmosphere, ATMOSPHERES)
+        at_most(mut s.mobile, MAX_LAYERS, "A scene on phones", "photos", mut cuts)
+        at_most(mut s.desktop, MAX_LAYERS, "A scene on large screens", "photos", mut cuts)
+        clean_layers(mut s.mobile)
+        clean_layers(mut s.desktop)
+    }
+}
+
+/// Every single kind once and every scene once, keeping the order that is there.
+priv fn arrange(move given: Vec<phos.Section>, scenes: Vec<phos.Scene>) -> Vec<phos.Section> {
+    let out: Vec<phos.Section> = []
+    if given.is_empty() {
+        for k in SINGLES {
+            let off = k == "intro" || k == "services" || k == "words"
+            out.push(phos.Section { id: k.clone(), kind: k.clone(), enabled: !off })
+            if k == "intro" {
+                for s in scenes { out.push(phos.Section { id: s.id.clone(), kind: "scene", enabled: true }) }
+            }
+        }
+        return out
+    }
+    let seen: Set<str> = Set.new<str>()
+    for g in given {
+        let id = if g.kind == "scene" { phos.library.slugify(g.id) } else { g.kind.clone() }
+        let real = if g.kind == "scene" { has_scene(scenes, id) } else { among(SINGLES, g.kind) }
+        if !real || !seen.insert(id.clone()) { continue }
+        out.push(phos.Section { id, kind: g.kind.clone(), enabled: g.enabled })
+    }
+    for s in scenes {
+        if seen.insert(s.id.clone()) { out.push(phos.Section { id: s.id.clone(), kind: "scene", enabled: false }) }
+    }
+    for k in SINGLES {
+        if seen.insert(k.clone()) { out.push(phos.Section { id: k.clone(), kind: k.clone(), enabled: false }) }
+    }
+    out
+}
+
+priv fn has_scene(scenes: Vec<phos.Scene>, id: str) -> bool {
+    for s in scenes {
+        if s.id == id { return true }
+    }
+    false
+}
+
+priv fn clean_layers(mut layers: Vec<phos.Layer>) {
+    for l in mut layers { clean_layer(mut l) }
+    let taken: Set<str> = Set.new<str>()
+    for l in mut layers { keep_id(mut l.id, mut taken) }
+    for l in mut layers { find_id(mut l.id, "${l.photo} ${l.x} ${l.y} ${l.w} ${l.h} ${l.z}", mut taken) }
+}
+
+priv fn clean_layer(mut l: phos.Layer) {
+    photo_id(mut l.photo)
+    // 1.x hid a photo by giving it no size.
+    if l.w == 0.0 && l.h == 0.0 {
+        l.hidden = true
+        l.w = 30.0
+        l.h = 30.0
+    }
+    l.x = within(l.x, -50.0, 50.0, 0.0)
+    l.y = within(l.y, -60.0, 60.0, 0.0)
+    l.w = within(l.w, 10.0, 100.0, 30.0)
+    l.h = within(l.h, 8.0, 100.0, 30.0)
+    l.z = within(l.z, 0.0, 100.0, 10.0)
+    l.radius = within(l.radius, 0.0, 100.0, 0.0)
+    l.crop_x = within(l.crop_x, 0.0, 100.0, 50.0)
+    l.crop_y = within(l.crop_y, 0.0, 100.0, 50.0)
+    l.crop_zoom = within(l.crop_zoom, 1.0, 3.0, 1.0)
+}
+
+/// Where the `i`th photo of a scene stands until the owner moves it. Repeats after the seventh.
+pub fn default_layer(desktop: bool, i: u64) -> phos.Layer {
+    if desktop {
+        return match i % 7 {
+            0 => place(-1.5, 4.0, 30.0, 22.5, 30.0),
+            1 => place(5.0, -23.0, 42.0, 27.0, 20.0),
+            2 => place(-32.0, -9.5, 24.0, 49.5, 10.0),
+            3 => place(32.0, 4.0, 30.0, 22.5, 30.0),
+            4 => place(5.0, 31.0, 24.0, 27.0, 20.0),
+            5 => place(-29.0, 28.75, 36.0, 22.5, 10.0),
+            _ => place(29.0, 24.25, 18.0, 13.5, 40.0),
+        }
+    }
+    match i % 7 {
+        0 => place(-22.0, -28.0, 44.0, 22.0, 20.0),
+        1 => place(20.0, -16.0, 40.0, 20.0, 10.0),
+        2 => place(-26.0, -6.0, 46.0, 24.0, 30.0),
+        3 => place(22.0, 6.0, 42.0, 22.0, 20.0),
+        4 => place(-20.0, 16.0, 44.0, 22.0, 10.0),
+        5 => place(18.0, 28.0, 40.0, 20.0, 30.0),
+        // The seventh is a small accent that only larger screens have room for.
+        _ => phos.Layer { x: 0.0, y: 0.0, w: 30.0, h: 30.0, z: 0.0, hidden: true },
+    }
+}
+
+priv fn place(x: f64, y: f64, w: f64, h: f64, z: f64) -> phos.Layer { phos.Layer { x, y, w, h, z } }
+
+/// A gallery that could not stay at its address.
+pub struct Readdressed {
+    pub name: str
+    /// Empty when it had none.
+    pub old: str
+    pub new: str
+}
+
+/// Gives every gallery an address of its own, and an id where it has none. An address that is one stays,
+/// however it came about, because there are links to it. Where one has to change, what names the gallery by it
+/// follows. Returns what changed.
+pub fn settle_galleries(mut site: phos.Site) -> Vec<Readdressed> {
+    let taken: Set<str> = Set.new<str>()
+    let ids: Set<str> = Set.new<str>()
+    let homeless: Vec<bool> = []
+    // First those that have one, or a gallery without could take it from them.
+    for g in mut site.galleries {
+        homeless.push(!is_address(g.slug) || !taken.insert(g.slug.clone()))
+        if !is_id(g.id) || !ids.insert(g.id.clone()) { g.id = "" }
+    }
+    let out: Vec<Readdressed> = []
+    let now: Map<str, str> = Map.new()
+    let i: u64 = 0
+    for g in mut site.galleries {
+        // What the id is made of, so that the same document always gets the same ones.
+        let from = g.slug.clone()
+        if homeless[i] {
+            let old = g.slug.clone()
+            g.slug = unique(address_for(if old == "" { g.name } else { old }), mut taken)
+            // Of two at the same address, the first one is meant.
+            if !taken.contains(old) && now.get_view(old) is .None { now.insert(old.clone(), g.slug.clone()) }
+            if old == "" || taken.contains(old) { from = g.slug.clone() }
+            out.push(Readdressed { name: g.name.clone(), old, new: g.slug.clone() })
+        }
+        if g.id == "" { g.id = unique(id_from(from), mut ids) }
+        i += 1
+    }
+    for one in mut site.home.collections.items {
+        if one.kind == "gallery" && now.get_cloned(one.slug) is .Some(new) { one.slug = new }
+    }
+    out
+}
+
+/// Whether a gallery can be at `s`: `a` to `z`, digits and single dashes, and no dash at an end.
+pub fn is_address(s: str) -> bool {
+    if s == "" || s.len() > LINE || s.starts_with("-") || s.ends_with("-") || s.contains("--") { return false }
+    let b: [u8] = s
+    for c in b {
+        if !(c >= 'a' && c <= 'z') && !std.text.is_ascii_digit(c) && c != '-' { return false }
+    }
+    true
+}
+
+/// The address that a new gallery called `name` would like to have.
+priv fn address_for(name: str) -> str {
+    let want = shortened(phos.library.slugify(name), ADDRESS)
+    if want == "" { "gallery" } else { want }
+}
+
+/// The first `most` letters of a slug, without a dash at the end.
+priv fn shortened(slug: str, most: u64) -> str {
+    if slug.len() <= most { slug.clone() } else { slug[0..most].clone().trim_matches("-") }
+}
+
+priv fn id_from(what: str) -> str {
+    let b: [u8] = what
+    std.text.to_hex(std.hash.blake3(b).to_vec())[0..32].clone()
+}
+
+/// Whoever makes a gallery, a quote, a link or a layer chooses its id, and has to find it again by that. So nearly
+/// anything will do.
+priv fn is_id(s: str) -> bool {
+    if s == "" || s.len() > 100 { return false }
+    let b: [u8] = s
+    for c in b { if c <= 32 || c == 127 { return false } }
+    true
+}
+
+/// Where the gallery is now that came here from `old`, an address that it could not keep. An address that is
+/// one leads nowhere else: when its gallery has another one, the owner wanted that. For the same reason an
+/// unlisted gallery is only found under the address that anybody could work out from the old one.
+pub fn now_at(site: phos.Site, old: str) -> Option<str> {
+    if old == "" || is_address(old) { return .None }
+    let id = id_from(old)
+    for g in site.galleries {
+        if g.id == id && (!g.unlisted || g.slug == address_for(old)) { return .Some(g.slug.clone()) }
+    }
+    .None
+}
+
+priv fn clean_galleries(mut galleries: Vec<phos.Gallery>, mut cuts: Vec<str>) {
+    at_most(mut galleries, 2_000, "The site", "galleries", mut cuts)
+    for g in mut galleries {
+        line(mut g.name, "The name of a gallery", mut cuts)
+        paragraph(mut g.description, "The description of a gallery", mut cuts)
+        photo_id(mut g.cover)
+        clean_ids(mut g.photos, 20_000, "A gallery", mut cuts)
+    }
+}
+
+priv fn clean_heading(mut h: phos.Heading, where: str, mut cuts: Vec<str>) {
+    line(mut h.heading, "The heading of $where", mut cuts)
+    paragraph(mut h.text, "The text of $where", mut cuts)
+    clean_seo(mut h.seo, where, mut cuts)
+}
+
+priv fn clean_seo(mut s: phos.Seo, where: str, mut cuts: Vec<str>) {
+    line(mut s.title, "The title of $where in search results", mut cuts)
+    paragraph(mut s.description, "The description of $where in search results", mut cuts)
+    photo_id(mut s.photo)
+}
+
+/// Photo ids without blanks or repeats.
+priv fn clean_ids(mut ids: Vec<str>, most: u64, where: str, mut cuts: Vec<str>) {
+    let seen: Set<str> = Set.new<str>()
+    for id in mut ids { photo_id(mut id) }
+    ids.retain { id => id != "" && seen.insert(id.clone()) }
+    at_most(mut ids, most, where, "photos", mut cuts)
+}
+
+/// Nothing on a disk has a longer name than this, so a longer id is not one of a photo.
+priv fn photo_id(mut id: str) { if id.len() > ID { id = "" } }
+
+/// Empties an address that would run something instead of opening something.
+priv fn clean_url(mut url: str, mut cuts: Vec<str>) {
+    cap(mut url, 2_000, "The address of a footer link", mut cuts)
+    let t = url.trim()
+    let colon = t.find(":") catch { NotFound => return }
+    let scheme = t[0..colon].lower()
+    // `example.com:8080` and `/path:x` have no scheme.
+    if scheme.contains("/") || scheme.contains(".") || scheme.contains("?") || scheme.contains("#") { return }
+    if !among(SAFE_SCHEMES, scheme) { url = "" }
+}
+
+/// `want`, or `want-2` and so on when that is taken, no longer than an address may be. Whatever it returns
+/// is taken from then on.
+priv fn unique(want: str, mut taken: Set<str>) -> str {
+    if taken.insert(want.clone()) { return want.clone() }
+    // `scene-1` becomes `scene-2`, not `scene-1-2`.
+    let stem = want.clone()
+    let n: u64 = 2
+    let dash = std.text.rfind(want, "-") ?? want.len()
+    if dash < want.len() && want.len() - dash < 6 {
+        let tail = std.num.parse_u64(want[dash + 1..want.len()]) ?? 0
+        if tail > 0 {
+            stem = "${want[0..dash]}"
+            n = tail + 1
+        }
+    }
+    loop {
+        let next = "${shortened(stem, ADDRESS - "-$n".len())}-$n"
+        if taken.insert(next.clone()) { return next }
+        n += 1
+    }
+}
+
+/// The first allowed value stands in for anything else.
+priv fn one_of(mut value: str, allowed: [str]) {
+    if !among(allowed, value) { value = allowed[0].clone() }
+}
+
+priv fn among(all: [str], x: str) -> bool {
+    for a in all {
+        if a == x { return true }
+    }
+    false
+}
+
+priv fn within(x: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
+    if !x.is_finite() { return fallback }
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+priv fn is_language(s: str) -> bool {
+    if s.len() < 2 || s.len() > 35 || s.starts_with("-") || s.ends_with("-") { return false }
+    let b: [u8] = s
+    for c in b {
+        if !std.text.is_ascii_alnum(c) && c != '-' { return false }
+    }
+    true
+}
+
+priv fn line(mut s: str, what: str, mut cuts: Vec<str>) { cap(mut s, LINE, what, mut cuts) }
+
+priv fn paragraph(mut s: str, what: str, mut cuts: Vec<str>) { cap(mut s, PARAGRAPH, what, mut cuts) }
+
+/// Keeps the first `most` entries, and says so when there were more.
+priv fn at_most<T>(mut list: Vec<T>, most: u64, where: str, things: str, mut cuts: Vec<str>) {
+    if list.len() <= most { return }
+    list.truncate(most)
+    cuts.push("$where has more than ${thousands(most)} $things.")
+}
+
+/// At most `most` characters, and no control characters but tabs and new lines.
+priv fn cap(mut s: str, most: u64, what: str, mut cuts: Vec<str>) {
+    let b: [u8] = s
+    let odd = false
+    for c in b {
+        if (c < 32 && c != '\n' && c != '\t') || c == 127 { odd = true }
+    }
+    // Never more characters than bytes, so this decides nearly always without counting.
+    let long = b.len() > most && is_longer(s, most)
+    if !odd && !long { return }
+    let out = ""
+    let n: u64 = 0
+    for c in s.chars() {
+        if (c < 32 && c != '\n' && c != '\t') || c == 127 { continue }
+        if n == most { break }
+        n += 1
+        std.text.push_scalar(mut out, c)
+    }
+    s = out
+    if long { cuts.push("$what is longer than ${thousands(most)} characters.") }
+}
+
+/// Whether `s` has more than `most` characters.
+pub fn is_longer(s: str, most: u64) -> bool {
+    if s.len() <= most { return false }
+    let n: u64 = 0
+    for _c in s.chars() {
+        n += 1
+        if n > most { return true }
+    }
+    false
+}
+
+/// `12345` as `12,345`.
+pub fn thousands(n: u64) -> str {
+    if n < 1_000 { return "$n" }
+    let out = "${thousands(n / 1_000)},"
+    std.text.push_u64_pad_start(mut out, n % 1_000, 3, std.text.Char(48))
+    out
+}

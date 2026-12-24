@@ -1,0 +1,662 @@
+namespace phos.store
+
+priv fn site_named(name: str) -> phos.Site {
+    let s = clean(phos.Site {})
+    s.identity.name = name.clone()
+    s
+}
+
+/// Publishes a site of that name.
+priv fn release(dir: str, name: str) -> phos.Version needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { phos.Trouble } {
+    let s = site_named(name)
+    let o = open(dir)?
+    publish(dir, o.journal, o.live, mut s)?
+}
+
+priv fn names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? { out.push(e.name.clone()) }
+    out
+}
+
+priv fn kinds(s: phos.Site) -> str {
+    let out = ""
+    for x in s.home.sections { out.push(if x.enabled { "${x.id}+ " } else { "${x.id}- " }) }
+    out.trim()
+}
+
+test "a new folder gets a new site, and the next start finds the same one" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = std.path.join(t.path(), "config")
+        let first = open(dir)?
+        assert first.live.identity.name == "Phos"
+        assert first.draft is .None
+        assert kinds(first.live) == "intro- scene-1+ work+ collections+ services- words- invite+"
+        assert first.live.home.scenes.len() == 1
+        assert first.live.home.scenes[0].desktop.len() == 7
+        assert first.live.home.scenes[0].mobile.len() == 6
+        assert first.live.home.scenes[0].desktop[0].photo == ""
+        assert versions(dir).is_empty()
+        let again = open(dir)?
+        assert std.json.encode(again.live) == std.json.encode(first.live)
+    }
+}
+
+test "draft, publish, versions and restore" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let _ = open(dir)?
+        save_draft(dir, site_named("Draft"))?
+        let o = open(dir)?
+        assert o.live.identity.name == "Phos"
+        assert o.draft is .Some(d) && d.identity.name == "Draft"
+        let one = release(dir, "One")?
+        let two = release(dir, "Two")?
+        assert two.id > one.id
+        assert one.at > 1_700_000_000
+        assert !std.sys.Fs.exists(std.path.join(dir, "draft.json"))?
+        let all = versions(dir)
+        assert all.len() == 2
+        assert all[0].id == two.id
+        assert all[1].at == one.at
+        assert version(dir, one.id)?.identity.name == "One"
+        assert open(dir)?.live.identity.name == "Two" && open(dir)?.live.published == two.id
+        assert published_at(open(dir)?.live) == two.at
+        save_draft(dir, site_named("Gone"))?
+        discard_draft(dir)?
+        discard_draft(dir)?
+        assert open(dir)?.draft is .None
+    }
+}
+
+test "version ids from a URL never leave the versions folder" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let _ = open(dir)?
+        for id in ["", "..", "../site", "20261223-180512-123", "2026122/-180512-123", "99999999-999999-999", "ééééééééé1"] {
+            let r: Result<phos.Site, phos.Trouble> = try version(dir, id)
+            assert r is .Err(e) && e.status == 404
+        }
+    }
+}
+
+test "only the newest fifty versions stay" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let site = site_named("Many")
+        let last = ""
+        for _ in 0..54u64 {
+            let now = site.clone()
+            last = publish(dir, phos.moves.Journal {}, now, mut site)?.id
+        }
+        let all = versions(dir)
+        assert all.len() == KEPT_VERSIONS
+        assert all[0].id == last
+    }
+}
+
+test "publishing counts from the moment site.json is written" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        // No room for a version: a file stands where their folder should be.
+        let _new = open(dir)?
+        std.sys.write_text(std.path.join(dir, "versions"), "in the way")?
+        save_draft(dir, site_named("One"))?
+        let one = release(dir, "One")?
+        let none = phos.moves.Journal {}
+        assert versions(dir).is_empty() && is_unfiled(dir, none, open(dir)?.live)
+        assert !std.sys.Fs.exists(std.path.join(dir, "draft.json"))?
+        // Nobody else has that one, so nothing takes its place until it is filed.
+        save_draft(dir, site_named("Two"))?
+        let refused: Result<phos.Version, phos.Trouble> = try release(dir, "Two")
+        assert refused is .Err(e) && e.message.starts_with("Nothing was published")
+        assert open(dir)?.live.identity.name == "One" && std.sys.Fs.exists(std.path.join(dir, "draft.json"))?
+        std.sys.Fs.remove(std.path.join(dir, "versions"))?
+        let two = release(dir, "Two")?
+        assert two.id > one.id && versions(dir).len() == 2 && version(dir, one.id)?.identity.name == "One"
+        // The next start files what is missing, once.
+        std.sys.Fs.remove(std.path.join(dir, "versions/${two.id}.json"))?
+        let live = open(dir)?.live.clone()
+        assert !file_if_missing(dir, none, mut live) && !file_if_missing(dir, none, mut live) && live.published == two.id
+        assert versions(dir).len() == 2 && versions(dir)[0].id == two.id && version(dir, two.id)?.identity.name == "Two"
+
+        // And when site.json cannot be written, nothing has happened at all.
+        std.sys.Fs.remove(std.path.join(dir, "site.json"))?
+        std.sys.Fs.make_dir_all(std.path.join(dir, "site.json/x"))?
+        save_draft(dir, site_named("Three"))?
+        let s = site_named("Three")
+        let before = std.json.encode(s)
+        let r: Result<phos.Version, phos.Trouble> = try publish(dir, none, live, mut s)
+        assert r is .Err(_) && std.json.encode(s) == before
+        assert versions(dir).len() == 2 && std.sys.Fs.exists(std.path.join(dir, "draft.json"))?
+    }
+}
+
+test "a journal that is gone does not pass for one in which nothing happened" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let site = site_named("A")
+        site.moved = 500
+        save_live(dir, site)?
+        // Missing, then an older copy, then the right one, then damaged.
+        assert open(dir)?.journal.since == 500
+        let j = phos.moves.Journal { moves: [phos.moves.Move { at: 400, from: "a/1.jpg", to: "b/1.jpg", step: "done" }] }
+        save_moves(dir, j)?
+        assert open(dir)?.journal.since == 500 && open(dir)?.journal.moves.len() == 1
+        j.moves[0].at = 500
+        save_moves(dir, j)?
+        assert open(dir)?.journal.since == 0
+        std.sys.write_text(std.path.join(dir, "moves.json"), "[")?
+        assert open(dir)?.journal.since == 500 && open(dir)?.journal.moves.is_empty()
+    }
+}
+
+test "a version that is damaged is noticed, kept aside and written again" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let one = release(dir, "One")?
+        let (live, none) = (open(dir)?.live, phos.moves.Journal {})
+        let file = std.path.join(dir, "versions/${one.id}.json")
+        assert !is_unfiled(dir, none, live)
+        // What Phos has written is never without the parts that every site has.
+        for (i, text) in [(1u64, "{ half"), (2, "{}"), (3, "[]"), (4, "{\"home\":{}}")] {
+            std.sys.write_text(file, text)?
+            assert is_unfiled(dir, none, live) && status_of(try version(dir, one.id)) == DAMAGED
+            assert !file_if_missing(dir, none, mut live) && live.published == one.id
+            assert !is_unfiled(dir, none, live) && version(dir, one.id)?.identity.name == "One" && versions(dir).len() == 1
+            assert std.sys.Fs.read_text(std.path.join(dir, "versions/${one.id}.damaged-$i.json"))? == text
+        }
+        // Nor does anything else in its place hide it, and publishing does not go on without it.
+        std.sys.Fs.remove(file)?
+        std.sys.Fs.make_dir_all(file)?
+        let next = live.clone()
+        next.identity.name = "Two"
+        let _version = publish(dir, none, live, mut next)?
+        assert version(dir, one.id)?.identity.name == "One" && versions(dir).len() == 2
+        assert std.sys.Fs.exists(std.path.join(dir, "versions/${one.id}.damaged-5.json"))?
+    }
+}
+
+priv fn status_of(move r: Result<phos.Site, phos.Trouble>) -> u64 { if move r is .Err(why) { why.status } else { 200 } }
+
+/// What the versions say, newest first.
+priv fn filed_names(dir: str) -> str needs { std.sys.Fs } fails { phos.Trouble } {
+    let out: Vec<str> = []
+    for v in versions(dir) { out.push(version(dir, v.id)?.identity.name.clone()) }
+    std.text.join(out, " ")
+}
+
+test "another site under the id of the live one is kept, and so is the live one" {
+    provide { std.sys.Host } {
+        for by_hand in [false, true] {
+            let t = std.r#test.TempDir.with_prefix("phos-store")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let (dir, none) = (t.path(), phos.moves.Journal {})
+            let one = release(dir, "One")?
+            // Somebody changes one of the two files.
+            let name = if by_hand { "site.json" } else { "versions/${one.id}.json" }
+            let text = std.sys.Fs.read_text(std.path.join(dir, name))?
+            std.sys.write_text(std.path.join(dir, name), text.replace("\"One\"", "\"Other\""))?
+            let (seen, filed) = if by_hand { ("Other", "One") } else { ("One", "Other") }
+            let live = open(dir)?.live
+            assert live.identity.name == seen && live.published == one.id && is_unfiled(dir, none, live)
+            let before = live.clone()
+            assert file_if_missing(dir, none, mut live) && live.published > one.id && !is_unfiled(dir, none, live)
+            assert filed_names(dir)? == "$seen $filed" && versions(dir)[0].id == live.published
+            // It stays at that, also when a stop came before site.json said so.
+            assert !file_if_missing(dir, none, mut live) && file_if_missing(dir, none, mut before) && before.published == live.published
+            assert versions(dir).len() == 2
+            // And publishing alone would do.
+            std.sys.Fs.remove(std.path.join(dir, "versions/${live.published}.json"))?
+            assert release(dir, "Two")?.id > live.published && filed_names(dir)? == "Two $seen $filed"
+        }
+    }
+}
+
+test "a live site that was put there by hand is still there after publishing" {
+    let none = phos.moves.Journal {}
+    // It is older than all that are kept, or says no time that there is. The newer ones have the same id every time.
+    for published in ["20200101-120000-000", "", "yesterday", "20261332-999999-999"] {
+        for newer in [0u64, 1, KEPT_VERSIONS - 1, KEPT_VERSIONS + 1] {
+            provide { std.sys.Host } {
+                let t = std.r#test.TempDir.with_prefix("phos-store")?
+                defer std.r#test.TempDir.close_quiet(move t)
+                let dir = t.path()
+                std.sys.Fs.make_dir_all(std.path.join(dir, "versions"))?
+                for i in 0..newer {
+                    let two = "${if i < 10 { "0" } else { "" }}$i"
+                    std.sys.write_text(std.path.join(dir, "versions/20210101-1200$two-000.json"), std.json.encode(site_named("Newer")))?
+                }
+                let site = site_named("By hand")
+                site.published = published.clone()
+                save_live(dir, site)?
+                let live = open(dir)?.live
+                let fine = published.starts_with("2020") && newer == 0
+                assert is_unfiled(dir, none, live) && file_if_missing(dir, none, mut live) == !fine
+                assert versions(dir)[0].id == live.published && filed_names(dir)?.starts_with("By hand") && !is_unfiled(dir, none, live)
+                assert !file_if_missing(dir, none, mut live)
+                save_live(dir, live)?
+                let _next = release(dir, "Next")?
+                assert filed_names(dir)?.starts_with(if newer == 0 { "Next By hand" } else { "Next By hand Newer" })
+            }
+        }
+    }
+    // An older version that somebody has copied over it is one more, or the next to be published would push it out.
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let one = release(dir, "One")?
+        let _two = release(dir, "Two")?
+        std.sys.write_text(std.path.join(dir, "site.json"), std.sys.Fs.read_text(std.path.join(dir, "versions/${one.id}.json"))?)?
+        let live = open(dir)?.live
+        assert file_if_missing(dir, none, mut live) && filed_names(dir)? == "One Two One"
+        // What a new site begins with is none that anybody goes back to.
+        let fresh = clean(phos.Site {})
+        assert !is_unfiled(dir, none, fresh) && !file_if_missing(dir, none, mut fresh) && fresh.published == ""
+    }
+}
+
+test "photos that have moved since make no other site of the live one" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let s = site_named("One")
+        s.home.hero.photos = ["a/1.jpg", "a/2.jpg"]
+        s.home.collections.items = [phos.CollectionItem { slug: "a" }, phos.CollectionItem { slug: "b" }]
+        let _one = publish(dir, phos.moves.Journal {}, phos.Site {}, mut s)?
+        let j = phos.moves.Journal { moves: [
+            phos.moves.Move { at: 100, from: "a/1.jpg", to: "b/1.jpg", step: "done" }, phos.moves.Move { at: 200, from: "a/", to: "", step: "done" },
+        ] }
+        let _moved = phos.moves.catch_up(mut s, j)
+        assert s.home.hero.photos == ["b/1.jpg"] && s.home.collections.items.len() == 1 && !is_unfiled(dir, j, s)
+        s.home.hero.photos = ["b/2.jpg"]
+        assert is_unfiled(dir, j, s)
+        // Without the list nobody can say, so it is kept as another one, and once is enough.
+        let without = phos.moves.Journal { since: 200 }
+        assert file_if_missing(dir, without, mut s) && !file_if_missing(dir, without, mut s) && !is_unfiled(dir, without, s)
+        assert versions(dir).len() == 2 && version(dir, s.published)?.home.hero.photos == ["b/2.jpg"]
+    }
+}
+
+test "two sites are the same whenever they were written" {
+    let a = site_named("A")
+    let b = a.clone()
+    b.moved = 7
+    b.published = "20261223-180512-123"
+    assert same(a, b) && same(b, a)
+    b.home.hero.dim = 0.4
+    assert !same(a, b)
+}
+
+test "a damaged site is kept aside and the newest good version takes over" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let older = release(dir, "Older")?
+        let bad = release(dir, "Newest")?
+        std.sys.write_text(std.path.join(dir, "versions/${bad.id}.json"), "{ half")?
+        std.sys.write_text(std.path.join(dir, "site.json"), "{\"identity\": null")?
+        std.sys.write_text(std.path.join(dir, "draft.json"), "[]")?
+        std.sys.write_text(std.path.join(dir, "messages.json"), "oops")?
+        let o = open(dir)?
+        assert o.live.identity.name == "Older" && o.live.published == older.id
+        assert o.draft is .None
+        assert o.messages.is_empty()
+        let kept: u64 = 0
+        for n in names(dir)? {
+            if n.contains(".damaged-") { kept += 1 }
+            if n.starts_with("site.json.damaged-") {
+                assert std.sys.Fs.read_text(std.path.join(dir, n))? == "{\"identity\": null"
+            }
+        }
+        assert kept == 3
+        assert open(dir)?.live.identity.name == "Older"
+    }
+}
+
+test "a damaged site with no versions falls back to a new site" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        std.sys.write_text(std.path.join(dir, "site.json"), "")?
+        assert open(dir)?.live.home.sections.len() == 7
+    }
+}
+
+test "something that is no site does not empty the live one or the draft" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let one = release(dir, "One")?
+        let two = release(dir, "Two")?
+        for name in ["site.json", "draft.json", "versions/${two.id}.json"] { std.sys.write_text(std.path.join(dir, name), "{}")? }
+        let o = open(dir)?
+        assert o.live.identity.name == "One" && o.live.published == one.id && o.draft is .None && o.unsaved
+        let kept: Vec<str> = []
+        for n in names(dir)? { if n.contains(".damaged-") { kept.push(std.sys.Fs.read_text(std.path.join(dir, n))?) } }
+        assert kept == ["{}", "{}"]
+    }
+}
+
+test "a document that cannot be read is a failure, not a new site" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        std.sys.Fs.make_dir_all(std.path.join(dir, "site.json"))?
+        let r: Result<Opened, phos.Trouble> = try open(dir)
+        assert r is .Err(e) && e.message.contains("read site.json")
+        assert std.sys.Fs.exists(std.path.join(dir, "site.json"))?
+    }
+}
+
+test "settings and messages are readable by their owner only and survive a round trip" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        let s = phos.Settings {}
+        s.smtp.host = "mail.example.com"
+        s.smtp.pass = "p\"w $$ ü"
+        save_settings(dir, s)?
+        save_settings(dir, s)?
+        save_messages(dir, [phos.Message { id: "a", at: 5, text: "Hi\nthere" }])?
+        let mode = std.sys.Fs.stat(std.path.join(dir, "settings.json"))?.mode % 512
+        assert mode == 384
+        assert std.sys.Fs.stat(std.path.join(dir, "messages.json"))?.mode % 512 == 384
+        let o = open(dir)?
+        assert o.settings.smtp.pass == "p\"w $$ ü"
+        assert o.messages[0].text == "Hi\nthere"
+        for n in names(dir)? { assert !n.ends_with(".tmp") }
+    }
+}
+
+test "the library round-trips" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-store")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let lib = phos.Library { recipe: 3, categories: [phos.Category { slug: "a", photos: [phos.Photo { id: "a/b.jpg" }] }] }
+        let note = phos.repeat.Note { id: "r-1", work: "words", what: "a/b.jpg", moved: 7 }
+        save_library(t.path(), lib, 7, ["0a1b"], [note.clone()])?
+        let o = open(t.path())?
+        assert o.library.recipe == 3 && o.library_moved == 7 && o.spare == ["0a1b"] && o.done == [note]
+        assert o.library.categories[0].photos[0].id == "a/b.jpg"
+    }
+}
+
+test "stamp and id_ms agree" {
+    assert stamp(1_766_512_345_007) == "20251223-175225-007"
+    assert id_ms("20251223-175225-007") is .Some(ms) && ms == 1_766_512_345_007
+    assert id_ms(stamp(std.i64.MAX)) is .Some(_)
+    assert stamp(-5) == "19700101-000000-000"
+}
+
+test "clean: closed sets, numbers and language" {
+    let s = phos.Site {}
+    s.look.palette = "pink"
+    s.look.mode = "dark"
+    s.home.hero.effect = "explode"
+    s.home.hero.dim = 7.0
+    s.identity.language = "en\"><script>"
+    s.identity.name = "  "
+    s.identity.sign = "none"
+    s.identity.logo_look = "ink"
+    let c = clean(move s)
+    assert c.look.palette == "phos"
+    assert c.look.mode == "dark"
+    assert c.home.hero.effect == "step-back"
+    assert c.home.hero.dim == 1.0
+    assert c.identity.language == "en"
+    assert c.identity.name == "Phos"
+    assert c.identity.sign == "both"
+    assert c.identity.logo_look == "auto"
+    c.identity.logo_look = "original"
+    assert clean(c.clone()).identity.logo_look == "original"
+}
+
+test "clean: layers stay in range and exact values are untouched" {
+    let scene = phos.Scene { id: "a" }
+    scene.desktop.push(phos.Layer { photo: "x/y.jpg", x: -34.174, y: 18.759, w: 22.5, h: 49.5, z: 12.5 })
+    scene.desktop.push(phos.Layer { x: -900.0, y: std.f64.INFINITY, w: 0.0, h: 5.0, z: -3.0, radius: 900.0, crop_zoom: 0.0 })
+    scene.desktop.push(phos.Layer { w: 0.0, h: 0.0 })
+    let s = phos.Site {}
+    s.home.scenes.push(move scene)
+    let d = clean(move s).home.scenes[0].desktop.clone()
+    assert d[0].x == -34.174 && d[0].y == 18.759 && d[0].w == 22.5 && d[0].h == 49.5 && d[0].z == 12.5
+    assert d[1].x == -50.0 && d[1].y == 0.0 && d[1].w == 10.0 && d[1].h == 8.0 && d[1].z == 0.0
+    assert d[1].radius == 100.0 && d[1].crop_zoom == 1.0
+    assert d[2].hidden && d[2].w > 0.0
+}
+
+test "clean: every single section once, scenes and sections match" {
+    let s = phos.Site {}
+    for id in ["one", "One", "work", ""] { s.home.scenes.push(phos.Scene { id: id.clone() }) }
+    for (id, kind) in [("x", "invite"), ("gone", "scene"), ("one", "scene"), ("one", "scene"), ("invite", "invite"), ("a", "banner"), ("work", "work")] {
+        s.home.sections.push(phos.Section { id: id.clone(), kind: kind.clone() })
+    }
+    let c = clean(move s)
+    assert c.home.scenes[0].id == "one"
+    assert c.home.scenes[1].id == "one-2"
+    assert c.home.scenes[2].id == "work-2"
+    assert c.home.scenes[3].id == "scene-1"
+    assert kinds(c) == "invite+ one+ work+ one-2- work-2- scene-1- intro- collections- services- words-"
+}
+
+test "clean: an owner who removed every scene does not get one back" {
+    let s = clean(phos.Site {})
+    s.home.scenes.clear()
+    let c = clean(move s)
+    assert c.home.scenes.is_empty()
+    assert kinds(c) == "intro- work+ collections+ services- words- invite+"
+}
+
+test "clean: gallery slugs are unique and safe" {
+    let s = phos.Site {}
+    for (slug, name) in [("", "Été à Paris"), ("ete-a-paris", ""), ("../x", ""), ("", "東京"), ("", "")] {
+        s.galleries.push(phos.Gallery { slug: slug.clone(), name: name.clone(), photos: ["a/b.jpg", "", "a/b.jpg", "gone/c.jpg"] })
+    }
+    let c = clean(move s)
+    // The second one is there already, so the first one, which has no address yet, gets another.
+    assert c.galleries[0].slug == "ete-a-paris-2"
+    assert c.galleries[1].slug == "ete-a-paris"
+    assert c.galleries[2].slug == "x"
+    assert c.galleries[3].slug == "gallery"
+    assert c.galleries[4].slug == "gallery-2"
+    assert c.galleries[0].photos.len() == 2
+}
+
+/// A site with a gallery at each address, and one entry in Collections for each.
+priv fn hall(slugs: [str]) -> phos.Site {
+    let s = phos.Site {}
+    for slug in slugs {
+        s.galleries.push(phos.Gallery { slug: slug.clone(), name: "Best of" })
+        s.home.collections.items.push(phos.CollectionItem { kind: "gallery", slug: slug.clone() })
+    }
+    s
+}
+
+test "an address of a gallery is kept as it is" {
+    let long = std.text.repeat("ab-", 166)
+    long.push("ab")
+    assert long.len() == LINE
+    let split = std.text.repeat("a", 79)
+    split.push("-b")
+    for good in ["a", "7", "best-of", "1766512345007", split, long.clone()] {
+        assert is_address(good)
+        let c = clean(hall([good.clone()]))
+        assert c.galleries[0].slug == good && c.home.collections.items[0].slug == good
+    }
+    let longer = "a$long"
+    for bad in ["", "-", "-a", "a-", "a--b", "Best", "a b", "a_b", "é", "a/b", longer] { assert !is_address(bad) }
+}
+
+test "what names a gallery by its address follows when that has to change" {
+    let long = std.text.repeat("abcdefghi-", 60)
+    long.push("end")
+    let s = hall(["-1766512345007", "Best_Of!", "best-of", long, "best-of", ""])
+    // A category of that name is something else, and so is a gallery that is not there.
+    s.home.collections.items.push(phos.CollectionItem { kind: "category", slug: "Best_Of!" })
+    s.home.collections.items.push(phos.CollectionItem { kind: "gallery", slug: "Gone!" })
+    let c = clean(move s)
+    let at: Vec<str> = []
+    for g in c.galleries { at.push(g.slug.clone()) }
+    let cut = std.text.repeat("abcdefghi-", 12)
+    let want: Vec<str> = ["1766512345007", "best-of-2", "best-of", cut[0..119].clone(), "best-of-3", "best-of-4"]
+    assert at == want
+    let named: Vec<str> = []
+    for i in c.home.collections.items { named.push(i.slug.clone()) }
+    // Two were at `best-of`, and the first one is meant.
+    let still: Vec<str> = ["1766512345007", "best-of-2", "best-of", cut[0..119].clone(), "best-of", "best-of-4", "Best_Of!", "Gone!"]
+    assert named == still
+    // A new one stays within its length with a number at its end, too.
+    let full = std.text.repeat("x", 300)
+    let two = clean(phos.Site { galleries: [phos.Gallery { name: full.clone() }, phos.Gallery { name: full.clone() }, phos.Gallery { name: "${full[0..119]} y" }] })
+    assert two.galleries[0].slug == full[0..120].clone() && two.galleries[1].slug == "${full[0..118]}-2" && two.galleries[2].slug == full[0..119].clone()
+}
+
+test "a gallery has an id that stays, and the same document always gets the same ones" {
+    let s = hall(["best-of", "-1766512345007", "best-of", ""])
+    s.galleries.push(phos.Gallery { slug: "own", id: "2f1c9a34-0000-4000-8000-000000000001" })
+    s.galleries.push(phos.Gallery { slug: "copy", id: "2f1c9a34-0000-4000-8000-000000000001" })
+    s.galleries.push(phos.Gallery { slug: "odd", id: "a b" })
+    let first = clean(s.clone())
+    let seen: Set<str> = Set.new<str>()
+    for g in first.galleries { assert g.id != "" && seen.insert(g.id.clone()) }
+    assert first.galleries[4].id == "2f1c9a34-0000-4000-8000-000000000001"
+    assert std.json.encode(clean(move s)) == std.json.encode(first) && std.json.encode(clean(first.clone())) == std.json.encode(first)
+    // Neither another name nor another address nor another place in the list changes it.
+    let later = first.clone()
+    let g = later.galleries.remove(0) ?? phos.Gallery {}
+    let id = g.id.clone()
+    g.slug = "the-best"
+    g.name = "The best"
+    later.galleries.push(move g)
+    let c = clean(move later)
+    assert c.galleries[6].id == id && c.galleries[6].slug == "the-best"
+    // And a new gallery at the old address is another one.
+    c.galleries.push(phos.Gallery { slug: "best-of" })
+    assert clean(move c).galleries[7].id != id
+}
+
+test "quotes, links and layers have ids that stay, and the same document always gets the same ones" {
+    let s = phos.Site {}
+    s.identity.name = "A"
+    s.social = [phos.Social { platform: "Mail", url: "mailto:a@b.c" }, phos.Social { platform: "Mail", url: "mailto:a@b.c" }, phos.Social { id: "mine", platform: "X" }, phos.Social { id: "mine", platform: "Y" }]
+    s.home.words.items = [phos.Quote { quote: "Good" }, phos.Quote { quote: "Better" }, phos.Quote { id: "no good", quote: "Good" }]
+    let layers: Vec<phos.Layer> = [phos.Layer { photo: "cars/a.jpg" }, phos.Layer { photo: "cars/a.jpg" }, phos.Layer { photo: "cars/b.jpg" }]
+    s.home.scenes = [phos.Scene { id: "work", mobile: layers.clone(), desktop: layers }]
+    let first = clean(s.clone())
+    let ids: Vec<Vec<str>> = [[], [], [], []]
+    for one in first.social { ids[0].push(one.id.clone()) }
+    for q in first.home.words.items { ids[1].push(q.id.clone()) }
+    for l in first.home.scenes[0].mobile { ids[2].push(l.id.clone()) }
+    for l in first.home.scenes[0].desktop { ids[3].push(l.id.clone()) }
+    for list in ids {
+        let seen: Set<str> = Set.new<str>()
+        for id in list { assert id != "" && seen.insert(id.clone()) }
+    }
+    assert ids[0][2] == "mine" && ids[2] == ids[3]
+    assert std.json.encode(clean(move s)) == std.json.encode(first) && std.json.encode(clean(first.clone())) == std.json.encode(first)
+    // Other words and another place change none of them.
+    let later = first.clone()
+    let q = later.home.words.items.remove(0) ?? phos.Quote {}
+    q.quote = "Best"
+    later.home.words.items.push(move q)
+    let c = clean(move later)
+    assert c.home.words.items[2].id == ids[1][0] && c.home.words.items[0].id == ids[1][1]
+}
+
+test "only an address that could not be kept leads somewhere else" {
+    let long = std.text.repeat("abcdefghi-", 60)
+    long.push("end")
+    let s = clean(hall(["best-of", "-1766512345007", long.clone(), "Best Of"]))
+    assert now_at(s, "-1766512345007") is .Some(a) && a == "1766512345007"
+    assert now_at(s, long) is .Some(a) && a == s.galleries[2].slug
+    // It is not the gallery that has the address it would have liked.
+    assert now_at(s, "Best Of") is .Some(a) && a == "best-of-2"
+    for no in ["", "best-of", "-1", "Gone!"] { assert now_at(s, no) is .None }
+    // Whoever gives a gallery another address does not want it found under the old one.
+    s.galleries[0].slug = "only-for-you"
+    assert now_at(s, "best-of") is .None
+    s.galleries[1].unlisted = true
+    assert now_at(s, "-1766512345007") is .Some(_)
+    s.galleries[1].slug = "only-for-you-two"
+    assert now_at(s, "-1766512345007") is .None
+}
+
+test "clean: links that would run something are emptied" {
+    let s = phos.Site {}
+    for u in ["https://a.b/c", " JavaScript:alert(1)", "java\u{1}script:alert(1)", "data:text/html,x", "example.com/x:y", "mailto:a@b.c", ""] {
+        s.social.push(phos.Social { platform: "x", url: u.clone() })
+    }
+    let c = clean(move s)
+    assert c.social[0].url == "https://a.b/c"
+    assert c.social[1].url == ""
+    assert c.social[2].url == ""
+    assert c.social[3].url == ""
+    assert c.social[4].url == "example.com/x:y"
+    assert c.social[5].url == "mailto:a@b.c"
+    assert c.social.len() == 7
+}
+
+test "text that is too long is never cut without a word" {
+    let s = phos.Site {}
+    s.home.hero.heading = std.text.repeat("é", LINE)
+    s.about.name = "a\u{0}b"
+    s.about.bio = std.text.repeat("x", PAGE)
+    let cuts: Vec<str> = []
+    let c = tidied(s.clone(), mut cuts)
+    // As many letters as allowed, however many bytes they take.
+    assert cuts.is_empty() && c.home.hero.heading == s.home.hero.heading && c.about.bio.len() == PAGE
+    assert c.about.name == "ab"
+
+    s.home.hero.heading.push("é")
+    s.home.words.items = [phos.Quote { quote: std.text.repeat("q", PARAGRAPH + 1) }]
+    for i in 0..101u64 { s.social.push(phos.Social { platform: "$i" }) }
+    let c = tidied(move s, mut cuts)
+    assert c.home.hero.heading.len() == 2 * LINE && c.home.hero.heading.ends_with("é")
+    assert c.home.words.items[0].quote.len() == PARAGRAPH && c.social.len() == 100
+    let want: Vec<str> = ["The heading of the first screen is longer than 500 characters.", "A quote is longer than 10,000 characters.", "The footer has more than 100 links."]
+    assert cuts == want
+}
+
+test "a list that is full says so, and ids that no file can have are left out" {
+    let s = phos.Site {}
+    for i in 0..501u64 { s.home.hero.photos.push("a/$i.jpg") }
+    s.home.hero.photos.push("a/1.jpg")
+    s.about.photo = std.text.repeat("a", 512)
+    s.identity.share_photo = std.text.repeat("a", 511)
+    let cuts: Vec<str> = []
+    let c = tidied(move s, mut cuts)
+    assert c.home.hero.photos.len() == 500 && cuts == ["The first screen has more than 500 photos."]
+    assert c.about.photo == "" && c.identity.share_photo.len() == 511
+}
+
+test "clean twice is clean once" {
+    let s = phos.Site {}
+    s.home.scenes.push(phos.Scene { id: "work" })
+    s.galleries.push(phos.Gallery { name: "A" })
+    s.galleries.push(phos.Gallery { name: "A" })
+    let once = clean(move s)
+    let text = std.json.encode(once)
+    assert std.json.encode(clean(move once)) == text
+}

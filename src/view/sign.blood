@@ -1,0 +1,149 @@
+namespace phos.view
+
+// The logo and the name, which stand small at the top of every page and as large as the window at its
+// end, and how much room they need there.
+
+/// The mark of Phos: a point of light over its rays. It takes the colour of the text, and its foot
+/// stands on the line the name is written on.
+priv const MARK: str = "<svg class=\"sign__mark\" viewBox=\"33.5 19 33 61\" aria-hidden=\"true\"><circle cx=\"50\" cy=\"25\" r=\"6\"/><path d=\"M35 40Q50 60 50 80Q50 60 65 40\"/><path d=\"M40 46Q50 60 50 75Q50 60 60 46\"/></svg>"
+
+/// The logo and the name, or the one of them the owner wants. Without a logo of the owner's own it is
+/// the mark of Phos. Put it inside an element with the attributes from `sign_attrs`.
+pub fn sign(mut h: http.HtmlBuf, site: phos.Site, ask: Ask) {
+    let what = site.identity.sign
+    if what != "name" {
+        if ask.logo == "" {
+            h.raw(MARK)
+        } else {
+            let look = if site.identity.logo_look == "original" { "plain" } else { ask.logo.clone() }
+            h.raw("<span class=\"sign__logo sign__logo--$look\" style=\"--logo:url(${ask.logo_src})\"><img src=\"${ask.logo_src}\" alt=\"\"></span>")
+        }
+    }
+    h.raw(if what == "logo" { "<span class=\"vh\">" } else { "<span class=\"sign__name\">" })
+    h.text(site.identity.name)
+    h.raw("</span>")
+}
+
+/// The attributes of the element around `sign`, starting with a space. `more` is its own class. `--wide`
+/// and `--slim` are the widths from `sign_room`, and `sign--long` says that they differ.
+pub fn sign_attrs(site: phos.Site, ask: Ask, more: str) -> str {
+    let room = sign_room(site, ask)
+    let long = if room.slim < room.wide { " sign--long" } else { "" }
+    " class=\"$more sign sign--${site.identity.sign}$long\" style=\"--wide:${num(room.wide)};--slim:${num(room.slim)}\""
+}
+
+/// The logo and the name on their own, for the door of the admin area.
+pub fn sign_html(site: phos.Site, ask: Ask) -> str {
+    let h = http.HtmlBuf.new()
+    h.raw("<span${sign_attrs(site, ask, "door__sign")}>")
+    sign(mut h, site, ask)
+    h.raw("</span>")
+    (move h).finish().into_str()
+}
+
+/// How wide the logo and the name run, in parts of the size of the type. The style sheet divides the
+/// window by it, so that any name fills the line without a script measuring anything.
+@derive(Copy)
+pub struct Room {
+    /// On one line.
+    pub wide: f64
+    /// In a narrow window, where a long name takes up to four lines rather than become tiny.
+    pub slim: f64
+}
+
+pub fn sign_room(site: phos.Site, ask: Ask) -> Room {
+    // The heights and gaps are those of `.foot__sign` in base.css.
+    let mark = if ask.logo == "" { 33.0 / 61.0 } else { ask.logo_ratio }
+    let lead = if site.identity.sign == "name" { 0.0 } else { mark * 0.78 }
+    if site.identity.sign == "logo" { return Room { wide: lead, slim: lead } }
+    if site.identity.sign == "both" { lead += 0.2 }
+    // A line can end after a space or a hyphen.
+    let words: Vec<f64> = []
+    let word: f64 = 0.0
+    for c in site.identity.name.chars() {
+        let code = c.to_u64()
+        word += letter(code)
+        if code == 32 || code == 45 {
+            words.push(word)
+            word = 0.0
+        }
+    }
+    words.push(word)
+    let wide = widest(words, 1)
+    let slim = wide
+    let lines: u64 = 1
+    while lead + slim > 8.5 && lines < 4 {
+        lines += 1
+        slim = widest(words, lines)
+    }
+    // The last letter ends a little before its own width does.
+    Room { wide: std.num.max(lead + wide - 0.035, 0.5), slim: std.num.max(lead + slim - 0.035, 0.5) }
+}
+
+/// The least width in which the words fit on so many lines, in their order.
+priv fn widest(words: Vec<f64>, lines: u64) -> f64 {
+    let best: f64 = 0.0
+    for w in words { best += w }
+    for i in 0..words.len() {
+        let room: f64 = 0.0
+        for k in i..words.len() {
+            room += words.get_cloned(k) ?? 0.0
+            if room < best && lines_in(words, room) <= lines { best = room }
+        }
+    }
+    best
+}
+
+priv fn lines_in(words: Vec<f64>, room: f64) -> u64 {
+    let lines: u64 = 1
+    let at: f64 = 0.0
+    for w in words {
+        // Nothing is wide enough for a word that is wider than the line.
+        if w > room + 0.0001 { return std.u64.MAX }
+        if at + w > room + 0.0001 {
+            lines += 1
+            at = 0.0
+        }
+        at += w
+    }
+    lines
+}
+
+/// How wide a letter runs in the type of the name, at a size of 1. Close enough for the ones that come
+/// from another typeface.
+priv fn letter(code: u64) -> f64 {
+    let run = if code >= 0x20 && code <= 0x7e { LATIN[code - 0x20] }
+        else if code >= 0xc0 && code <= 0xff { ACCENTED[code - 0xc0] }
+        else if code >= 0x410 && code <= 0x44f { CYRILLIC[code - 0x410] }
+        else if code < 0x2e80 { 600 }
+        else { 1000 }
+    run.to_f64() / 1000.0 - 0.012
+}
+
+// In thousandths of the size of the type, from the files in web/fonts.
+
+/// From the space to the tilde.
+priv const LATIN: [u64; 95] = [
+    249, 262, 298, 637, 523, 742, 837, 189, 294, 294, 492, 587, 261, 499, 252, 372,
+    600, 370, 479, 451, 494, 415, 517, 406, 520, 509, 266, 285, 608, 647, 608, 459,
+    878, 630, 623, 688, 723, 609, 569, 703, 757, 339, 326, 655, 588, 871, 706, 741,
+    585, 741, 648, 540, 621, 682, 630, 905, 634, 591, 594, 296, 372, 296, 536, 591,
+    283, 498, 563, 486, 581, 506, 332, 528, 588, 293, 267, 550, 286, 888, 597, 548,
+    581, 563, 445, 447, 354, 581, 489, 770, 519, 504, 476, 304, 222, 304, 649,
+]
+
+/// From À to ÿ.
+priv const ACCENTED: [u64; 64] = [
+    630, 630, 630, 630, 630, 630, 854, 688, 609, 609, 609, 609, 339, 339, 339, 339,
+    723, 706, 741, 741, 741, 741, 741, 510, 741, 682, 682, 682, 682, 591, 580, 584,
+    498, 498, 498, 498, 498, 498, 745, 486, 506, 506, 506, 506, 293, 293, 293, 293,
+    554, 597, 548, 548, 548, 548, 548, 649, 548, 581, 581, 581, 581, 504, 559, 504,
+]
+
+/// From А to я.
+priv const CYRILLIC: [u64; 64] = [
+    630, 596, 623, 528, 629, 609, 983, 549, 777, 777, 678, 688, 871, 757, 741, 757,
+    585, 688, 621, 647, 849, 634, 765, 673, 1007, 995, 730, 889, 580, 692, 1012, 653,
+    498, 561, 546, 465, 524, 506, 842, 467, 626, 626, 572, 563, 710, 611, 548, 611,
+    581, 486, 554, 504, 798, 519, 615, 565, 844, 844, 669, 758, 521, 498, 785, 537,
+]

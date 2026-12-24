@@ -1,0 +1,335 @@
+/* The home page after the hero. Each section is composed first as a still page. Movement is added
+   at the end of its block, only where the browser has scroll timelines and the visitor wants it:
+   `data-motion="full"` pins and travels, `calm` keeps gentle fades, `still` has neither. */
+
+.home { position: relative; }
+/* A word longer than its line breaks. Without this it would widen the whole page on a phone. */
+.work__lead, .work__caption, .stack__heading, .stack__words, .offer__head, .offer__link, .words__heading, .words__figure, .invite__words { min-width: 0; overflow-wrap: anywhere; }
+
+/* Intro: a statement that develops like a print ------------------------------------------- */
+
+.intro { view-timeline: --intro block; }
+.intro__stage { display: flex; align-items: center; min-height: 100svh; padding-block: 16svh; box-sizing: border-box; }
+.intro__text { margin: 0; --size: clamp(2.75rem, 9.4vw, 11.5rem); line-height: .98; letter-spacing: -.034em; text-wrap: balance; }
+.intro--middle .intro__text { --size: clamp(2.5rem, 7vw, 8.75rem); line-height: 1.03; }
+.intro--long .intro__text { max-width: 30em; --size: clamp(1.7rem, 3.7vw, 4.25rem); line-height: 1.18; letter-spacing: -.018em; text-wrap: pretty; }
+
+@supports (animation-timeline: view()) and (animation-range: contain 0% contain 100%) {
+  @media screen and (prefers-reduced-motion: no-preference) {
+    html:is([data-motion="full"], [data-motion="calm"]) .intro__text span {
+      animation: intro-develop linear both;
+      animation-timeline: --intro;
+      animation-range: entry calc(28% + var(--i) / var(--n) * 44%) entry calc(52% + var(--i) / var(--n) * 44%);
+    }
+    /* The stage stands still for 130svh, whatever its height. One that is taller than the window goes on developing as it
+       moves on, so every line is there by the time it comes into view. */
+    html[data-motion="full"] .intro::after { content: ""; display: block; height: 130svh; }
+    html[data-motion="full"] .intro__stage { position: sticky; top: 0; }
+    html[data-motion="full"] .intro__text span {
+      animation-range: contain calc(var(--i) / var(--n) * 62% - 8%) contain calc(var(--i) / var(--n) * 62% + 18%);
+    }
+  }
+}
+@keyframes intro-develop { from { opacity: .07; } 45% { opacity: .3; } to { opacity: 1; } }
+
+/* Work: photographs hung from one line ----------------------------------------------------- */
+
+.work { --top: 13svh; --space: clamp(2.5rem, 5.5vw, 7rem); position: relative; padding-block: 0 var(--section, 8rem); view-timeline: --work block; }
+.work__scroller { overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: none; scroll-padding-inline: var(--gutter, 1.25rem); }
+.work__scroller::-webkit-scrollbar { display: none; }
+.work__strip { position: relative; display: flex; width: max-content; min-width: 100%; padding-inline: var(--gutter, 1.25rem); padding-block-start: var(--top); box-sizing: border-box; }
+/* The line. */
+.work__strip::before { content: ""; position: absolute; z-index: 1; inset-inline: 0; top: var(--top); height: 1px; background: var(--ink); opacity: .8; }
+.work__lead { flex: none; scroll-snap-align: start; box-sizing: border-box; width: min(78vw, 34rem); padding-inline-end: 1.5rem; align-self: flex-end; padding-block-end: 2.6rem; }
+/* As large as looks good or as fits, whichever is less: see `fitted_name` in fit.blood. Where nothing fits it is as large as
+   the text around it, and takes the lines it needs. */
+.work__heading { --lh: .92; --size: clamp(3.4rem, 8.4vw, 9.5rem); --room-w: calc(min(78vw, 34rem) - 1.5rem); --room-h: 75svh; margin: 0; font-size: max(1.0625rem, min(var(--size), var(--free))); line-height: var(--lh); letter-spacing: -.03em; }
+.work__heading--long { --lh: 1.1; }
+.work__text { margin: 1.25rem 0 0; max-width: 24em; }
+.work__frames { display: flex; align-items: flex-start; gap: var(--space); margin: 0; padding: 0; list-style: none; }
+.work__frame { --tall: calc(var(--h) * 1svh); flex: none; width: calc(var(--tall) * var(--r)); scroll-snap-align: center; }
+.work__frame figure { margin: 0; }
+.work__photo { position: relative; display: block; aspect-ratio: var(--r); overflow: clip; }
+.work__img { position: absolute; inset-block: 0; left: -7%; display: block; width: 114%; max-width: none; height: 100%; object-fit: cover; object-position: var(--focus, 50% 50%); background-size: cover; }
+.work__caption { display: grid; gap: .3rem; padding-block-start: .85rem; font-size: var(--step-small, .875rem); line-height: 1.3; }
+.work__record { display: flex; flex-wrap: wrap; column-gap: 1.1em; color: var(--ink-2); white-space: nowrap; }
+.work__all { flex: none; align-self: flex-end; display: inline-block; margin-inline: var(--space) 6vw; padding-block: .6rem; margin-block-end: 2.2rem; width: min-content; overflow-wrap: normal; letter-spacing: -.034em; font-size: var(--step-title, 2.5rem); line-height: 1.05; font-weight: 300; color: inherit; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .16em; }
+
+@media (max-width: 59.99rem) {
+  /* The heading stays put above the line, and frames keep to the width of the phone. */
+  .work { --space: 1.75rem; padding-block-start: 5rem; }
+  .work__strip { display: grid; grid-template-columns: max-content max-content; padding-block-start: 0; }
+  .work__strip::before { position: relative; inset: auto; grid-area: 2 / 1 / 3 / -1; align-self: start; margin-inline: calc(-1 * var(--gutter, 1.25rem)); }
+  .work__lead { grid-column: 1 / -1; position: sticky; left: var(--gutter, 1.25rem); justify-self: start; align-self: start; width: calc(100vw - 2 * var(--gutter, 1.25rem)); padding: 0 0 2.25rem; }
+  .work__heading { --size: clamp(3.4rem, 17vw, 8rem); --room-w: calc(100vw - 2 * var(--gutter, 1.25rem)); --room-h: 50svh; }
+  .work__frames { grid-area: 2 / 1; }
+  .work__all { grid-area: 2 / 2; }
+  .work__frame { --tall: min(calc(var(--h) * 1svh), calc(80vw / var(--r))); }
+  .work__all { align-self: start; margin-block: 0; padding-block-start: 1.5rem; font-size: 2.5rem; }
+}
+
+@supports (animation-timeline: view()) and (animation-range: contain 0% contain 100%) {
+  @media screen and (prefers-reduced-motion: no-preference) {
+    html[data-motion="full"] .work__img { animation: work-drift linear both; animation-timeline: view(inline); animation-range: cover 0% cover 100%; }
+  }
+  @media screen and (min-width: 60rem) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+    /* One pixel down is one pixel along: the runway is as long as the strip is wide. */
+    html[data-motion="full"] .work { --long: calc(var(--sum) * 1svh + var(--count) * var(--space) + 58vw); min-height: max(100svh, calc(var(--long) - 100vw + 100svh)); padding-block: 0; }
+    html[data-motion="full"] .work__stage { position: sticky; top: 0; height: 100svh; overflow: clip; }
+    html[data-motion="full"] .work__scroller { height: 100%; overflow: visible; }
+    html[data-motion="full"] .work__strip { height: 100%; padding-block-end: 12svh; animation: work-travel linear both; animation-timeline: --work; animation-range: contain 0% contain 100%; }
+    html[data-motion="full"] .work__lead { width: 46vw; }
+    /* Between the line and the foot of the window, with what the text leaves of it. */
+    html[data-motion="full"] .work__heading { --room-w: var(--room); --room-h: max(2.07rem, min(75svh - 2.6rem - var(--say, 0rem), var(--high) - var(--body))); }
+    html[data-motion="full"] .work__img { animation-timeline: --work; animation-range: contain calc(var(--at) - 34%) contain calc(var(--at) + 34%); }
+    /* A caption that is too long for the room between its photo and the foot of the window stands beside the photo, like a
+       label on a wall, where it has the whole height. --cap is how high it stands below (work.blood), --beside is 1 when that
+       is too much, and --label is how wide it has to be to end above the menu. */
+    html[data-motion="full"] .work__frame { --dot: 1px; --room: calc(var(--tall) * var(--r)); --over: calc(var(--cap, 0rem) + var(--top) + var(--tall) + 1.75rem - 100svh); --beside: clamp(0, tan(atan2(var(--over), var(--dot))), 1); --label: max(17rem, var(--run, 1) * 1.25rem * tan(atan2(1.22rem, max(4rem, 100svh - var(--top) - 12rem)))); width: calc(var(--room) + var(--beside) * (1.5rem + var(--label))); }
+    @container style(--beside: 1) {
+      html[data-motion="full"] .work__frame figure { display: flex; gap: 1.5rem; }
+      html[data-motion="full"] .work__photo { flex: none; width: var(--room); }
+      html[data-motion="full"] .work__caption { flex: 1; align-content: start; }
+    }
+
+    /* Do the words fit there? --head and --body are how high they stand (work.blood), --high is how high the place is, and
+       --above is 1 when it is not enough. Then the words stand above the line, as they do on a phone, and scroll by like any
+       others. The stage is as much taller, so it comes last in the section and is held by its foot: the photos travel once
+       the words have passed. */
+    html[data-motion="full"] .work { --room: calc(46vw - 1.5rem); --high: calc(75svh - 4.5rem); --dot: 1px; --above: clamp(0, tan(atan2(var(--head) + var(--body) - var(--high), var(--dot))), 1); }
+    @container style(--above: 1) {
+      html[data-motion="full"] .work::before { content: ""; display: block; height: var(--way); }
+      html[data-motion="full"] .work__stage { top: auto; bottom: 0; height: auto; }
+      html[data-motion="full"] .work__strip { display: grid; grid-template: auto 100svh / max-content max-content; height: auto; padding-block: 0; animation-range: contain calc(100% - var(--way)) contain 100%; }
+      html[data-motion="full"] .work__strip::before { position: relative; inset: auto; grid-area: 2 / 1 / 3 / -1; align-self: start; margin: var(--top) calc(-1 * var(--gutter, 1.25rem)) 0; }
+      html[data-motion="full"] .work__lead { grid-area: 1 / 1 / 2 / -1; align-self: start; width: calc(100vw - 2 * var(--gutter, 1.25rem)); padding: var(--section, 8rem) 0 0; }
+      html[data-motion="full"] .work__heading { --size: clamp(3.4rem, 7vw, 8rem); --room-w: calc(100vw - 2 * var(--gutter, 1.25rem)); --room-h: 60svh; }
+      html[data-motion="full"] .work__text { margin-block-start: 2rem; }
+      html[data-motion="full"] .work__text--much { max-width: 52em; columns: 2; column-gap: 4rem; }
+      html[data-motion="full"] .work__frames { grid-area: 2 / 1; padding-block-start: var(--top); }
+      html[data-motion="full"] .work__all { grid-area: 2 / 2; margin-block-end: calc(12svh + 2.2rem); }
+      html[data-motion="full"] .work__img { animation-range: contain calc(100% - var(--way)) contain 100%; }
+    }
+    html[data-motion="full"] .work { --way: max(0px, var(--long) - 146vw); }
+  }
+}
+@property --above { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --beside { syntax: "<number>"; inherits: true; initial-value: 0; }
+@keyframes work-travel { to { transform: translate3d(calc(100vw - 100%), 0, 0); } }
+@keyframes work-drift { from { transform: translate3d(6%, 0, 0); } to { transform: translate3d(-6%, 0, 0); } }
+
+/* Collections: full-screen photographs, stacked --------------------------------------------- */
+
+.stack__heading { margin: 0; padding-block: var(--section, 8rem) 2.25rem; }
+.stack__list { margin: 0; padding: 0; list-style: none; }
+.stack__item { position: relative; }
+.stack__panel { --y: var(--bright); --dark: var(--foot, color-mix(in oklab, var(--shade), #000 62%)); position: relative; display: flex; align-items: flex-end; height: 100svh; min-height: 30rem; overflow: clip; box-sizing: border-box; background: var(--dark); color: var(--ink); text-decoration: none; }
+.stack__cover { position: absolute; inset: 0; overflow: clip; }
+.stack__photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: var(--focus, 50% 50%); background-size: cover; }
+/* The brighter the photo, the more shadow the words bring with them, as high as they stand, however many lines there are.
+   Dark words on a really bright one need only a little light, see .on-photo in base.css. */
+.stack__words::before { content: ""; position: absolute; z-index: -1; inset: -9rem 0 0; pointer-events: none; background: linear-gradient(to top, var(--dark), color-mix(in oklab, var(--dark) 84%, transparent) calc(100% - 9rem), transparent); opacity: clamp(0, (var(--y) - .2) * 2.2, 1); }
+@media (min-aspect-ratio: 1/1) { [data-bright~=wide] > .stack__words::before { opacity: .3; } }
+@media (max-aspect-ratio: 1/1) { [data-bright~=tall] > .stack__words::before { opacity: .3; } }
+@media (max-aspect-ratio: 1/1) { .stack__panel { --y: var(--bright-tall); } }
+/* The shadow under the words is the photo's own, and only as deep as its brightness asks for. */
+.stack__panel::after { content: ""; position: absolute; inset: 34% 0 0; background: linear-gradient(to top, var(--dark), color-mix(in oklab, var(--dark) 72%, transparent) 39%, transparent); opacity: var(--help, calc(.62 + var(--y) * .38)); }
+.stack__soft { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; object-fit: cover; object-position: var(--focus, 50% 50%); opacity: 0; }
+.stack__words { position: relative; z-index: 2; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 1.5rem 3rem; width: 100%; box-sizing: border-box; padding: 0 var(--gutter, 1.25rem) max(6.5rem, 12svh); }
+/* As large as fits next to what the panel says about it, however long it is: see `fitted_name` in fit.blood. */
+.stack__name { --lh: .88; --room-w: calc(100vw - 2 * var(--gutter, 1.25rem) - 3rem - var(--about)); --room-h: 50svh; font-size: max(1.0625rem, min(17rem, 27svh, var(--free))); line-height: var(--lh); letter-spacing: -.045em; }
+.stack__item { --about: 18rem; }
+.stack__about { display: grid; gap: .5rem; width: var(--about); padding-block-end: 1svh; }
+.stack__text { --room-w: var(--about); margin: 0; }
+.stack__count { font-size: var(--step-small, .875rem); }
+/* A name without an end, or a lot to say: the panel is as tall as it takes, with the site's own air above the words, and they
+   pass over a photo that stays in the window. */
+.stack__item--long .stack__panel { display: grid; height: auto; min-height: max(100svh, 30rem); }
+.stack__item--long .stack__cover { position: sticky; inset: 0 auto auto; grid-area: 1 / 1; align-self: start; width: 100%; height: 100svh; }
+.stack__item--long .stack__words { grid-area: 1 / 1; align-self: end; padding-block-start: var(--section, 8rem); }
+.stack__item--told { --about: clamp(18rem, 36vw, 34rem); }
+.stack__name--long { --lh: 1.1; }
+.stack__more { margin: 0; padding-block: var(--section, 8rem) 0; }
+.stack__all { text-decoration-thickness: 1px; text-underline-offset: .16em; }
+.stack__panel:focus-visible { outline: 2px solid currentColor; outline-offset: -10px; }
+.work__scroller:focus-visible, .words__list:focus-visible { outline-offset: -6px; }
+
+@media (max-width: 59.99rem) {
+  .stack__words { grid-template-columns: minmax(0, 1fr); }
+  .stack__name { --room-w: calc(100vw - 2 * var(--gutter, 1.25rem)); --room-h: min(50svh, max(100svh, 30rem) - 19rem - var(--more, 0) * 1.75rem); font-size: max(1.0625rem, min(9rem, var(--free))); }
+  .stack__about { width: auto; max-width: 30ch; }
+  .stack__item--told .stack__about { max-width: 34em; }
+  .stack__text { --room-w: min(30ch, 100vw - 2 * var(--gutter, 1.25rem)); }
+}
+/* A phone on its side: the name and what it is about share the width, because there is no height. */
+@media (max-height: 30rem) and (min-width: 40rem) {
+  .stack__words { grid-template-columns: minmax(0, 1fr) auto; padding-block-end: 5.5rem; }
+  .stack__item:not(.stack__item--told) { --about: 14rem; }
+  .stack__name { --room-w: calc(100vw - 2 * var(--gutter, 1.25rem) - 3rem - var(--about)); --room-h: 50svh; font-size: max(1.0625rem, min(25svh, var(--free))); }
+  .stack__about { width: var(--about); }
+  .stack__text { --room-w: var(--about); }
+}
+
+@media screen and (prefers-reduced-motion: no-preference) {
+  /* Each item is two screens tall and the next one starts on its second: while a panel is stuck,
+     the next slides over it, and the item's own `contain` range is exactly that time. */
+  /* In a window lower than the panel its foot stays in view, because the words are there. */
+  html[data-motion="full"] .stack__panel { position: sticky; top: min(0px, 100svh - 30rem); }
+  html[data-motion="full"] .stack__item:not(:last-child, .stack__item--long) { height: max(200svh, 60rem); }
+  html[data-motion="full"] .stack__item:not(.stack__item--long) + .stack__item { margin-block-start: min(-100svh, -30rem); }
+  /* One that is taller than the window scrolls by instead. */
+  html[data-motion="full"] .stack__item--long .stack__panel { position: relative; top: auto; }
+  @supports (animation-timeline: view()) and (animation-range: contain 0% contain 100%) {
+    html[data-motion="full"] .stack__item { view-timeline: --panel block; }
+    html[data-motion="full"] .stack__item:not(:last-child, .stack__item--long) .stack__soft { animation: stack-soften linear both; animation-timeline: --panel; animation-range: contain 8% contain 92%; }
+    html[data-motion="full"] .stack__item:not(:last-child, .stack__item--long) .stack__photo { animation: stack-recede linear both; animation-timeline: --panel; animation-range: contain; }
+    html[data-motion="full"] .stack__item:not(:last-child, .stack__item--long) .stack__words { animation: stack-leave linear both; animation-timeline: --panel; animation-range: contain 0% contain 55%; }
+  }
+}
+@keyframes stack-soften { to { opacity: 1; } }
+@keyframes stack-recede { to { transform: scale(1.08); } }
+@keyframes stack-leave { to { opacity: 0; } }
+
+/* Services: names, and a lens that shows what they mean ------------------------------------- */
+
+.offer { position: relative; overflow: clip; }
+.offer__body { position: relative; box-sizing: border-box; padding-block: var(--section, 8rem); }
+.offer__head { display: grid; gap: .75rem; }
+.offer__heading, .offer__text { margin: 0; }
+.offer__text { max-width: 30em; color: var(--ink-2); }
+.offer__list { margin: 0; padding: 0; list-style: none; }
+.offer__item { padding-block-start: clamp(3.5rem, 9vw, 7rem); }
+.offer__link { display: grid; grid-template-columns: minmax(0, 1fr); gap: .9rem; color: inherit; text-decoration: none; }
+.offer__name { --size: 9.5rem; line-height: .94; letter-spacing: -.035em; }
+.offer__about { max-width: 26em; }
+.offer__photo { display: block; width: 88%; height: auto; max-height: 78svh; aspect-ratio: 4 / 5; object-fit: cover; object-position: var(--focus, 50% 50%); background-size: cover; margin-block-start: .5rem; }
+.offer__item:nth-child(even) .offer__photo { margin-inline-start: auto; aspect-ratio: 1; }
+
+@media (min-width: 60rem) {
+  .offer__head { grid-template-columns: 1fr 1fr; align-items: baseline; --room-w: calc((100vw - 2 * var(--gutter, 1.25rem)) / 2); }
+  .offer__link { grid-template-columns: minmax(0, 1fr) 34%; grid-template-rows: auto 1fr; column-gap: 4vw; --room-w: calc((100vw - 2 * var(--gutter, 1.25rem)) * .66 - 4vw); }
+  .offer__photo { grid-column: 2; grid-row: 1 / span 2; width: 100%; max-height: 62svh; }
+}
+
+/* `home.js` adds `is-print` for a mouse or trackpad on a wide screen: one tall print, and the names
+   run across it. Inside the print lies a white copy of the names, exactly over the real ones, so
+   the letters change with the ground they stand on. */
+.offer.is-print .offer__body { min-height: max(100svh, 42rem); display: flex; flex-direction: column; justify-content: space-between; gap: 8svh; padding-block: 14svh 17svh; }
+.offer.is-print .offer__head { display: block; max-width: 25rem; --room-w: 25rem; }
+.offer.is-print .offer__text { margin-block-start: 1rem; }
+.offer.is-print .offer__item { padding: 0; }
+.offer.is-print .offer__link { display: block; padding-block: 1.4svh; }
+/* All as large as the longest one can be on one line: --total is how wide that runs, and --rows how many there are. One that
+   would make the others small takes more lines instead. */
+.offer.is-print .offer__name { display: block; width: fit-content; font-size: max(1.75rem, min(calc((100vw - 2 * var(--gutter, 1.25rem)) / var(--total, 10)), max(2.25rem, calc(50svh / var(--rows, 2))), 13rem)); }
+.offer.is-print .offer__about { display: block; max-width: 24rem; margin-block-start: .5rem; }
+.offer.is-print .offer__photo { display: none; }
+.offer.is-print .offer__name { transition: opacity 320ms var(--ease-out, ease-out); }
+.offer.is-print .offer__item:not(.is-on) .offer__name { opacity: .56; }
+.offer.is-print .offer__item:not(.is-on) .offer__about { color: var(--ink-2); }
+.offer__print { position: absolute; z-index: 1; top: 9svh; right: calc(var(--gutter, 1.25rem) + 4vw); height: 82%; max-height: 82svh; aspect-ratio: 4 / 5; overflow: clip; pointer-events: none; background: #000; will-change: transform; }
+.offer__far { position: absolute; inset: -6%; will-change: transform; }
+.offer__shot { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: var(--focus, 50% 50%); }
+.offer__far::after { content: ""; position: absolute; inset: 0; z-index: 9; background: linear-gradient(to top, rgb(0 0 0 / calc(.5 + var(--bright, 0) * .1)), rgb(0 0 0 / calc(.12 + var(--bright, 0) * .36)) 70%); }
+.offer__copy { position: absolute; inset: 0 auto auto 0; z-index: 1; will-change: transform; }
+
+/* Words: one voice at a time, next to a print ------------------------------------------------ */
+
+.words { position: relative; overflow: clip; display: flex; flex-direction: column; justify-content: center; min-height: 86svh; box-sizing: border-box; padding-block: clamp(6rem, 15svh, 11rem); isolation: isolate; }
+.words__heading { margin: 0 0 2rem; }
+.words__list { display: flex; margin: 0; padding: 0; list-style: none; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scrollbar-width: none; }
+.words__list::-webkit-scrollbar { display: none; }
+.words__item { flex: 0 0 100%; scroll-snap-align: start; scroll-snap-stop: always; box-sizing: border-box; }
+.words__figure { display: grid; align-content: start; gap: 2rem clamp(2.5rem, 6vw, 7rem); height: 100%; margin: 0; box-sizing: border-box; }
+/* `home.js` gives every quote its own height, and pulls the buttons up over what the list leaves empty below it. */
+.words.is-turning .words__item { align-self: flex-start; }
+.words.is-turning .words__figure { height: auto; min-height: var(--least, 0px); }
+.words.is-turning .words__turn { position: relative; margin-block-start: 0; padding-block-start: 2.5rem; }
+.words.is-turning .words__list:focus-visible { outline: 0; }
+.words.is-turning .words__list:focus-visible .words__item { outline: 2px solid var(--ink); outline-offset: -6px; border-radius: 2px; }
+/* On paper the list is laid out anew, so nothing is clipped or pulled up there. */
+@media print { .words.is-turning .words__list { clip-path: none !important; } .words.is-turning .words__turn { margin-block-start: 0 !important; } }
+.words__print { width: min(100%, 62svh * var(--r)); aspect-ratio: var(--r); }
+.words__print img { width: 100%; height: 100%; }
+.words__quote { margin: 0; max-width: max(21ch, var(--word, 1) * 1em); --size: clamp(1.9rem, 3.9vw, 4.5rem); line-height: 1.1; letter-spacing: -.02em; text-wrap: pretty; }
+.words__quote p { position: relative; margin: 0; }
+/* It hangs outside the text, so that every line starts at the same edge. */
+.words__quote p::before { content: "\201C"; position: absolute; right: 100%; }
+.words__quote p::after { content: "\201D"; }
+.words__quote--short { max-width: max(14ch, var(--word, 1) * 1em); --size: clamp(2.5rem, 5.6vw, 6.5rem); line-height: 1.02; }
+.words__quote--long { max-width: 36ch; --size: clamp(1.35rem, 2.15vw, 2.4rem); line-height: 1.28; letter-spacing: -.01em; }
+.words__by { display: grid; gap: .15rem; }
+.words__author { font-weight: 550; }
+.words__turn { display: flex; gap: .75rem; margin-block-start: 2.5rem; }
+.words__turn[hidden] { display: none; }
+.words__button { display: grid; place-items: center; width: 3.25rem; height: 3.25rem; padding: 0; border: 0; color: inherit; cursor: pointer; }
+.words__button svg { width: 1.35rem; height: 1.35rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.words__button[aria-disabled="true"] { cursor: default; }
+.words__button[aria-disabled="true"] svg { opacity: .35; }
+@media (min-width: 60rem), (max-height: 30rem) and (min-width: 40rem) {
+  .words__figure { align-content: center; }
+  .words__figure:has(.words__print) { grid-template: "said print" auto "by print" auto / minmax(0, 1fr) auto; --room-w: calc(62vw - 2 * var(--gutter, 1.25rem) - clamp(2.5rem, 6vw, 7rem)); }
+  .words__figure:has(.words__print) .words__quote { grid-area: said; align-self: end; }
+  .words__figure:has(.words__print):not(:has(.words__by)) .words__quote { grid-row: 1 / 3; align-self: center; }
+  .words__by { align-self: start; }
+  .words__figure:has(.words__print) .words__by { grid-area: by; }
+  .words__print { grid-area: print; width: min(38vw, 64svh * var(--r)); }
+}
+
+/* Invite: the last photograph, and light crossing it ---------------------------------------- */
+
+.invite { position: relative; }
+.invite--plain { padding-block: var(--section, 8rem); }
+.invite--lit { background: #000; view-timeline: --rake block; }
+.invite__stage { position: relative; isolation: isolate; display: flex; align-items: flex-end; min-height: 100svh; overflow: clip; }
+.invite__photo { position: absolute; inset: 0; width: 100%; height: 100%; }
+/* The photo's own shadow, as deep as its brightness asks for, so the words stay readable in full light. */
+.invite__shade { position: absolute; inset: 0; --deep: color-mix(in oklab, var(--shade), #000 66%); background: linear-gradient(to top, var(--deep), color-mix(in oklab, var(--deep) 66%, transparent) 44%, transparent 90%); opacity: calc(.66 + var(--bright) * .34); }
+/* At rest the light comes from the right and has not reached the left edge yet. */
+.invite__night { position: absolute; inset: 0; width: 100%; height: 100%; background: linear-gradient(98deg, rgb(0 0 0 / .84), rgb(0 0 0 / .46) 34%, transparent 70%); }
+.invite__flare { display: none; }
+/* The words are plain ink above the light, never lit or shaded by it. */
+.invite__words { position: relative; z-index: 3; width: 100%; padding-block: 3rem max(7rem, 13svh); }
+.invite--plain .invite__words { padding-block: 0; }
+.invite__heading { --size: min(clamp(3rem, 1.15rem + 6vw, 10.5rem), 16svh); line-height: .93; letter-spacing: -.038em; }
+.invite__heading--middle { --size: min(clamp(2.6rem, 1rem + 4.8vw, 6.5rem), 13svh); line-height: .96; letter-spacing: -.034em; }
+.invite__heading--long { --size: min(clamp(2rem, 5vw, 6rem), 9svh); line-height: 1; letter-spacing: -.03em; }
+.invite__act { display: flex; flex-wrap: wrap; align-items: center; gap: 1.5rem 3rem; margin-block-start: clamp(1.75rem, 4.5svh, 3rem); }
+.invite__text { max-width: 30em; }
+
+@supports (animation-timeline: view()) and (animation-range: contain 0% contain 100%) {
+  @media screen and (prefers-reduced-motion: no-preference) {
+    /* The stage stands still for 240svh, whatever its height: the times below are counted in svh as well. One that is taller
+       than the window, because it says a lot, shows its first lines while it stands and the rest when it moves on. */
+    html[data-motion="full"] .invite--lit::after { content: ""; display: block; height: 240svh; }
+    html[data-motion="full"] .invite__stage { position: sticky; top: 0; }
+    html[data-motion="full"] .invite__photo { animation: rake-near linear both; animation-timeline: --rake; animation-range: cover; }
+    /* One long sheet of darkness with two openings: a slit, then everything. It slides from left to
+       right, so only its position changes. home.js paints it, small, because it is seven screens large. */
+    html[data-motion="full"] .invite--lit[data-lit] :is(.invite__night, .invite__flare) { display: block; inset: 0 auto 0 0; width: 350vw; max-width: none; height: 100%; z-index: 2; background: none; animation: rake-cross linear both; animation-timeline: --rake; animation-range: contain 0% contain 182svh; }
+    /* Where the light is strongest the photo flares in its own colour. */
+    html[data-motion="full"] .invite__flare { position: absolute; pointer-events: none; mix-blend-mode: color-dodge; }
+    /* The photograph has the screen to itself until the light has come to stay. Then the words. */
+    html[data-motion="full"] .invite__words { animation: rake-arrive linear both; animation-timeline: --rake; animation-range: contain 173svh contain 206svh; }
+    html[data-motion="full"] .invite__shade { animation: rake-shade linear both; animation-timeline: --rake; animation-range: contain 158svh contain 202svh; }
+    html[data-motion="full"] .invite__words:focus-within { animation: none; }
+  }
+}
+@keyframes rake-cross { from { transform: translate3d(-247vw, 0, 0); } to { transform: none; } }
+@keyframes rake-near { from { transform: scale(1.14); } to { transform: none; } }
+@keyframes rake-shade { from { opacity: 0; } }
+@keyframes rake-arrive { from { opacity: 0; } to { opacity: 1; } }
+
+/* A narrow window with very large text (this width counts in the reader's own letters): display
+   type follows the window, so that whole words fit on a line. */
+@media (max-width: 19em) {
+  .intro__text, .intro--middle .intro__text { --size: 12vw; }
+  .intro--long .intro__text, .words__quote, .words__quote--short, .words__quote--long { --size: 9vw; }
+  .work__heading, .stack__heading, .stack__all { --size: 14vw; }
+  .stack__name { font-size: max(14px, 5.6vw, min(14vw, var(--free))); }
+  .offer__name { --size: 14vw; }
+  .offer__heading, .words__heading { --size: 10vw; }
+  .invite__heading, .invite__heading--middle, .invite__heading--long { --size: 12vw; }
+  .stack__panel { min-height: 100svh; }
+}
+@media (forced-colors: active) { .offer.is-print .offer__item:not(.is-on) .offer__name { opacity: 1; } }

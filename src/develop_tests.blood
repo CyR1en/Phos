@@ -1,0 +1,694 @@
+namespace phos.develop
+
+// Pictures and camera notes are built here, byte by byte, so the tests need no files.
+
+/// A sunset: blue above, orange low down, a bright disc a little right of the middle.
+priv fn sunset(w: u32, h: u32) -> image.Image {
+    let px: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let t = y.to_f64() / h.to_f64()
+            let dx = x.to_f64() / w.to_f64() - 0.62
+            let dy = (y.to_f64() / h.to_f64() - 0.45) * h.to_f64() / w.to_f64()
+            let sun = dx * dx + dy * dy < 0.006
+            px.push(if sun { 255 } else { (60.0 + 180.0 * t).to_u8() })
+            px.push(if sun { 236 } else { (80.0 + 50.0 * t).to_u8() })
+            px.push(if sun { 190 } else { (150.0 - 110.0 * t).to_u8() })
+            px.push(255)
+        }
+    }
+    image.Image { w, h, pixels: px }
+}
+
+priv fn grey(w: u32, h: u32) -> image.Image {
+    let img = sunset(w, h)
+    for i in 0..img.pixels.len() / 4 {
+        let v = img.pixels[i * 4]
+        img.pixels[i * 4 + 1] = v
+        img.pixels[i * 4 + 2] = v
+    }
+    img
+}
+
+/// A progressive JPEG of 72 × 48 made by another encoder.
+priv const PROGRESSIVE: [str; 16] = [
+    "/9j/wgARCAAwAEgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAwIEAQUABgcICQoL/8QAwxAAAQMDAgQDBAYEBwYECAZzAQIAAxEEEi",
+    "EFMRMiEAZBUTIUYXEjB4EgkUIVoVIzsSRiMBbBctFDkjSCCOFTQCVjFzXwk3OiUESyg/EmVDZklHTCYNKEoxhw4idFN2WzVXWklcOF8tNGdoDj",
+    "R1ZmtAkKGRooKSo4OTpISUpXWFlaZ2hpand4eXqGh4iJipCWl5iZmqClpqeoqaqwtba3uLm6wMTFxsfIycrQ1NXW19jZ2uDk5ebn6Onq8/T19v",
+    "f4+fr/xAAfAQADAQEBAQEBAQEBAAAAAAABAgADBAUGBwgJCgv/xADDEQACAgEDAwMCAwUCBQIEBIcBAAIRAxASIQQgMUETBTAiMlEUQAYzI2FC",
+    "FXFSNIFQJJGhQ7EWB2I1U/DRJWDBROFy8ReCYzZwJkVUkiei0ggJChgZGigpKjc4OTpGR0hJSlVWV1hZWmRlZmdoaWpzdHV2d3h5eoCDhIWGh4",
+    "iJipCTlJWWl5iZmqCjpKWmp6ipqrCys7S1tre4ubrAwsPExcbHyMnK0NPU1dbX2Nna4OLj5OXm5+jp6vLz9PX29/j5+v/bAEMADAwMDAwMFQwM",
+    "FR0VFRUdKB0dHR0oMigoKCgoMjwyMjIyMjI8PDw8PDw8PEhISEhISFRUVFRUX19fX19fX19fX//bAEMBDw8PGBYYKRYWKWNDN0NjY2NjY2NjY2",
+    "NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY//aAAwDAQACEQMRAAABpiOSkMs+TBiJ+ONeh23EGFwDeRVSGsy1dvE/",
+    "P9jyJVugqQRZcEKUtQKr6iMDec+TU2VgwmRJN//aAAgBAQABBQKjo6Ojo6OnfF4vF0YFQyz25qHzg+c80l3AVy8jTX7tQ4U1TToUoA5PV0PajS",
+    "hNUSISOeGpNTShUdatFMjxBowp1HYg9//aAAgBAxEBPwHu47aa1//aAAgBAhEBPwH6/wD/2gAIAQEABj8C/nanT72nagdQ6ffJAdC8R97V0D0d",
+    "f5jT7v8A/8QAMxABAAMAAgICAgIDAQEAAAILAREAITFBUWFxgZGhscHw0RDh8SAwQFBgcICQoLDA0OD/2gAIAQEAAT8hLD/+Dttp/wALP+TGt4",
+    "xNgSSwsKxT31sJXuq2M6TY8WGCr/0VjPm6kFxGXLvk5tbCIPNZbHN+N9Nigagci8WiokBaCDJaIHxRVHf/ADMJsRhxP/APdaOe/wDgf+f/2gAM",
+    "AwEAAhEDEQAAECL0bU5ks6ofNmg1P//EADMRAQEBAAMAAQIFBQEBAAEBCQEAESExEEFRYSBx8JGBobHRweHxMEBQYHCAkKCwwNDg/9oACAEDEQ",
+    "E/ENbmxI8AsHzALrYWQWIE+f/aAAgBAhEBPxDPNGT3W3Di1ttttfMv/9oACAEBAAE/EPVfCsKl5KnxWZOLBYK31X0X40gscFxA1AfB5+a8vjwn",
+    "/PSZ/wCAvL6sXEfPNOAkeVogkfQU5wZPkpoG8BXarWWtLEtQ4PCfipksdy3BYwZnLHu6Jd1HYgXLUwOuPFhPU+K8jCkuFqW/usA8kUaaF2IezK",
+    "NsEQniaKTlNZVim5idjqgAiObelxBQ9vVSQJsqUh+aye3wx/NF5f3ZmVG//9k=",
+]
+
+priv fn progressive() -> Vec<u8> {
+    std.enc.base64_decode_vec(std.bytes.of_str(std.text.join(PROGRESSIVE.to_vec(), "")), .Standard) ?? []
+}
+
+// -- Building EXIF -----------------------------------------------------------
+
+priv struct Field { tag: u64, kind: u64, count: u64, data: Vec<u8> }
+
+priv fn put(mut out: Vec<u8>, little: bool, v: u64, bytes: u64) {
+    for i in 0..bytes {
+        let shift = if little { i * 8 } else { (bytes - 1 - i) * 8 }
+        out.push(((v >> shift) & 255).to_u8())
+    }
+}
+
+priv fn text_field(tag: u64, s: str) -> Field {
+    let data = std.bytes.of_str(s)
+    data.push(0)
+    Field { tag, kind: 2, count: data.len(), data }
+}
+
+priv fn short_field(little: bool, tag: u64, v: u64) -> Field {
+    let data: Vec<u8> = []
+    put(mut data, little, v, 2)
+    Field { tag, kind: 3, count: 1, data }
+}
+
+priv fn ratio_field(little: bool, tag: u64, over: u64, under: u64) -> Field {
+    let data: Vec<u8> = []
+    put(mut data, little, over, 4)
+    put(mut data, little, under, 4)
+    Field { tag, kind: 5, count: 1, data }
+}
+
+/// One directory at `base`, its long values right behind it.
+priv fn push_directory(mut out: Vec<u8>, little: bool, fields: Vec<Field>) {
+    let spill: Vec<u8> = []
+    let after = out.len() + 2 + fields.len() * 12 + 4
+    put(mut out, little, fields.len(), 2)
+    for f in fields {
+        put(mut out, little, f.tag, 2)
+        put(mut out, little, f.kind, 2)
+        put(mut out, little, f.count, 4)
+        if f.data.len() <= 4 {
+            out.push_bytes(f.data)
+            for _ in f.data.len()..4 { out.push(0) }
+        } else {
+            put(mut out, little, after + spill.len(), 4)
+            spill.push_bytes(f.data)
+        }
+    }
+    put(mut out, little, 0, 4)
+    out.push_bytes(spill)
+}
+
+priv fn tiff(little: bool, move first: Vec<Field>, camera: Vec<Field>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(if little { b"II" } else { b"MM" })
+    put(mut out, little, 42, 2)
+    put(mut out, little, 8, 4)
+    let size: u64 = 8 + 2 + (first.len() + 1) * 12 + 4
+    for f in first { if f.data.len() > 4 { size += f.data.len() } }
+    let link: Vec<u8> = []
+    put(mut link, little, size, 4)
+    first.push(Field { tag: 0x8769, kind: 4, count: 1, data: link })
+    push_directory(mut out, little, first)
+    push_directory(mut out, little, camera)
+    out
+}
+
+priv fn segment(code: u8, head: [u8], body: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0xff, code]
+    put(mut out, false, head.len() + body.len() + 2, 2)
+    out.push_bytes(head)
+    out.push_bytes(body)
+    out
+}
+
+/// `jpg` with `extra` segments right after its start marker.
+priv fn with_segment(jpg: [u8], extra: [u8]) -> Vec<u8> {
+    let out = jpg[0..2].to_vec()
+    out.push_bytes(extra)
+    out.push_bytes(jpg[2..jpg.len()])
+    out
+}
+
+priv fn sample_tiff(little: bool, turn: u64) -> Vec<u8> {
+    tiff(little,
+        [text_field(0x010f, "NIKON CORPORATION"), text_field(0x0110, "NIKON Z 6_2"), short_field(little, 0x0112, turn)],
+        [ratio_field(little, 0x829a, 10, 2500), ratio_field(little, 0x829d, 18, 10), short_field(little, 0x8827, 100),
+         text_field(0x9003, "2026:10:24 18:03:11"), ratio_field(little, 0x920a, 850, 10), text_field(0xa434, "NIKKOR Z 85mm f/1.8 S")])
+}
+
+test "exposure reads the same in both byte orders" {
+    for little in [true, false] {
+        let e = read_exposure(sample_tiff(little, 1))
+        assert e.camera == "Nikon Z 6_2"
+        assert e.lens == "NIKKOR Z 85mm f/1.8 S"
+        assert e.focal == "85 mm"
+        assert e.aperture == "f/1.8"
+        assert e.shutter == "1/250 s"
+        assert e.iso == "ISO 100"
+        assert e.taken == "2026-10-24"
+    }
+}
+
+test "shutter, aperture, focal length and dates read as a camera shows them" {
+    assert shutter_text(2.5) == "2.5 s"
+    assert shutter_text(30.0) == "30 s"
+    assert shutter_text(1.0 / 8000.0) == "1/8000 s"
+    assert shutter_text(1.0 / 3.0) == "0.3 s"
+    assert shutter_text(0.0) == ""
+    assert aperture_text(11.0, 0.0) == "f/11"
+    assert aperture_text(0.0, 2.0) == "f/2"
+    assert focal_text(4.25) == "4.3 mm" || focal_text(4.25) == "4.2 mm"
+    assert focal_text(0.0) == ""
+    assert date_text("0000:00:00 00:00:00") == ""
+    assert date_text("2026:02:29 10:00:00") == ""
+    assert date_text("2024:02:29 10:00:00") == "2024-02-29"
+    assert date_text("20xx:02:03") == ""
+}
+
+test "camera names do not repeat the brand" {
+    assert camera_name("Canon", "Canon EOS R5") == "Canon EOS R5"
+    assert camera_name("SONY", "ILCE-7RM5") == "Sony A7R V"
+    assert camera_name("SONY", "ILCE-1") == "Sony A1"
+    assert camera_name("FUJIFILM", "GFX100S") == "Fujifilm GFX100S"
+    assert camera_name("Apple", "iPhone 17 Pro") == "Apple iPhone 17 Pro"
+    assert camera_name("LEICA CAMERA AG", "LEICA Q3") == "Leica Q3"
+    assert camera_name("RICOH IMAGING COMPANY, LTD.", "PENTAX K-1") == "Pentax K-1"
+    assert camera_name("", "") == ""
+    assert camera_name("Acme", "") == "Acme"
+}
+
+test "text from a camera is made safe to print" {
+    assert clean_text(b"  85mm\x01\x02   F1.4\0junk", 64) == "85mm F1.4"
+    let long: Vec<u8> = Vec.filled(500, 65u8)
+    assert clean_text(long, 64).len() == 64
+    let odd: Vec<u8> = [0xff, 0xfe, 65, 0xe2, 0x80, 0xae, 66]
+    assert clean_text(odd, 64) == "AB"
+}
+
+test "hostile EXIF gives nothing and never traps" {
+    for little in [true, false] {
+        let good = sample_tiff(little, 6)
+        // Cut anywhere, and with every byte forced high or zeroed.
+        for n in 0..good.len() { let _ = read_exposure(good[0..n]); let _ = orientation(good[0..n]) }
+        for i in 0..good.len() {
+            for v in [0u8, 1, 127, 255] {
+                let bad = good.clone()
+                bad[i] = v
+                let e = read_exposure(bad)
+                assert e.camera.len() <= 200 && e.lens.len() <= 200
+                let turn = orientation(bad)
+                assert turn >= 1 && turn <= 8
+            }
+        }
+        // A camera directory that is the first directory, and one that points at itself.
+        let ring: Vec<u8> = []
+        ring.push_bytes(if little { b"II" } else { b"MM" })
+        put(mut ring, little, 42, 2)
+        put(mut ring, little, 8, 4)
+        put(mut ring, little, 0xffff, 2)
+        for _ in 0..40u64 { put(mut ring, little, 0x8769, 2); put(mut ring, little, 4, 2); put(mut ring, little, 1, 4); put(mut ring, little, 8, 4) }
+        assert read_exposure(ring).camera == ""
+        // Counts and offsets near the top of 32 bits.
+        for far in [0xffff_ffffu64, 0xffff_fff0, 0x8000_0000, 0x7fff_ffff] {
+            let wild: Vec<u8> = []
+            wild.push_bytes(if little { b"II" } else { b"MM" })
+            put(mut wild, little, 42, 2)
+            put(mut wild, little, 8, 4)
+            put(mut wild, little, 3, 2)
+            for tag in [0x010fu64, 0x0110, 0x8769] { put(mut wild, little, tag, 2); put(mut wild, little, 5, 2); put(mut wild, little, far, 4); put(mut wild, little, far, 4) }
+            assert read_exposure(wild).camera == ""
+            let away = wild[0..4].to_vec()
+            put(mut away, little, far, 4)
+            for _ in 0..20u64 { away.push(0) }
+            assert orientation(away) == 1
+        }
+    }
+}
+
+// -- JPEG --------------------------------------------------------------------
+
+test "fitted Huffman tables change the size and not one pixel" {
+    for (w, h) in [(160u32, 90u32), (33u32, 17u32), (8u32, 8u32), (1u32, 1u32)] {
+        for q in [20u32, 80, 95] {
+            let img = sunset(w, h)
+            for jpg in [image.jpeg_encode(img, q)?, image.jpeg_encode_420(img, q)?] {
+                let small = finish_jpeg_or_fail(jpg, [], true)?
+                assert small.len() < jpg.len()
+                assert image.decode(small, image.Caps.default())?.pixels == image.decode(jpg, image.Caps.default())?.pixels
+            }
+        }
+    }
+}
+
+test "the half-size decoder agrees with the image package" {
+    let caps = image.Caps.default()
+    let files: Vec<Vec<u8>> = [progressive(), image.jpeg_encode(sunset(161, 90), 90)?, image.jpeg_encode_420(sunset(161, 91), 90)?]
+    for f in files {
+        let a = decode_half(f, 1_000_000)?
+        let b = image.jpeg_decode_with(f, caps, image.JpegOptions { scale: 4 })?
+        assert a.w == b.w && a.h == b.h
+        let off: u64 = 0
+        for i in 0..a.pixels.len() {
+            let (x, y) = (a.pixels[i].to_u64(), b.pixels[i].to_u64())
+            off += if x > y { x - y } else { y - x }
+        }
+        assert off / a.pixels.len() < 3
+    }
+}
+
+test "cut and corrupted photos never trap" (seed: u64) {
+    let files: Vec<Vec<u8>> = [progressive(), image.jpeg_encode_420(sunset(72, 48), 80)?, image.png_encode(sunset(40, 30))?, image.webp_encode(sunset(40, 30))?]
+    let roll = (seed + 1) * 0x2545_f491
+    for f in files {
+        for i in 0..120u64 {
+            try_everything(f[0..f.len() * i / 120])
+            let bad = f.clone()
+            for _ in 0..1 + i % 5 {
+                roll ^= (roll << 13)
+                roll ^= roll >> 7
+                roll ^= (roll << 17)
+                bad[(roll >> 8) % f.len()] = if (roll >> 40) % 4 == 0 { 255 } else { ((roll >> 48) & 255).to_u8() }
+            }
+            try_everything(bad)
+        }
+    }
+}
+
+priv fn try_everything(bytes: [u8]) {
+    let notes = read_notes(bytes)
+    let _ = read_exposure(notes.exif)
+    let _ = read_profile(notes.icc).is_some()
+    let _ = finish_jpeg(bytes, [], true)
+    let _ = (try decode_half(bytes, 1_000_000)).is_ok()
+    let plan = inspect(bytes) catch { _ => return }
+    if plan.w.to_u64() * plan.h.to_u64() > 1_000_000 { return }
+    let _ = (try decode_source(bytes, plan)).is_ok()
+}
+
+// -- Colour ------------------------------------------------------------------
+
+priv fn channels(hex: str) -> [u8; 3] {
+    let out = [0u8; 3]
+    let _ = std.enc.hex_decode(hex[1..7], mut out) ?? 0
+    out
+}
+
+test "a black and white photo has a neutral tone and palette" {
+    let s = swatch(grey(60, 40))
+    let c = channels(tone_of(s))
+    assert c[0] == c[1] && c[1] == c[2]
+    for p in palette_of(s) { let c = channels(p); assert c[0] == c[1] && c[1] == c[2] }
+}
+
+test "a sunset glows warm, with a palette from dark to light" {
+    let s = swatch(sunset(60, 40))
+    let c = channels(tone_of(s))
+    assert c[0] > c[1] && c[1] > c[2]
+    let p = palette_of(s)
+    assert p.len() >= 3 && p.len() <= 5
+    let last: f64 = 0.0
+    for hex in p {
+        let c = channels(hex)
+        let l = lab_of(to_linear(c[0].to_f64() / 255.0), to_linear(c[1].to_f64() / 255.0), to_linear(c[2].to_f64() / 255.0)).l
+        assert l > last
+        last = l
+    }
+}
+
+test "the eye lands on the odd one out, and stays off the edges" {
+    let (x, y) = focus_of(swatch(sunset(96, 64)))
+    assert x > 52.0 && x < 72.0 && y > 32.0 && y < 60.0
+    let flat = image.Image { w: 40, h: 30, pixels: Vec.filled(4800, 90u8) }
+    let (x, y) = focus_of(swatch(flat))
+    assert x >= 15.0 && x <= 85.0 && y >= 15.0 && y <= 85.0
+}
+
+/// A small matrix profile with the given primaries (in D50 XYZ) and a pure gamma.
+priv fn profile_bytes(m: [f64; 9], gamma: f64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(132 + 6 * 12, 0u8)
+    for i in 0..4u64 { out[16 + i] = b"RGB "[i]; out[36 + i] = b"acsp"[i] }
+    out[131] = 6
+    let names = [b"rXYZ", b"gXYZ", b"bXYZ", b"rTRC", b"gTRC", b"bTRC"]
+    for i in 0..6u64 {
+        let at = out.len()
+        let entry: Vec<u8> = names[i].to_vec()
+        put(mut entry, false, at, 4)
+        put(mut entry, false, 20, 4)
+        for k in 0..12u64 { out[132 + i * 12 + k] = entry[k] }
+        if i < 3 {
+            out.push_bytes(b"XYZ \0\0\0\0")
+            for j in 0..3u64 { put(mut out, false, (m[j * 3 + i] * 65536.0).round().to_u64(), 4) }
+        } else {
+            out.push_bytes(b"curv\0\0\0\0")
+            put(mut out, false, 1, 4)
+            put(mut out, false, (gamma * 256.0).round().to_u64(), 2)
+            for _ in 0..6u64 { out.push(0) }
+        }
+    }
+    let n = out.len()
+    out[2] = (n >> 8).to_u8()
+    out[3] = (n & 255).to_u8()
+    out
+}
+
+priv const ADOBE: [f64; 9] = [0.6097, 0.2053, 0.1492, 0.3111, 0.6257, 0.0632, 0.0195, 0.0609, 0.7446]
+
+// -- The whole thing ---------------------------------------------------------
+
+priv fn shoot(file: str, bytes: Vec<u8>) -> phos.Photo needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/photos/a")?
+    std.sys.Fs.write("/photos/a/$file", bytes)?
+    develop("/photos", "/cache", phos.Photo { id: "a/$file", category: "a", file: file.clone(), title: "Kept" })
+}
+
+test "the brightness behind the site's name is that of the top left corner" {
+    let img = grey(60, 40)
+    for i in 0..img.pixels.len() / 4 {
+        let v: u8 = if i % 60 < 30 && i / 60 < 8 { 255 } else { 0 }
+        for k in 0..3 { img.pixels[i * 4 + k] = v }
+    }
+    assert corner(swatch(img)) > 0.99
+    assert corner(swatch(grey(1, 1))) < 0.5
+}
+
+test "a photo comes back complete" {
+    provide { std.sys.MemFs } {
+        let p = shoot("one.jpg", image.jpeg_encode_420(sunset(1300, 900), 90)?)?
+        assert p.problem == ""
+        assert p.width == 1300 && p.height == 900
+        assert p.widths == [480, 800, 1300]
+        assert p.key.len() == 16
+        assert p.title == "Kept"
+        assert p.blur.starts_with("data:image/jpeg;base64,") && p.blur.len() < 900
+        assert p.luma > 0.2 && p.luma < 0.8
+        assert p.source_bytes > 0
+        for w in p.widths {
+            let made = std.sys.Fs.read("/cache/${p.key}/$w.jpg")?
+            assert image.decode(made, image.Caps.default())?.w == w
+            assert made_of(made) == made_as(p, w) && is_good(made, Made {})
+        }
+        // Again, with one step gone: only that one is made, and nothing else changes. The mark in the other
+        // one shows that it is the same file.
+        let marked = std.sys.Fs.read("/cache/${p.key}/1300.jpg")?
+        marked[marked.len() / 2] = 7
+        std.sys.Fs.write("/cache/${p.key}/1300.jpg", marked.clone())?
+        std.sys.Fs.remove("/cache/${p.key}/800.jpg")?
+        let old = p.clone()
+        old.sums = []
+        let q = develop("/photos", "/cache", old)
+        assert q.key == p.key && q.print == p.print && q.tone == p.tone && q.blur == p.blur && q.problem == "" && q.sizes == p.sizes
+        assert std.sys.Fs.read("/cache/${p.key}/1300.jpg")? == marked
+        assert made_of(std.sys.Fs.read("/cache/${p.key}/800.jpg")?) == made_as(p, 800)
+        // Whoever knows how that one was made sees that it is damaged, though it is as long.
+        assert develop("/photos", "/cache", p).sums == p.sums && made_of(std.sys.Fs.read("/cache/${p.key}/1300.jpg")?) == made_as(p, 1300)
+        // A cached step that is not a photo is made again.
+        std.sys.Fs.write("/cache/${p.key}/480.jpg", [1, 2, 3])?
+        let r = develop("/photos", "/cache", p)
+        assert r.problem == "" && r.tone == p.tone
+        // So is one that was cut short, whether its length is known or not.
+        for known in [true, false] {
+            let old = p.clone()
+            if !known { old.sizes = []; old.sums = [] }
+            std.sys.Fs.write("/cache/${p.key}/1300.jpg", marked[0..12].to_vec())?
+            let again = develop("/photos", "/cache", old)
+            assert again.sizes == p.sizes && again.sums == p.sums && std.sys.Fs.read("/cache/${p.key}/1300.jpg")?.len() == p.sizes[2]
+        }
+    }
+}
+
+test "photos of the version before are measured, and one that is damaged is made again" {
+    provide { std.sys.MemFs } {
+        let p = shoot("one.jpg", image.jpeg_encode_420(sunset(900, 600), 90)?)?
+        let old = p.clone()
+        old.sizes = []
+        old.sums = []
+        old.print = ""
+        assert phos.library.unsure(old) && !phos.library.unsure(p)
+        let now = compare("/photos", "/cache", old) { false } ?? phos.Photo {}
+        assert now.key == p.key && now.print == p.print && now.sizes == p.sizes && now.sums == p.sums && !phos.library.unsure(now)
+        // The last one knew how long they are, but not what is in them.
+        old.sizes = p.sizes.clone()
+        old.print = p.print.clone()
+        assert phos.library.unsure(old) && (compare("/photos", "/cache", old) { false } ?? phos.Photo {}).sums == p.sums
+        let path = "/cache/${p.key}/900.jpg"
+        let whole = std.sys.Fs.read(path)?
+        let made = made_of(whole)
+        assert look_at(path, made) == made && look_at(path, Made {}) == made && look_at(path, Made { size: made.size }) == made
+        assert look_at(path, Made { size: 7 }) == Made {} && look_at(path, Made { size: made.size, sum: made.sum + 1 }) == Made {}
+        for bytes in [whole[0..whole.len() - 1].to_vec(), whole[0..12].to_vec(), whole[0..2].to_vec(), []] {
+            std.sys.Fs.write(path, bytes.clone())?
+            assert look_at(path, Made {}) == Made {} && look_at(path, made) == Made {}
+            assert (compare("/photos", "/cache", old) { false } ?? p).key == ""
+        }
+        assert look_at("/cache/none.jpg", Made {}) == Made {}
+        // Nobody can read the original: then its length and time have to do, and nobody asks again and again.
+        std.sys.Fs.write(path, whole)?
+        std.sys.Fs.remove("/photos/a/one.jpg")?
+        old.print = ""
+        let blind = compare("/photos", "/cache", old) { false } ?? phos.Photo {}
+        assert blind.key == p.key && blind.print.starts_with("~") && !phos.library.unsure(blind)
+    }
+}
+
+priv fn only(root: str, known: phos.Library) -> phos.Library needs { std.sys.Fs } fails { phos.Trouble } { phos.library.scan(root, known)? }
+
+test "a file that something touched is compared, and developed again only when it is another picture" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-develop")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let photos = std.path.join(t.path(), "photos")
+        let cache = std.path.join(t.path(), "cache")
+        let path = std.path.join(photos, "a/one.png")
+        std.sys.Fs.make_dir_all(std.path.join(photos, "a"))?
+        // Two pictures in files of the same length.
+        let one = image.png_encode(sunset(64, 40))?
+        let two = one.clone()
+        two[one.len() - 1] = two[one.len() - 1] ^ 1
+        std.sys.Fs.write(path, one.clone())?
+        let lib = only(photos, phos.Library {})?
+        lib.categories[0].photos[0] = develop(photos, cache, lib.categories[0].photos[0])
+        let first = lib.categories[0].photos[0].clone()
+        assert first.key != "" && first.source_changed > 0 && !only(photos, lib)?.categories[0].photos[0].touched
+
+        // Another name and back, as Phos does it: the photo stays, and the times are brought up to date.
+        std.sys.Fs.rename(path, "$path.away")?
+        std.sys.Fs.rename("$path.away", path)?
+        lib = only(photos, lib)?
+        let moved = lib.categories[0].photos[0].clone()
+        assert moved.key == first.key && moved.touched && moved.source_changed == first.source_changed
+        // As long as nobody has compared them it is still to be done, also after a restart.
+        assert only(photos, std.json.decode<phos.Library>(std.json.encode(lib))?)?.categories[0].photos[0].touched
+        assert compare(photos, cache, moved) { true } is .None
+        lib.categories[0].photos[0] = compare(photos, cache, moved) { false } ?? phos.Photo {}
+        let same = lib.categories[0].photos[0].clone()
+        assert same.key == first.key && !same.touched && same.source_changed > first.source_changed
+        assert !only(photos, lib)?.categories[0].photos[0].touched
+
+        // Another picture that says it is as old as the first.
+        let written = std.sys.Fs.stat(path)?.modified
+        std.sys.Fs.write(path, two.clone())?
+        std.sys.Fs.set_times(path, .Omit, .At { value: written })?
+        lib = only(photos, lib)?
+        let other = lib.categories[0].photos[0].clone()
+        assert other.source_mtime == same.source_mtime && other.source_bytes == same.source_bytes
+        assert other.key == first.key && other.touched
+        let seen = compare(photos, cache, other) { false } ?? phos.Photo {}
+        assert seen.key == "" && !seen.touched && seen.widths.is_empty() && seen.sizes.is_empty()
+
+        // Half a microsecond is a difference as well.
+        std.sys.Fs.set_times(path, .Omit, .At { value: std.time.Timestamp { ns: written.ns + 500 } })?
+        if std.sys.Fs.stat(path)?.modified.ns != written.ns { assert only(photos, lib)?.categories[0].photos[0].key == "" }
+
+        // One that cannot be read keeps its place, and comes up again at the next look.
+        std.sys.Fs.remove(path)?
+        let away = compare(photos, cache, other) { false } ?? phos.Photo {}
+        assert away.key == first.key && !away.touched && away.source_changed == other.source_changed
+    }
+}
+
+test "a library of the version before is taken as it is, once" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-develop")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all(std.path.join(t.path(), "a"))?
+        std.sys.Fs.write(std.path.join(t.path(), "a/one.jpg"), b"not opened".to_vec())?
+        let at = std.sys.Fs.stat(std.path.join(t.path(), "a/one.jpg"))?.modified.ns
+        let old = std.json.decode<phos.Library>("{\"recipe\":$RECIPE,\"categories\":[{\"slug\":\"a\",\"photos\":[{\"id\":\"a/one.jpg\",\"key\":\"0a1b\",\"widths\":[480],\"source_bytes\":10,\"source_mtime\":${at / 1000}}]}]}")?
+        let lib = only(t.path(), old)?
+        let p = lib.categories[0].photos[0].clone()
+        assert p.key == "0a1b" && !p.touched && p.source_mtime == at && p.source_changed > 0
+        // From here on it is like any other.
+        std.sys.Fs.set_times(std.path.join(t.path(), "a/one.jpg"), .Omit, .At { value: std.time.Timestamp { ns: at } })?
+        assert only(t.path(), lib)?.categories[0].photos[0].touched
+        old.categories[0].photos[0].source_mtime += 1
+        assert only(t.path(), old)?.categories[0].photos[0].key == ""
+    }
+}
+
+test "the owner's focal point is left alone" {
+    provide { std.sys.MemFs } {
+        let _ = shoot("one.jpg", image.jpeg_encode_420(sunset(300, 200), 90)?)?
+        let p = develop("/photos", "/cache", phos.Photo { id: "a/one.jpg", focus_own: true, focus_x: 20.0, focus_y: 50.0 })
+        assert p.focus_own && p.focus_x == 20.0 && p.focus_y == 50.0
+        // Phos still says what it would choose, for the day the owner lets go of theirs.
+        assert p.auto_x != 20.0
+        // A point that nobody chose is only an older guess.
+        let q = develop("/photos", "/cache", phos.Photo { id: "a/one.jpg", focus_x: 20.0, focus_y: 50.0 })
+        assert !q.focus_own && q.focus_x == p.auto_x && q.focus_y == p.auto_y
+    }
+}
+
+test "all eight orientations end upright" {
+    // Red marks the top left corner of the upright picture, and blue the top right.
+    provide { std.sys.MemFs } {
+        for turn in 1..9u64 {
+            let upright = image.Image { w: 96, h: 64, pixels: Vec.filled(96 * 64 * 4, 255u8) }
+            for y in 0..24u64 {
+                for x in 0..24u64 {
+                    let a = (y * 96 + x) * 4
+                    let b = (y * 96 + 95 - x) * 4
+                    upright.pixels[a + 1] = 0
+                    upright.pixels[a + 2] = 0
+                    upright.pixels[b] = 0
+                    upright.pixels[b + 1] = 0
+                }
+            }
+            // Turning is its own inverse, except that 6 and 8 undo each other.
+            let back: u64 = match turn { 6 => 8, 8 => 6, _ => turn }
+            let stored = turn_upright(move upright, back)
+            let jpg = with_segment(image.jpeg_encode(stored, 95)?, segment(0xe1, b"Exif\0\0", sample_tiff(true, turn)))
+            let p = shoot("turn$turn.jpg", jpg)?
+            assert p.problem == "" && p.width == 96 && p.height == 64
+            let img = image.decode(std.sys.Fs.read("/cache/${p.key}/96.jpg")?, image.Caps.default())?
+            let left = (8 * 96 + 8) * 4
+            let right = (8 * 96 + 87) * 4
+            assert img.pixels[left] > 200 && img.pixels[left + 2] < 60
+            assert img.pixels[right] < 60 && img.pixels[right + 2] > 200
+            assert p.exposure.camera == "Nikon Z 6_2"
+        }
+    }
+}
+
+test "notes stay private, and a wide-gamut profile goes along" {
+    provide { std.sys.MemFs } {
+        let plain = image.jpeg_encode_420(sunset(500, 300), 90)?
+        let extra = segment(0xe1, b"Exif\0\0", sample_tiff(false, 1))
+        let icc = profile_bytes(ADOBE, 2.2)
+        assert is_rgb_profile(icc) && read_profile(icc).is_some()
+        // Two parts, out of order.
+        extra.push_bytes(segment(0xe2, b"ICC_PROFILE\0\x02\x02", icc[100..icc.len()]))
+        extra.push_bytes(segment(0xe2, b"ICC_PROFILE\0\x01\x02", icc[0..100]))
+        extra.push_bytes(segment(0xe1, b"http://ns.adobe.com/xap/1.0/\0", b"<gps>GPSLatitude</gps>"))
+        let p = shoot("wide.jpg", with_segment(plain, extra))?
+        assert p.problem == ""
+        for w in p.widths {
+            let out = std.sys.Fs.read("/cache/${p.key}/$w.jpg")?
+            assert read_notes(out).icc == icc
+            assert read_notes(out).exif.is_empty()
+            assert !holds(out, b"NIKON") && !holds(out, b"GPS") && !holds(out, b"Exif")
+        }
+        // sRGB is what every browser assumes, so its profile is dead weight.
+        let srgb = profile_bytes([0.4361, 0.3851, 0.1431, 0.2225, 0.7169, 0.0606, 0.0139, 0.0971, 0.7141], 2.2)
+        if read_profile(srgb) is .Some(q) { assert !is_srgb(q) } else { assert false }
+    }
+}
+
+priv fn holds(d: [u8], want: [u8]) -> bool {
+    for i in 0..d.len() { if has_bytes(d, i, want) { return true } }
+    false
+}
+
+test "PNG and WebP photos develop, see-through parts on white" {
+    provide { std.sys.MemFs } {
+        let img = sunset(200, 120)
+        for i in 0..200u64 * 30 { img.pixels[i * 4 + 3] = 0 }
+        for (name, bytes) in [("a.png", image.png_encode(img)?), ("a.webp", image.webp_encode(img)?)] {
+            let p = shoot(name, bytes.clone())?
+            assert p.problem == "" && p.width == 200 && p.widths == [200]
+            let out = image.decode(std.sys.Fs.read("/cache/${p.key}/200.jpg")?, image.Caps.default())?
+            assert out.pixels[(5 * 200 + 100) * 4 + 2] > 240
+        }
+    }
+}
+
+test "a photo that was saved for print says that its colours are others here" {
+    let printed: Vec<u8> = []
+    provide { std.sys.Host } { printed = std.sys.Fs.read("tests/fixtures/print.jpg")? }
+    provide { std.sys.MemFs } {
+        let p = shoot("one.jpg", printed.clone())?
+        assert p.problem == "" && p.width == 48 && p.key != "" && p.note.contains("Saved for print") && p.note.contains("replace the file")
+        // Whoever scans the folder again keeps that, and a new file takes it away. So does one that cannot be read.
+        let kept = phos.Photo {}
+        phos.library.take_over(mut kept, p)
+        assert kept.note == p.note
+        for bytes in [image.jpeg_encode(sunset(48, 32), 90)?, image.png_encode(sunset(48, 32))?, [1, 2, 3]] {
+            std.sys.Fs.write("/photos/${p.id}", bytes.clone())?
+            assert develop("/photos", "/cache", phos.Photo { source_bytes: 0, ..p.clone() }).note == ""
+        }
+    }
+}
+
+test "what a program appended to a photo does not matter, and a PNG that breaks off is damaged" {
+    provide { std.sys.MemFs } {
+        let png = image.png_encode(sunset(200, 120))?
+        let jpg = image.jpeg_encode_420(sunset(200, 120), 80)?
+        assert png_end(png) == png.len() && png_end(jpg) == jpg.len() && png_end([]) == 0
+        let more: Vec<Vec<u8>> = [[0], b"\r\nnotes of a program".to_vec(), Vec.filled(13, 255), png.clone()]
+        for tail in more {
+            for (name, whole) in [("a.png", png.clone()), ("a.jpg", jpg.clone())] {
+                let long = whole.clone()
+                for b in tail { long.push(b) }
+                assert name == "a.jpg" || png_end(long) == whole.len()
+                assert shoot(name, long)?.problem == ""
+            }
+        }
+        for n in [png.len() - 1, png.len() - 12, png.len() / 2, 20, 9] {
+            let part = png[0..n].to_vec()
+            assert png_end(part) == n && shoot("a.png", part)?.key == ""
+        }
+    }
+}
+
+test "files that are not photos say so in plain words" {
+    provide { std.sys.MemFs } {
+        let jpg = image.jpeg_encode_420(sunset(64, 48), 80)?
+        let huge = jpg.clone()
+        let none = jpg.clone()
+        for i in 2..jpg.len() - 9 {
+            if jpg[i] == 0xff && jpg[i + 1] == 0xc0 {
+                for k in 0..4u64 { huge[i + 5 + k] = 0xff; none[i + 5 + k] = 0 }
+                break
+            }
+        }
+        let cases: Vec<(str, Vec<u8>, str)> = [
+            ("empty.jpg", [], "empty"), ("text.jpg", b"hello there, not a photo".to_vec(), "not a JPEG"),
+            ("cut.jpg", jpg[0..jpg.len() / 2].to_vec(), "damaged"), ("start.jpg", jpg[0..2].to_vec(), "damaged"),
+            ("huge.jpg", huge, "65535"), ("none.jpg", none, "damaged"),
+            ("phone.jpg", b"\0\0\0\x18ftypheic\0\0\0\0".to_vec(), "HEIC"), ("raw.jpg", [0x49, 0x49, 0x2a, 0, 8, 0, 0, 0], "raw"),
+        ]
+        for (name, bytes, say) in cases {
+            let p = shoot(name, bytes.clone())?
+            assert p.key == "" && p.widths.is_empty() && p.title == "Kept"
+            assert p.problem.contains(say)
+        }
+        assert develop("/photos", "/cache", phos.Photo { id: "a/gone.jpg" }).problem != ""
+        assert develop("/photos", "/cache", phos.Photo { id: "../secret.jpg" }).problem != ""
+        assert develop("/photos", "/cache", phos.Photo {}).problem != ""
+    }
+}
+
+test "the ladder ends at the photo's own width" {
+    assert ladder(6000) == [480, 800, 1200, 1800, 2560, 3840]
+    assert ladder(3840) == [480, 800, 1200, 1800, 2560, 3840]
+    assert ladder(3000) == [480, 800, 1200, 1800, 2560, 3000]
+    assert ladder(2624) == [480, 800, 1200, 1800, 2624]
+    assert ladder(480) == [480]
+    assert ladder(1) == [1]
+}

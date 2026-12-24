@@ -1,0 +1,150 @@
+# Design
+
+Phos means light, and light is the only colour on the site. The bold thing on every screen is a photo;
+everything around it is quiet.
+
+## Light
+
+The interface has no colour of its own. Paper and ink are near white and near black, and the palettes
+change only those two. Every other hue comes from the photo on the screen. While developing a photo,
+Phos measures the colour of its light, and on a dark page the photo throws that light on the wall around
+it. On white paper it would look like a stain, so there it does not.
+
+Phos also measures how bright a photo is where words sit. On most photos the words are white, and the photo
+gets just dark enough behind them. On a bright one they are black and it gets a little lighter, so that snow
+stays snow and a white studio stays white. A phone shows another part of a photo than a desktop window does,
+so the same photo can carry black words on one and white ones on the other.
+
+## The first screen
+
+One photo fills the window, with a headline set on it in plain ink. Scrolling steps back from it until it
+is one print on a wall, among up to five others that hang at slightly different distances. hero.css works
+out where every print starts from where it hangs in the end, so nothing but the photo can be seen before
+the visitor moves. You can also keep the first screen still.
+
+The headline has the room between the site's name and the text, and is as large as looks good or as large as
+fits, whichever is less. The server knows how wide each letter is and works out what fits on one line, on
+two, on three (`src/view/fit.blood`), so no script measures anything and nothing jumps. A long headline is
+set smaller, and the photo gets darker behind it as far up as it reaches.
+
+Where the words do not fit, nothing is squeezed. The headline has the window to itself, and the text and the buttons
+begin where the window ends, so that nothing to press ever lies under the menu when the page opens. The first screen
+scrolls to its end, over a photo that stays where it is, and only then does the photo step back. That happens with a
+lot of text or long buttons on a phone that lies on its side, and with a word that has no end. How high the first
+screen is comes from an unseen copy of its words, in which the place of the menu is kept free (`hero__stand` in
+hero.css).
+
+The title of the photo stands under it once it hangs on the wall. A long one stands below the wall and scrolls by.
+
+## Galleries
+
+On the galleries page each gallery is a strip of its photos: whole, all of one height, running off the edge
+of the window like a contact sheet. A gallery opens on its cover, full screen, and goes on in lines of photos
+that all reach the same margins. No photo is cropped there, and a tall one is not left alone at the end. The
+page closes with the cover of the next gallery. A category gets the same page as a gallery you put together,
+because a visitor cannot tell one from the other.
+
+## The end of a page
+
+Every page ends with the logo and the name, as wide as the window allows. The point of light in the mark
+shines on the letters and fades with the distance; it comes on as the end of the page scrolls into view.
+
+## Glass
+
+Things you operate are made of clear glass: the dock, buttons, the category switcher, the panels of the
+admin area. The glass is thin, with a hair of light on its edge. If you notice it before you notice the
+photo, there is too much of it.
+
+Type is never glass. Photos are not either: they keep their corners and have no frame and no shadow,
+except where you round a corner in a scene. That is how you tell a picture from a control.
+
+It blurs what lies behind it and makes it a little darker or lighter. It does not bend the photo or give
+it coloured edges.
+
+## Motion
+
+Scrolling drives the motion, and Phos never takes over the scroll wheel. Nothing plays by itself, apart
+from the first photo, which settles once when the page opens.
+
+In a scene each photo hangs at a distance you choose. Close ones pass quickly and grow large, far ones
+move little, as they would from a moving camera. A photo that comes too close to look at fades away.
+
+## Graphics memory
+
+A browser paints whatever grows on screen at the largest size it will reach. On a large display that is
+30 to 80 MB for each layer, and a page that asks for more than it gets is shown with pieces missing. So
+everything that grows is one of two things:
+
+- A single photo with nothing else in its layer: no placeholder under it, no line around it, no clipped
+  edge. The browser then keeps it at the size of its file. `web/site/js/photo.js` sees to that once a
+  photo has loaded.
+- A small canvas for whatever is soft, such as light, dust, dusk or a photo far out of focus. The graphics
+  chip enlarges it for free.
+
+A photo that fills the window is the most expensive thing on a page. On displays with two pixels to the point
+the browser is asked for a sixth less than it could show (`covering` in `src/view/parts.blood`). On a laptop
+that is a file 2560 pixels wide instead of 3840: half the download, less than half the memory, and no
+difference to the eye.
+
+What a page takes is measured against two pages without any design: one shows the very same image files at about
+the same sizes, the other shows every photo as wide as the window.
+
+```sh
+node tests/graphics.mjs http://127.0.0.1:8080/
+```
+
+The numbers are what Chromium's renderer reports for the page itself: the tiles it has painted (`cc/tile_memory`)
+and the photos it keeps decoded (`cc/image_memory`). They are good for comparing pages. They are not the graphics
+memory of the machine, because the browser's graphics process, the window and the driver need more. This is the home
+page with every section and the 16 sample photos, in a window of 1440 by 900 points, two pixels to the point:
+
+| | Home page | Same files, no design | Photos as wide as the window, no design |
+| --- | --- | --- | --- |
+| Right after scrolling through all of it in ten seconds | 330 MB | 220 MB | 440 to 500 MB |
+| Ten seconds later, untouched | 165 MB | 215 MB | 420 to 480 MB |
+| Back at the top, after ten more seconds | 165 MB | 185 MB | 390 to 460 MB |
+
+So the design costs something while you scroll: half as much again as the same files on a plain page. That is also
+the most it takes on the way. About half of the 330 MB are tiles that Chromium no longer shows and keeps for some
+seconds to paint on again. Once the page rests they are gone, and it takes a little less than the plain one.
+
+Chromium's task manager shows more, because it adds the browser's own work. Compare a page there with another
+page full of photos. The device emulation in the developer tools enlarges the picture but not the memory.
+
+## Type
+
+Commissioner is the typeface of everything there is to read, and Look offers three forms of it. The name of the
+site is set in Playfair Display, beside the logo, and nothing else is. Type is always plain ink.
+
+The names in Collections and the heading over the selected work fill the room they have, like the headline of the
+first screen. Other headings are never larger than what keeps their longest word on one line, so
+`Unternehmenskommunikation` stays whole on the smallest phone.
+
+There is a least size for everything: headings are never smaller than the text around them, and nothing is smaller
+than 14 px. A word may only break when it is longer than 15 times the size of its letters, which no ordinary word is.
+Then it takes the lines it needs, and its section grows.
+
+Words that do not fit a pinned section leave it. The words of the selected work stand beside the first photo. When
+they are too long for that place they stand above the photos instead and scroll by, and the photos start to travel
+once they have passed. A long caption stands beside its photo instead of under it. A name without an end in
+Collections, or more than about eight lines on a panel, makes it taller, and that one scrolls by too, over a photo that
+stays. A scene with a lot to say shows its first lines while it stands still and the rest as it moves on. No words are
+ever shortened.
+
+The buttons under the quotes stand close to the quote that is shown, however long the others are. The space changes
+while one quote gives way to the next, and what a visitor reads further down does not move. Without JavaScript there
+are no buttons, and the longest quote sets the height.
+
+## How pages adapt
+
+| When | Then |
+| --- | --- |
+| The visitor's device is set to dark or light | The site follows, unless you fixed one in Look |
+| The window is narrower than 768 px | A scene uses its phone arrangement |
+| The device asks for less motion, or Look is set to still | Everything stands still as a composed page, without long empty stretches |
+| Look is set to calm | Gentle fades stay. Travel and pinned sections go |
+| The device asks for less transparency, or glass is set to solid | Glass becomes an opaque surface |
+| The browser has no scroll-driven animations | A small script moves the first screen and the scenes. Other sections stand still |
+| Words do not fit the window | The first screen gets taller, the words of the selected work stand above its photos, and a long caption stands beside its photo |
+| JavaScript is off | All photos, words and links are there |
+| A photo is not loaded yet | Its blurred version and colour hold the place |

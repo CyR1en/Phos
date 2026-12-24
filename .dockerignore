@@ -1,17 +1,10 @@
-node_modules/
-.git/
-.gitignore
-*.md
-.env
-.env.local
-.env.*
-*.log
-dist/
-public/photos/
-.DS_Store
-.astro/
-config/
-AppData/
-src/generated/
-public/site-config.json
-tests/
+# Only what the image is made of.
+*
+!docker/entrypoint.sh
+!package.blood
+!package.lock
+!src
+!web
+**/.DS_Store
+**/*_tests.blood
+**/*.test.mjs

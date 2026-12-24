@@ -1,0 +1,22 @@
+/* The dock: one piece of glass that carries the navigation. It draws together while you travel down the page and opens
+   again when you turn back, point at it or tab into it. dock.js measures it once and only toggles attributes. */
+.dock{position:fixed;z-index:50;left:50%;bottom:calc(max(1rem,env(safe-area-inset-bottom)) + .25rem);translate:-50% 0;display:flex;align-items:center;padding:.3125rem;max-width:calc(100vw - 1.25rem);view-transition-name:dock;view-transition-class:glass;contain:layout;transition:color .4s,background-color .4s}
+.dock__list{display:flex;position:relative}
+.dock__list>li{overflow:clip;transition:width .55s var(--spring),opacity .3s}
+.dock__link{position:relative;z-index:2;display:block;padding:.6875rem 1.0625rem;border-radius:999px;font-size:.9688rem;font-weight:450;letter-spacing:-.006em;line-height:1.35;white-space:nowrap;text-decoration:none;-webkit-tap-highlight-color:transparent}
+.dock__link:focus-visible,.dock__mode:focus-visible{outline-offset:-3px;border-radius:999px}
+/* the drop: a little more light under the place you are, or the one you are about to go to */
+.dock__drop,.dock:not([data-ready]) .dock__link[aria-current]{background:light-dark(rgb(0 0 0/.07),rgb(255 255 255/.13))}
+.dock__drop{position:absolute;z-index:0;left:0;top:0;bottom:0;width:var(--dw);border-radius:999px;translate:var(--dx) 0;transition:translate .6s var(--spring),width .6s var(--spring),opacity .3s}
+.dock__drop[data-none]{opacity:0}
+.dock__mode{position:relative;z-index:2;display:grid;place-items:center;width:2.75rem;height:2.75rem;border-radius:999px;transition:width .55s var(--spring),opacity .3s}
+.dock__mode svg{width:1.375rem;fill:none;stroke:currentColor;stroke-width:1.5;transition:rotate .7s var(--spring)}
+.dock__mode path{fill:currentColor;stroke:none}
+.dock__mode[aria-pressed=true] svg{rotate:180deg}
+.dock[data-ready] .dock__list>li{width:var(--w)}
+.dock[data-compact] .dock__list>li:not([data-here]),.dock[data-compact] .dock__mode{width:0;opacity:0;visibility:hidden;transition:width .55s var(--spring),opacity .2s,visibility 0s .3s}
+.dock[data-compact] .dock__drop{opacity:0}
+@media (max-width:26rem){.dock__link{padding-inline:.75rem;font-size:.9375rem}.dock__mode{width:2.5rem}}
+@media (max-width:22rem){.dock__link{padding-inline:.5rem}}
+/* A narrow window with very large text (the width counts in the reader's own letters): everything still fits. */
+@media (max-width:19em){.dock__link{padding-inline:1.6vw;font-size:4.4vw}.dock__mode{width:1.5rem}.dock__mode svg{width:1rem}}

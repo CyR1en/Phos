@@ -1,0 +1,517 @@
+namespace phos.server
+
+// Reading the SVG of a logo. A browser shows nothing of a file with one mistake in it, so everything a
+// browser insists on is checked here. `xml.Scanner` finds the tags and checks how each one is written. That
+// they close, that prefixes and entities were declared and that something is drawn is checked below.
+
+priv const SVG_SPACE: str = "http://www.w3.org/2000/svg"
+priv const XML_SPACE: str = "http://www.w3.org/XML/1998/namespace"
+/// Deeper than any program nests.
+priv const MOST_DEEP: u64 = 500
+/// Prefixes that hold in one place.
+priv const MOST_SPACES: u64 = 200
+/// Tags to draw. A logo has a few hundred, but a small file can ask for billions: one `use` shows a group
+/// of ten others, and so on.
+priv const MOST_TAGS: u64 = 20000
+
+/// What stands inside these is not drawn where it stands.
+priv const NOT_SHOWN: [str; 15] = ["defs", "symbol", "clipPath", "mask", "marker", "pattern", "linearGradient", "radialGradient", "filter", "style", "script", "title", "desc", "metadata", "font"]
+/// The colours in these are never seen.
+priv const NOT_PAINTED: [str; 8] = ["clipPath", "mask", "style", "script", "title", "desc", "metadata", "font"]
+priv const SHAPES: [str; 7] = ["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"]
+/// Whoever uses these wants more than a shape.
+priv const PICTURES: [str; 3] = ["image", "pattern", "filter"]
+/// `svg.render` leaves these out or draws them differently.
+priv const UNSURE: [str; 8] = ["radialGradient", "marker", "svg", "animate", "animateTransform", "animateMotion", "set", "style"]
+
+/// What there is to know about an SVG without drawing it.
+pub struct Drawing {
+    /// Something in it is drawn.
+    pub draws: bool = false
+    /// It shows a picture from another file, which browsers do not load for a logo.
+    pub linked: bool = false
+    /// It has photos, patterns or effects.
+    pub pictures: bool = false
+    /// `svg.render` does not know everything that is in it.
+    pub unsure: bool = false
+    /// Drawing it would take too long.
+    pub vast: bool = false
+    /// It paints with something that stands elsewhere in the file.
+    pub borrowed: bool = false
+    /// The colours in it. Gradients count with every colour they have.
+    pub colours: Set<str> = Set.new<str>()
+}
+
+/// Where the reader is: one tag that is still open.
+priv struct Open {
+    name: str
+    /// How many prefixes there were before it.
+    spaces: u64
+    /// The part it belongs to.
+    part: u64
+    shown: bool
+    paints: bool
+    /// Words in here are drawn.
+    words: bool
+    /// This tag or one around it says how shapes are filled. Otherwise they are black.
+    filled: bool
+}
+
+/// A tag with an id, and what is drawn when a `use` shows it. The first one stands for the whole file.
+priv struct Part {
+    tags: u64 = 0
+    /// Tags in it that have an id themselves, as places in the list.
+    inside: Vec<u64> = []
+    uses: Vec<str> = []
+}
+
+priv struct Reader {
+    found: Drawing = Drawing {}
+    entities: Map<str, str> = Map.new<str, str>()
+    /// Prefixes and what they stand for, the innermost last. The one without a name is for tags without a prefix.
+    spaces: Vec<(str, str)> = []
+    open: Vec<Open> = []
+    /// The selectors in style sheets that say how something is filled.
+    fills: Set<str> = Set.new<str>()
+    parts: Vec<Part> = [Part {}]
+    ids: Map<str, u64> = Map.new<str, u64>()
+    uses: Vec<str> = []
+}
+
+priv fn refuse(why: str) -> phos.Trouble { phos.Trouble { status: 415, message: why.clone() } }
+
+priv fn broken() -> phos.Trouble { refuse("That SVG is damaged or incomplete, so a browser would not show it. Export it again.") }
+
+/// Reads the whole file, or says what to do about it.
+pub fn read_drawing(bytes: [u8]) -> Drawing fails { phos.Trouble } {
+    let text = in_utf8(bytes)?
+    let r = Reader {}
+    r.styles(text)?
+    let scanner = xml.Scanner.new()
+    scanner.push(std.bytes.of_str(text))
+    scanner.finish()
+    let (first, rooted, typed) = (true, false, false)
+    loop {
+        let step = scanner.next() catch { _ => fail broken() }
+        let .Token { token } = step else { break }
+        let buf = scanner.buffer()
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                if r.open.is_empty() {
+                    if rooted { fail broken() }
+                    rooted = true
+                }
+                r.tag(buf, token)?
+            }
+            .EndTag => {
+                let last = r.open.pop() ?? fail broken()
+                if last.name != std.text.from_utf8_lossy(token.qualified(buf)) { fail broken() }
+                r.spaces.truncate(last.spaces)
+            }
+            .Text | .Cdata => {
+                let raw = std.text.from_utf8_lossy(token.content(buf))
+                let blank = raw.trim() == ""
+                if !r.open.is_empty() && r.open.get_view(r.open.len() - 1) is .Some(here) {
+                    if token.kind is .Text { let _words = r.resolved(raw)? }
+                    if here.words && !blank { r.found.draws = true }
+                } else if token.kind is .Cdata || !blank { fail broken() }
+            }
+            .Pi => {
+                let name = std.text.from_utf8_lossy(token.qualified(buf))
+                if name.contains(":") || (name.lower() == "xml" && !(first && name == "xml")) { fail broken() }
+            }
+            .Declaration => {
+                if typed || rooted || std.text.from_utf8_lossy(token.qualified(buf)) != "DOCTYPE" { fail broken() }
+                typed = true
+                r.doctype(token.content(buf))?
+            }
+            .Comment => {}
+        }
+        first = false
+    }
+    if !rooted || !r.open.is_empty() { fail broken() }
+    for id in r.uses { if r.ids.contains(id) { r.found.draws = true } }
+    r.found.vast = r.tags_to_draw() >= MOST_TAGS
+    r.found
+}
+
+/// How many tags there are when every `use` is followed, up to `MOST_TAGS`.
+priv fn Reader.tags_to_draw(r: Reader) -> u64 {
+    let total: Vec<u64> = Vec.filled(r.parts.len(), 0u64)
+    // What stands inside a part comes after it in the list, so going backwards leaves only uses of earlier
+    // parts for another round. Rounds that never end are a circle.
+    for _ in 0..20u64 {
+        let done = true
+        let i = r.parts.len()
+        while i > 0 {
+            i -= 1
+            let .Some(part) = r.parts.get_view(i) else { break }
+            let n = part.tags
+            for k in part.inside { n += total[k] }
+            for id in part.uses { if r.ids.lookup_str(id) is .Some(k) { n += total[k] } }
+            n = std.num.min(n, MOST_TAGS)
+            if n != total[i] {
+                total[i] = n
+                done = false
+            }
+        }
+        if done { return total[0] }
+    }
+    MOST_TAGS
+}
+
+// -- How it is written -------------------------------------------------------
+
+/// The document as text. Not every browser reads more than UTF-8 in a picture, so nothing else is taken. A
+/// file that names another encoding and has no letters beyond ASCII is the same in both.
+pub fn in_utf8(bytes: [u8]) -> str fails { phos.Trouble } {
+    let n = bytes.len()
+    let other = refuse("Phos cannot read how the letters in that SVG are stored. Save it again as UTF-8.")
+    if n >= 2 && ((bytes[0] == 0xff && bytes[1] == 0xfe) || (bytes[0] == 0xfe && bytes[1] == 0xff)) { fail other }
+    let marked = n >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf
+    let rest = bytes[(if marked { 3u64 } else { 0u64 })..]
+    let named = encoding_of(std.text.from_utf8_lossy(rest[0..std.num.min(rest.len(), 1000)]))?
+    if named != "" && named != "utf-8" && named != "utf8" {
+        if named != "us-ascii" && !named.starts_with("iso-8859-") && !named.starts_with("windows-125") { fail other }
+        for b in rest { if b >= 128 { fail other } }
+    }
+    std.text.from_utf8_slice(rest) catch { _ => fail if named == "" { other } else { broken() } }
+}
+
+/// The encoding named in the first line, `<?xml version="1.0" encoding="UTF-8"?>`, in small letters.
+priv fn encoding_of(head: str) -> str fails { phos.Trouble } {
+    if !head.starts_with("<?xml") || head.starts_with("<?xml-") { return "" }
+    let end = head.find("?>") ?? fail broken()
+    // What stands in it is written like the inside of a tag.
+    let scanner = xml.Scanner.new()
+    scanner.push(std.bytes.of_str("<x${head[5..end]}/>"))
+    scanner.finish()
+    let step = scanner.next() catch { _ => fail broken() }
+    let .Token { token } = step else { fail broken() }
+    if !(token.kind is .EmptyTag) || token.end != end - 5 + 4 { fail broken() }
+    let buf = scanner.buffer()
+    let place: u64 = 0
+    let encoding = ""
+    let it = token.attrs(buf)
+    while it.next(buf) is .Some(a) {
+        let name = std.text.from_utf8_lossy(a.qualified(buf))
+        let value = std.text.from_utf8_lossy(a.raw_value(buf))
+        let turn: u64 = if name == "version" { 1 } else if name == "encoding" { 2 } else if name == "standalone" { 3 } else { 0 }
+        if turn <= place || (place == 0 && turn != 1) { fail broken() }
+        if (turn == 1 && value != "1.0") || (turn == 3 && value != "yes" && value != "no") || value == "" { fail broken() }
+        if turn == 2 { encoding = value.lower() }
+        place = turn
+    }
+    if place == 0 { fail broken() }
+    encoding
+}
+
+/// Text with its references resolved. Fails on one that would stop a browser.
+priv fn Reader.resolved(r: Reader, raw: str) -> str fails { phos.Trouble } {
+    if !raw.contains("&") { return raw.clone() }
+    let out = ""
+    let first = true
+    for part in raw.split("&") {
+        if first {
+            first = false
+            out.push(part)
+            continue
+        }
+        let end = part.find(";") ?? 0
+        let name = part[0..end].clone()
+        let whole = "&$name;"
+        let known = xml.decode(whole)
+        if end > 0 && known != whole { out.push(known) }
+        else if r.entities.get_view(name) is .Some(value) { out.push(value) }
+        else { fail refuse("An \"&\" in that SVG stops a browser from showing it. Export it again, or write \"&amp;\" in its place.") }
+        out.push(part[end + 1..])
+    }
+    out
+}
+
+/// `<!DOCTYPE svg …>`. Older versions of Illustrator declare the addresses of their namespaces in it.
+priv fn Reader.doctype(mut r: Reader, text: [u8]) fails { phos.Trouble } {
+    let odd = refuse("Phos cannot read the DOCTYPE at the start of that SVG. Export it again as plain SVG, or take the DOCTYPE out.")
+    let at: u64 = 7
+    if !blanks(text, mut at) || word(text, mut at) == "" { fail odd }
+    let more = blanks(text, mut at)
+    let kind = word(text, mut at)
+    if kind != "" {
+        if !more || (kind != "PUBLIC" && kind != "SYSTEM") { fail odd }
+        for _ in 0..(if kind == "PUBLIC" { 2u64 } else { 1u64 }) {
+            if !blanks(text, mut at) || quoted_in(text, mut at) is .None { fail odd }
+        }
+        let _ = blanks(text, mut at)
+    }
+    if at < text.len() && text[at] == '[' {
+        at += 1
+        loop {
+            let _ = blanks(text, mut at)
+            if at >= text.len() { fail odd }
+            if text[at] == ']' { break }
+            // Entities with plain text in them, and nothing else: more would have to be followed the way a browser does.
+            if word(text, mut at) != "<!ENTITY" || !blanks(text, mut at) { fail odd }
+            let name = word(text, mut at)
+            if name == "" || name.contains("%") || !blanks(text, mut at) { fail odd }
+            let .Some(value) = quoted_in(text, mut at) else { fail odd }
+            for bad in ["<", "&", "%"] { if value.contains(bad) { fail odd } }
+            let _ = blanks(text, mut at)
+            if at >= text.len() || text[at] != '>' { fail odd }
+            at += 1
+            // The first one counts.
+            if !r.entities.contains(name) { r.entities.insert(name, value) }
+        }
+        at += 1
+        let _ = blanks(text, mut at)
+    }
+    if at != text.len() { fail odd }
+}
+
+/// Skips white space. False when there was none.
+priv fn blanks(text: [u8], mut at: u64) -> bool {
+    let from = at
+    while at < text.len() && std.text.is_ascii_space(text[at]) { at += 1 }
+    at > from
+}
+
+/// Everything up to white space, a quote, a bracket or the end of the tag.
+priv fn word(text: [u8], mut at: u64) -> str {
+    let from = at
+    while at < text.len() && !std.text.is_ascii_space(text[at]) && text[at] != '"' && text[at] != '\'' && text[at] != '[' && text[at] != ']' && text[at] != '>' { at += 1 }
+    std.text.from_utf8_lossy(text[from..at])
+}
+
+/// What stands in quotes, or nothing when no quote begins here.
+priv fn quoted_in(text: [u8], mut at: u64) -> Option<str> {
+    if at >= text.len() || (text[at] != '"' && text[at] != '\'') { return .None }
+    let end = std.bytes.find_byte(text, at + 1, text.len(), text[at])
+    if end >= text.len() { return .None }
+    let value = std.text.from_utf8_lossy(text[at + 1..end])
+    at = end + 1
+    .Some(value)
+}
+
+// -- What is in it -----------------------------------------------------------
+
+/// Takes in one tag. The namespaces in it hold for its own name as well.
+priv fn Reader.tag(mut r: Reader, buf: [u8], token: xml.Token) fails { phos.Trouble } {
+    let name = std.text.from_utf8_lossy(token.qualified(buf))
+    let spaces = r.spaces.len()
+    let attrs: Vec<(str, str)> = []
+    let it = token.attrs(buf)
+    while it.next(buf) is .Some(a) {
+        let key = std.text.from_utf8_lossy(a.qualified(buf))
+        let value = r.resolved(std.text.from_utf8_lossy(a.raw_value(buf)))?
+        if key == "xmlns" { r.spaces.push(("", move value)) }
+        else if key.starts_with("xmlns:") {
+            let prefix = key[6..].clone()
+            if prefix == "" || prefix.contains(":") || prefix == "xmlns" || value == "" || (prefix == "xml") != (value == XML_SPACE) { fail broken() }
+            r.spaces.push((move prefix, move value))
+        } else { attrs.push((move key, move value)) }
+    }
+    if r.spaces.len() > MOST_SPACES || r.open.len() >= MOST_DEEP { fail refuse("That SVG is nested too deeply. Export it again as plain SVG.") }
+    // Two prefixes can stand for the same thing, and then these are one attribute given twice.
+    let twice: Set<str> = Set.new<str>()
+    for a in attrs {
+        if !a.0.contains(":") { continue }
+        let (space, own) = r.named(a.0)?
+        if !twice.insert("$own $space") { fail broken() }
+    }
+    let (space, own) = r.named(name)?
+    if r.open.is_empty() {
+        if own != "svg" { fail refuse("That is not an SVG picture. Use an SVG or PNG file.") }
+        if space != SVG_SPACE { fail refuse("That SVG seems to be copied out of a page. Export it as a file, or add xmlns=\"http://www.w3.org/2000/svg\" to its first tag.") }
+        if size_of(value_of(attrs, "viewBox"), value_of(attrs, "width"), value_of(attrs, "height")) is .None {
+            fail refuse("That SVG does not say how large it is. Export it with a viewBox, or with a width and a height.")
+        }
+    }
+    let here = r.place(move name, spaces, space, own, attrs)
+    if token.kind is .StartTag { r.open.push(move here) } else { r.spaces.truncate(spaces) }
+}
+
+/// The namespace of a tag or an attribute, and its name without the prefix.
+priv fn Reader.named(r: Reader, name: str) -> (str, str) fails { phos.Trouble } {
+    let parts = name.split(":")
+    let own = parts.get_cloned(parts.len() - 1) ?? fail broken()
+    let prefix = if parts.len() == 1 { "" } else { parts.get_cloned(0) ?? "" }
+    if parts.len() > 2 || own == "" || (parts.len() == 2 && (prefix == "" || !begins_name(own))) { fail broken() }
+    if prefix == "xml" { return (XML_SPACE.clone(), own.clone()) }
+    let i = r.spaces.len()
+    while i > 0 {
+        i -= 1
+        if r.spaces.get_view(i) is .Some(s) && s.0 == prefix { return (s.1.clone(), own.clone()) }
+    }
+    if prefix != "" { fail broken() }
+    ("", own.clone())
+}
+
+/// The scanner looks at the start of the whole name only, and `a:1` has a second one.
+priv fn begins_name(name: str) -> bool {
+    let bytes: [u8] = name
+    !(std.text.is_ascii_digit(bytes[0]) || bytes[0] == '-' || bytes[0] == '.')
+}
+
+/// Notes what a tag adds to the picture, and what holds inside it.
+priv fn Reader.place(mut r: Reader, move name: str, spaces: u64, space: str, own: str, attrs: Vec<(str, str)>) -> Open {
+    let root = r.open.is_empty()
+    let here = Open { name: move name, spaces, part: 0, shown: true, paints: true, words: false, filled: false }
+    if !root && r.open.get_view(r.open.len() - 1) is .Some(outer) {
+        here.part = outer.part
+        here.shown = outer.shown
+        here.paints = outer.paints
+        here.words = outer.words
+        here.filled = outer.filled
+    }
+    if space != SVG_SPACE {
+        // The notes of a drawing program. Only HTML inside the drawing is shown.
+        if !here.words { here.shown = false; here.paints = false }
+        return here
+    }
+    let style = value_of(attrs, "style")
+    if among(NOT_SHOWN, own) || value_of(attrs, "display") == "none" || style.replace(" ", "").contains("display:none") || value_of(attrs, "requiredExtensions") != "" { here.shown = false }
+    if among(NOT_PAINTED, own) { here.paints = false }
+    if among(PICTURES, own) && here.paints { r.found.pictures = true }
+    if among(UNSURE, own) && !root { r.found.unsure = true }
+    if own == "text" || own == "foreignObject" { here.words = here.shown }
+    if own == "text" { r.found.unsure = true }
+    if own == "foreignObject" && here.shown { r.found.pictures = true }
+    if style.contains("transform") || style.contains("blend-mode") { r.found.unsure = true }
+
+    let id = value_of(attrs, "id")
+    if id != "" {
+        let next = r.parts.len()
+        r.parts[here.part].inside.push(next)
+        r.parts.push(Part {})
+        // Of two with the same id the first one counts.
+        if !r.ids.contains(id) { r.ids.insert(id.clone(), next) }
+        here.part = next
+    }
+    r.parts[here.part].tags += 1
+    let target = value_of(attrs, "href")
+    if own == "use" && target.starts_with("#") { r.parts[here.part].uses.push(target[1..].clone()) }
+    if own == "use" && here.shown {
+        if target.starts_with("#") { r.uses.push(target[1..].clone()) } else { r.found.linked = true }
+    }
+    if own == "image" && here.shown {
+        if target.trim().lower().starts_with("data:") { r.found.draws = true } else { r.found.linked = true }
+    }
+    if among(SHAPES, own) && here.shown { r.found.draws = true }
+
+    if !here.paints { return here }
+    for a in attrs { if a.0 == "fill" || a.0 == "stroke" || (own == "stop" && a.0 == "stop-color") { r.colour(a.1) } }
+    if value_of(attrs, "fill") != "" || r.declarations(style, own == "stop") { here.filled = true }
+    if r.fills.contains("*") || r.fills.contains(own) || r.fills.contains("#$id") { here.filled = true }
+    for class in value_of(attrs, "class").split(" ") { if r.fills.contains(".$class") { here.filled = true } }
+    if own == "stop" && value_of(attrs, "stop-color") == "" && !style.contains("stop-color") && value_of(attrs, "class") == "" { r.colour("#000") }
+    if !here.filled && own != "line" && (among(SHAPES, own) || own == "text") { r.colour("#000") }
+    here
+}
+
+priv fn among(all: [str], x: str) -> bool {
+    for a in all { if a == x { return true } }
+    false
+}
+
+/// The value of an attribute, or empty. Links are found with a prefix and without.
+priv fn value_of(attrs: Vec<(str, str)>, name: str) -> str {
+    for a in attrs { if a.0 == name || (name == "href" && a.0.ends_with(":href")) { return a.1.clone() } }
+    ""
+}
+
+// -- Its colours -------------------------------------------------------------
+
+/// Reads the style sheets first, because tags before them follow them too.
+priv fn Reader.styles(mut r: Reader, text: str) fails { phos.Trouble } {
+    let scanner = xml.Scanner.new()
+    scanner.push(std.bytes.of_str(text))
+    scanner.finish()
+    let inside = false
+    let css = ""
+    loop {
+        let step = scanner.next() catch { _ => fail broken() }
+        let .Token { token } = step else { break }
+        match token.kind {
+            .StartTag => { inside = token.named(scanner.buffer(), "style") }
+            .EndTag => { inside = false }
+            .Text | .Cdata => { if inside { css.push(xml.decode(token.content(scanner.buffer()))); css.push("\n") } }
+            _ => {}
+        }
+    }
+    for rule in without_comments(css).split("}") {
+        let at = rule.find("{") ?? continue
+        let names = rule[0..at].clone()
+        // It looks different at different times, so it knows for itself how it wants to be seen.
+        if names.contains("@") { r.found.pictures = true }
+        if !r.declarations(rule[at + 1..], true) { continue }
+        for one in names.split(",") { let _ = r.fills.insert(one.trim()) }
+    }
+}
+
+priv fn without_comments(css: str) -> str {
+    let out = ""
+    let first = true
+    for part in css.split("/*") {
+        out.push(if first { part.clone() } else { part[((part.find("*/") ?? continue) + 2)..].clone() })
+        first = false
+    }
+    out
+}
+
+/// Notes the colours in `fill: red; stroke: #123`. True when it says how shapes are filled.
+priv fn Reader.declarations(mut r: Reader, text: str, stops: bool) -> bool {
+    let fills = false
+    for one in text.split(";") {
+        let at = one.find(":") ?? continue
+        let name = one[0..at].trim().lower()
+        if name == "fill" { fills = true }
+        if name == "fill" || name == "stroke" || (stops && name == "stop-color") { r.colour(one[at + 1..].clone().replace("!important", "")) }
+        if name.contains("filter") && one[at + 1..].trim() != "none" { r.found.pictures = true }
+    }
+    fills
+}
+
+priv fn Reader.colour(mut r: Reader, value: str) {
+    let v = value.trim().lower()
+    if v.starts_with("url(") { r.found.borrowed = true }
+    if v == "" || v == "none" || v == "transparent" || v == "inherit" || v.starts_with("url(") { return }
+    let bytes: [u8] = v
+    if v != "currentcolor" {
+        if svg.parse_color(bytes, svg.Span { start: 0, end: bytes.len() }) is .Some(c) { v = "${c.r} ${c.g} ${c.b}" }
+        else { r.found.unsure = true }
+    }
+    let _ = r.found.colours.insert(v)
+}
+
+// -- Its size ----------------------------------------------------------------
+
+/// The width and height that the first tag of an SVG gives, or nothing when a browser could not work with it.
+pub fn size_of(view: str, width: str, height: str) -> Option<(f64, f64)> {
+    let (wide, high) = (length(width), length(height))
+    if (wide ?? 1.0) <= 0.0 || (high ?? 1.0) <= 0.0 { return .None }
+    let box: Vec<f64> = []
+    for part in view.replace(",", " ").replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ") { if part != "" { box.push(number(part) ?? -1.0) } }
+    if box.len() == 4 {
+        if box[2] == 0.0 || box[3] == 0.0 { return .None }
+        // Browsers pass over one that makes no sense.
+        if box[2] > 0.0 && box[3] > 0.0 { return .Some((box[2], box[3])) }
+    }
+    if wide is .Some(w) && high is .Some(h) { .Some((w, h)) } else { .None }
+}
+
+/// A length in pixels. Nothing for one that depends on the page, such as `100%`.
+priv fn length(text: str) -> Option<f64> {
+    let t = text.trim().lower()
+    if t.ends_with("%") { return if (number(t[0..t.len() - 1]) ?? 1.0) == 0.0 { .Some(0.0) } else { .None } }
+    let units: [(str, f64); 10] = [("px", 1.0), ("pt", 4.0 / 3.0), ("pc", 16.0), ("mm", 96.0 / 25.4), ("cm", 96.0 / 2.54), ("in", 96.0), ("rem", 16.0), ("em", 16.0), ("ex", 8.0), ("", 1.0)]
+    for unit in units {
+        if !t.ends_with(unit.0) { continue }
+        let n = number(t[0..t.len() - unit.0.len()]) ?? return .None
+        return .Some(n * unit.1)
+    }
+    .None
+}
+
+priv fn number(text: str) -> Option<f64> {
+    let n = std.num.parse_f64(text.trim()) catch { _ => return .None }
+    if n.is_finite() { .Some(n) } else { .None }
+}

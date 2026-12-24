@@ -1,0 +1,704 @@
+namespace phos.view
+
+// The index of galleries, one gallery, and the wall of every photograph.
+//
+// Photographs keep their proportions everywhere. A row is a flex line whose items grow in
+// proportion to width / height, so every photo in it ends at the same height without a script
+// measuring anything.
+
+// ---------------------------------------------------------------------------
+// Links into the viewer
+// ---------------------------------------------------------------------------
+
+/// The attributes of a link that opens `p` in the viewer, each starting with a space. Put an
+/// `img` inside the link: the viewer reads the sizes and the blurred placeholder from it.
+/// `page` is the path the photo can also be seen on without a script, or empty for its category.
+/// The end of the address is written the way viewer.js writes it.
+pub fn view_attrs(p: phos.Photo, page: str) -> str {
+    let at = if page == "" { category_href(p.category) } else { page.clone() }
+    let out = " data-view=\"${esc(p.id)}\" href=\"${esc(at)}#photo=${url_part(p.id).replace("%2F", "/")}\""
+    out.push(" data-tone=\"${esc(p.tone)}\"")
+    if p.title != "" { out.push(" data-title=\"${esc(p.title)}\"") }
+    if p.description != "" { out.push(" data-text=\"${esc(p.description)}\"") }
+    let marks = exposure_marks(p.exposure)
+    if !marks.is_empty() { out.push(" data-mark=\"${esc(std.text.join(marks, "|"))}\"") }
+    if alt(p) == "" { out.push(" aria-label=\"Open photograph\"") }
+    out
+}
+
+/// What a lens barrel and a top plate would show, in reading order, without the empty ones.
+pub fn exposure_marks(e: phos.Exposure) -> Vec<str> {
+    let out: Vec<str> = []
+    if e.focal != "" { out.push(e.focal.clone()) }
+    if e.aperture != "" { out.push(e.aperture.clone()) }
+    if e.shutter != "" { out.push(e.shutter.clone()) }
+    if e.iso != "" { out.push(e.iso.clone()) }
+    out
+}
+
+/// The `view-transition-name` that carries a cover from a link to the page it opens.
+pub fn cover_name(slug: str) -> str {
+    let out = "cover-"
+    for i in 0..slug.len() {
+        let b = slug.byte(i)
+        if b < 128 && (std.text.is_ascii_alnum(b) || b == 45 || b == 95) {
+            out.push_byte(b)
+        } else {
+            out.push("_")
+        }
+    }
+    out
+}
+
+/// `1 photograph`, `12 photographs`.
+pub fn count_words(n: u64) -> str { if n == 1 { "1 photograph" } else { "$n photographs" } }
+
+/// Escapes text for an attribute in double quotes.
+pub fn esc(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+/// Width divided by height, and 1.5 for a photo whose size is unknown. A line of one pixel is a photo too, and nothing may
+/// be divided by zero, so there is a limit either way.
+pub fn ratio(p: phos.Photo) -> f64 {
+    if p.width == 0 || p.height == 0 { return 1.5 }
+    std.num.clamp(p.width.to_f64() / p.height.to_f64(), 0.05, 20.0)
+}
+
+/// The photos of a gallery that exist and are developed, once each, in the owner's order.
+pub fn photos_in(lib: phos.Library, ids: Vec<str>) -> Vec<phos.Photo> {
+    let there = index(lib)
+    there.photos(ids)
+}
+
+/// The developed photos of a category with its cover first.
+pub fn photos_of(c: phos.Category) -> Vec<phos.Photo> {
+    let out: Vec<phos.Photo> = []
+    for p in c.photos { if p.key != "" && p.id == c.cover { out.push(p.clone()) } }
+    for p in c.photos { if p.key != "" && p.id != c.cover { out.push(p.clone()) } }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Albums: every set of photographs with a page of its own
+// ---------------------------------------------------------------------------
+
+/// A gallery the owner put together, or a category. A visitor cannot tell one from the other.
+pub struct Album {
+    pub slug: str
+    pub href: str
+    pub name: str
+    pub text: str
+    /// The id of the photo on its cover.
+    pub cover: str
+    /// The owner put it together.
+    pub picked: bool
+}
+
+/// Everything a visitor may open, in order: the owner's galleries, then the categories. Unlisted
+/// galleries are left out, and so is whatever has no photos.
+pub fn albums(site: phos.Site, lib: phos.Library) -> Vec<Album> {
+    let there = index(lib)
+    let out: Vec<Album> = []
+    for i in 0..site.galleries.len() {
+        let .Some(g) = site.galleries.get_view(i) else { break }
+        if g.unlisted || g.slug == "" { continue }
+        let cover = cover_id(there, g)
+        if cover == "" { continue }
+        out.push(Album { slug: g.slug.clone(), href: gallery_href(g.slug), name: g.name.clone(), text: g.description.clone(), cover, picked: true })
+    }
+    for i in 0..lib.categories.len() {
+        let .Some(c) = lib.categories.get_view(i) else { break }
+        let cover = category_cover(c)
+        if cover == "" { continue }
+        out.push(Album { slug: c.slug.clone(), href: album_href(site, c.slug), name: category_label(c), text: c.description.clone(), cover, picked: false })
+    }
+    out
+}
+
+/// Where a category opens. One whose address is taken by a gallery of the owner's keeps its place
+/// on the wall of every photograph.
+pub fn album_href(site: phos.Site, slug: str) -> str {
+    for g in site.galleries { if g.slug == slug { return category_href(slug) } }
+    gallery_href(slug)
+}
+
+/// The photo on the cover of a gallery: the owner's choice, or the first one there is. The cover may
+/// come from outside the gallery. Empty when there is none.
+pub fn cover_id(there: Index, g: phos.Gallery) -> str {
+    if there.find(g.cover).is_some() { g.cover.clone() } else { there.first(g.photos) }
+}
+
+priv fn category_cover(c: phos.Category) -> str {
+    let first = ""
+    for i in 0..c.photos.len() {
+        let .Some(p) = c.photos.get_view(i) else { break }
+        if p.key == "" { continue }
+        if p.id == c.cover { return p.id.clone() }
+        if first == "" { first = p.id.clone() }
+    }
+    first
+}
+
+/// The first photos of an album, its cover before the others, and how many photos it has. A cover from outside is not one of
+/// them.
+priv fn strip_of(site: phos.Site, lib: phos.Library, there: Index, one: Album) -> (Vec<phos.Photo>, u64) {
+    let all: Vec<Spot> = []
+    if one.picked {
+        for g in site.galleries { if g.slug == one.slug { all = there.list(g.photos); break } }
+    } else {
+        for i in 0..lib.categories.len() {
+            let .Some(c) = lib.categories.get_view(i) else { break }
+            if c.slug != one.slug { continue }
+            for j in 0..c.photos.len() { if c.photos.get_view(j) is .Some(p) && p.key != "" { all.push(Spot { category: i, photo: j }) } }
+        }
+    }
+    let out: Vec<phos.Photo> = []
+    if there.find(one.cover) is .Some(p) { out.push(p.to_owned()) }
+    for s in all {
+        if out.len() >= FRAMES { break }
+        if photo_at(lib, s) is .Some(p) && p.id != one.cover { out.push(p.to_owned()) }
+    }
+    (out, all.len())
+}
+
+pub fn category_label(c: phos.Category) -> str { if c.name == "" { c.slug.clone() } else { c.name.clone() } }
+
+// ---------------------------------------------------------------------------
+// /galleries/
+// ---------------------------------------------------------------------------
+
+pub fn galleries(site: phos.Site, lib: phos.Library, ask: Ask) -> str {
+    let page = site.galleries_page
+    let heading = if page.heading == "" { "Galleries" } else { page.heading.clone() }
+    let all = albums(site, lib)
+    let share = page.seo.photo.clone()
+    let tone = ""
+    if all.get_view(0) is .Some(one) {
+        if find(lib, one.cover) is .Some(p) {
+            if share == "" { share = p.id.clone() }
+            tone = p.tone.clone()
+        }
+    }
+    let doc = Doc {
+        kind: "galleries",
+        title: if page.seo.title == "" { heading.clone() } else { page.seo.title.clone() },
+        description: if page.seo.description == "" { page.text.clone() } else { page.seo.description.clone() },
+        photo: share,
+        path: "/galleries/",
+        tone,
+    }
+    let h = http.HtmlBuf.with_capacity(65536)
+    open_page(mut h, site, lib, ask, doc)
+    // The more there are, the lower they lie, so that a few always fit on a screen.
+    let many = if all.len() > 12 { " reels--most" } else if all.len() > 5 { " reels--many" } else { "" }
+    h.raw("<div class=\"reels$many\" data-gallery=\"reels\">\n<header class=\"reels__head wrap\">")
+    h.elem("h1", [("class", "display reels__title whole"), ("style", longest_word(heading))], heading)
+    if page.text != "" { h.elem("p", [("class", "lede quiet reels__text")], page.text) }
+    h.raw("</header>\n")
+    let names: Set<str> = Set.new<str>()
+    let there = index(lib)
+    let first = true
+    for one in all {
+        // A name may be used once on a page, or the browser drops the whole transition.
+        let morph = cover_name(one.slug)
+        if !names.insert(morph.clone()) { morph = "" }
+        let (photos, count) = strip_of(site, lib, there, one)
+        reel(mut h, one, photos, count, morph, first)
+        first = false
+    }
+    if all.is_empty() {
+        h.raw("<div class=\"wrap\">")
+        nothing_yet(mut h, site, ask)
+        h.raw("</div>\n")
+    }
+    h.raw("</div>\n")
+    close_page(mut h, site, lib, ask, doc)
+    (move h).finish().into_str()
+}
+
+/// How many photos of an album lie in its strip. The rest wait on its own page.
+priv const FRAMES: u64 = 9
+
+/// One album: its photos side by side in a strip, all of one height and none of them cropped, and its
+/// name underneath. The strip runs off the edge of the window and can be pulled along.
+priv fn reel(mut h: http.HtmlBuf, one: Album, photos: Vec<phos.Photo>, count: u64, morph: str, first: bool) {
+    let .Some(cover) = photos.get_view(0) else { return }
+    let shown = photos.len()
+    let sum: f64 = 0.0
+    for i in 0..shown { if photos.get_view(i) is .Some(p) { sum += ratio(p) } }
+    h.raw("<article class=\"reel")
+    if sum < 1.8 { h.raw(" reel--short") }
+    h.raw("\" style=\"--r:${num(ratio(cover))};--sum:${num(sum)};--n:$shown\">\n<div class=\"reel__view\"><div class=\"reel__roll\" tabindex=\"-1\">\n")
+    for i in 0..shown {
+        let .Some(p) = photos.get_view(i) else { break }
+        let r = ratio(p)
+        // The name below is the one link a keyboard and a screen reader meet.
+        h.raw("<a class=\"reel__print\" href=\"${esc(one.href)}\" tabindex=\"-1\" aria-hidden=\"true\" style=\"--r:${num(r)}")
+        if i == 0 && morph != "" { h.raw(";view-transition-name:$morph") }
+        h.raw("\">")
+        let sizes = "(max-width: 700px) ${num(std.num.min(88.0, r * 110.0))}vw, ${num(r * 57.0)}vh"
+        let eager = first && i == 0
+        img(mut h, p, Img { sizes: if eager { sizes } else { "auto, $sizes" }, eager, alt: .Some("") })
+        h.raw("</a>\n")
+    }
+    h.raw("</div></div>\n<div class=\"reel__words\"><h2 class=\"reel__name whole\" style=\"${longest_word(one.name)}\"><a class=\"reel__link\" href=\"${esc(one.href)}\">")
+    h.text(one.name)
+    h.raw("</a></h2>")
+    if one.text != "" { h.elem("p", [("class", "reel__text quiet")], one.text) }
+    if count > 0 { h.raw("<p class=\"reel__count quiet\">${count_words(count)}</p>") }
+    h.raw("</div>\n</article>\n")
+}
+
+/// The whole library is empty. The owner gets a next step, a visitor gets a way to write.
+priv fn nothing_yet(mut h: http.HtmlBuf, site: phos.Site, ask: Ask) {
+    h.raw("<div class=\"bare\"><p class=\"head\">There are no photographs here yet.</p>")
+    if ask.preview {
+        h.raw("<p class=\"quiet\">Add some in the library, or copy folders of photos into your photos directory. Each folder becomes a category.</p>")
+    } else {
+        h.raw("<p><a class=\"bare__link\" href=\"/contact/\">")
+        h.text(if site.contact.heading == "" { "Contact" } else { site.contact.heading })
+        h.raw("</a></p>")
+    }
+    h.raw("</div>\n")
+}
+
+// ---------------------------------------------------------------------------
+// /galleries/<slug>/
+// ---------------------------------------------------------------------------
+
+/// One line of the edited sequence: `count` photos starting at `from`.
+pub struct Row {
+    /// `bleed` from edge to edge, `row` across the page, `pair` or `solo` in the middle of it.
+    pub kind: str
+    pub from: u64
+    pub count: u64
+}
+
+/// What the edit needs to know about a photo.
+@derive(Copy)
+pub struct Shape {
+    pub ratio: f64
+    /// The owner marked it as important.
+    pub strong: bool = false
+}
+
+/// Breaks a sequence into rows without changing its order. The same photos always give the same
+/// edit: full-bleed for panoramas and for a strong landscape once the eye has rested, pairs of tall
+/// photos, and rows of two to four in between. A tall photo stands alone only when nothing can stand
+/// beside it.
+pub fn edit(shapes: Vec<Shape>) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let n = shapes.len()
+    // The page opens on a full-bleed cover, so the first rows are never another one.
+    let rested: u64 = 0
+    let quiet_pair = true
+    let i: u64 = 0
+    while i < n {
+        let .Some(first) = shapes.get_view(i) else { break }
+        let last = i + 1 == n
+        let wide = first.ratio >= 1.3
+        // The photo after it would be the last one, and a tall one alone.
+        let widow = false
+        if i + 2 == n { if shapes.get_view(i + 1) is .Some(after) { widow = after.ratio < 1.15 } }
+        let full = first.ratio >= 1.9 || (!widow && ((wide && first.strong && rested >= 1) || (wide && (rested >= 5 || (last && rested >= 2)))))
+        if full {
+            rows.push(Row { kind: "bleed", from: i, count: 1 })
+            rested = 0
+            i += 1
+            continue
+        }
+        let sum: f64 = 0.0
+        let count: u64 = 0
+        while i + count < n && count < 4 {
+            let .Some(next) = shapes.get_view(i + count) else { break }
+            let saved = next.ratio >= 1.9 || (next.ratio >= 1.3 && next.strong && (count > 1 || first.ratio >= 1.15))
+            if count > 0 && saved { break }
+            // Two upright photos can stand as a pair, every other time.
+            if count == 2 && sum < 1.7 && quiet_pair && n - i - count >= 2 {
+                let strands = false
+                if shapes.get_view(i + count + 1) is .Some(after) {
+                    strands = next.ratio < 1.3 && (after.ratio >= 1.9 || (after.ratio >= 1.3 && after.strong))
+                }
+                if !strands { break }
+            }
+            sum += next.ratio
+            count += 1
+            if sum >= 1.95 { break }
+        }
+        // Never leave one upright photo alone on the last line.
+        if count > 0 && count < 4 && n - i - count == 1 {
+            if shapes.get_view(i + count) is .Some(orphan) {
+                if orphan.ratio < 1.15 {
+                    sum += orphan.ratio
+                    count += 1
+                }
+            }
+        }
+        if sum < 1.7 { quiet_pair = !quiet_pair }
+        rows.push(Row { kind: if count == 1 { "solo" } else if sum < 1.7 { "pair" } else { "row" }, from: i, count })
+        rested += count
+        i += count
+    }
+    rows
+}
+
+/// The page of a gallery, or of a category. `.None` when there is neither.
+pub fn gallery(site: phos.Site, lib: phos.Library, ask: Ask, slug: str) -> Option<str> {
+    if slug == "" { return .None }
+    for g in site.galleries {
+        if g.slug == slug { return .Some(one_gallery(site, lib, ask, g)) }
+    }
+    let .Some(c) = category(lib, slug) else { return .None }
+    let photos: Vec<str> = []
+    for p in photos_of(c) { photos.push(p.id.clone()) }
+    .Some(one_gallery(site, lib, ask, phos.Gallery { slug: slug.clone(), name: category_label(c), description: c.description.clone(), cover: c.cover.clone(), photos }))
+}
+
+priv fn one_gallery(site: phos.Site, lib: phos.Library, ask: Ask, g: phos.Gallery) -> str {
+    let there = index(lib)
+    let photos = there.photos(g.photos)
+    let path = gallery_href(g.slug)
+    let first = cover_id(there, g)
+    let tone = ""
+    if find(lib, first) is .Some(p) { tone = p.tone.clone() }
+    let doc = Doc {
+        kind: "gallery",
+        title: g.name.clone(),
+        description: g.description.clone(),
+        photo: first.clone(),
+        path: path.clone(),
+        tone,
+        noindex: g.unlisted,
+    }
+    let h = http.HtmlBuf.with_capacity(131072)
+    open_page(mut h, site, lib, ask, doc)
+    h.raw("<article class=\"gal\" data-gallery=\"one\" data-view-set=\"${esc(g.slug)}\">\n")
+    let opens = false
+    if find(lib, first) is .Some(cover) {
+        // The cover is the first photo of the set when it belongs to it, so it is not shown twice.
+        for p in photos { if p.id == first { opens = true } }
+        gallery_cover(mut h, g, cover, photos.len(), if opens { path.clone() } else { "" })
+    } else {
+        h.raw("<header class=\"gal__plain wrap\">")
+        gallery_name(mut h, "h1", "", g.name)
+        if g.description != "" { h.elem("p", [("class", "lede quiet")], g.description) }
+        h.raw("<p class=\"gal__none\">There are no photographs in this gallery yet.</p></header>\n")
+    }
+    let rest: Vec<phos.Photo> = []
+    for p in photos {
+        if opens && p.id == first { continue }
+        let one = p.clone()
+        if rest.len() >= BLURRED { one.blur = TONE_ONLY }
+        rest.push(one)
+    }
+    let shapes: Vec<Shape> = []
+    for p in rest { shapes.push(Shape { ratio: ratio(p), strong: p.priority > 0 }) }
+    if !rest.is_empty() {
+        h.raw("<div class=\"gal__sequence\">\n")
+        for row in edit(shapes) { gallery_row(mut h, rest, row, path) }
+        h.raw("</div>\n")
+    }
+    h.raw("</article>\n")
+    gallery_next(mut h, site, lib, if g.unlisted { "" } else { path.clone() })
+    close_page(mut h, site, lib, ask, doc)
+    (move h).finish().into_str()
+}
+
+/// The name on the cover, the same on its own page and at the end of the gallery before. A long one is set smaller.
+priv fn gallery_name(mut h: http.HtmlBuf, tag: str, more: str, name: str) {
+    let size = calm(name, 20.0, 0.5)
+    h.raw("<$tag class=\"${more}display gal__name whole\" style=\"${longest_word(name)}${if size < 1.0 { ";--calm:${num(size)}" } else { "" }}\">")
+    h.text(name)
+    h.raw("</$tag>")
+}
+
+/// The first screen of a gallery. `page` is empty when the cover is not one of its photos.
+priv fn gallery_cover(mut h: http.HtmlBuf, g: phos.Gallery, cover: phos.Photo, count: u64, page: str) {
+    h.raw("<header class=\"gal__cover on-photo\"${bright(cover)} data-sky=\"${sky(cover)}\" style=\"--tone:${cover.tone};--shade:${num(cover_shade(luma_words(cover)))};--shade-tall:${num(cover_shade(luma_foot(cover)))};--lift:${num(lift(cover))};--veil:${num(sky_veil(cover))}\">")
+    let how = Img { sizes: covering(cover, 60.0), eager: true, alt: if page == "" { .Some("") } else { .None } }
+    if page == "" {
+        h.raw("<div class=\"gal__print gal__shade\" style=\"view-transition-name:${cover_name(g.slug)}\">")
+        img(mut h, cover, how)
+        h.raw("</div>")
+    } else {
+        h.raw("<a class=\"gal__print gal__shade\" style=\"view-transition-name:${cover_name(g.slug)}\"${view_attrs(cover, page)}>")
+        img(mut h, cover, how)
+        h.raw("</a>")
+    }
+    h.raw("<div class=\"gal__words wrap\">")
+    gallery_name(mut h, "h1", "", g.name)
+    if g.description != "" { h.elem("p", [("class", "lede gal__text")], g.description) }
+    if count > 0 { h.raw("<p class=\"gal__count\">${count_words(count)}</p>") }
+    h.raw("</div></header>\n")
+}
+
+/// How dark the foot of a photo that is so bright must become for white words.
+priv fn cover_shade(y: f64) -> f64 { if y >= 0.0 && y <= 1.0 { 0.62 + y * 0.38 } else { 0.85 } }
+
+/// How bright a photo is behind the words at its foot, from 0 for a night to 1 for snow, when it fills a wide window. That
+/// cuts the foot off a tall photo, and the words stand on what lies above it: a white wall over a black dress counts as
+/// white.
+pub fn luma_words(p: phos.Photo) -> f64 {
+    let above = (p.luma * 3.0 - p.luma_bottom) / 2.0
+    let seen = if p.height > p.width { above } else { (above + p.luma_bottom) / 2.0 }
+    let y = if seen > p.luma_bottom { seen } else { p.luma_bottom }
+    if y > 1.0 { 1.0 } else { y }
+}
+
+/// Above this the words on a photo are black, and a little light helps them instead of shade.
+priv const BRIGHT: f64 = 0.6
+
+/// Says where the words on a photo that fills the window are black: in `wide` windows, in `tall` ones or in both. They cut
+/// a photo differently, so the words can stand on a white wall in one and on a black dress in the other. `--lift` is how
+/// much light they need: the darker the foot of the photo, the more.
+pub fn bright(p: phos.Photo) -> str {
+    let wide = luma_words(p) > BRIGHT
+    let tall = luma_foot(p) > BRIGHT
+    if wide && tall { " data-bright=\"wide tall\"" } else if wide { " data-bright=\"wide\"" } else if tall { " data-bright=\"tall\"" } else { "" }
+}
+
+pub fn lift(p: phos.Photo) -> f64 {
+    let x = 1.0 - p.luma_bottom * 0.45
+    if x > 0.95 { 0.95 } else if x < 0.6 { 0.6 } else { x }
+}
+
+/// The same in a tall window, which shows the foot itself. The first line of the words may reach a little above it.
+pub fn luma_foot(p: phos.Photo) -> f64 {
+    let above = (p.luma * 3.0 - p.luma_bottom) / 2.0
+    if above > p.luma_bottom { p.luma_bottom + (above - p.luma_bottom) * 0.2 } else { p.luma_bottom }
+}
+
+/// The site's name is black on a `bright` photo and white on a `dark` one.
+pub fn sky(p: phos.Photo) -> str { if p.luma_top > 0.5 { "bright" } else { "dark" } }
+
+/// How much of a veil in the opposite colour the name needs: most on a sky in between, and always a little, because the
+/// darkest sky can have a lamp in it. On a night or on snow that little cannot be seen.
+pub fn sky_veil(p: phos.Photo) -> f64 {
+    let y = p.luma_top
+    let need = if y > 0.5 { (0.64 - y) / (1.0 - y) } else { 1.0 - 0.31 / y }
+    if need > 0.2 && need < 1.0 { need } else { 0.2 }
+}
+
+priv fn gallery_row(mut h: http.HtmlBuf, photos: Vec<phos.Photo>, row: Row, page: str) {
+    let sum: f64 = 0.0
+    for i in row.from..row.from + row.count {
+        if photos.get_view(i) is .Some(p) { sum += ratio(p) }
+    }
+    if !(sum > 0.0) { return }
+    h.raw("<div class=\"line line--${row.kind}\" style=\"--sum:${num(sum)}\">")
+    for i in row.from..row.from + row.count {
+        let .Some(p) = photos.get_view(i) else { break }
+        let share = ratio(p) / sum * 100.0
+        let desk = if row.kind == "solo" { std.num.min(60.0, ratio(p) * 60.0) } else if row.kind == "pair" { share * 0.76 } else { share }
+        frame(mut h, p, page, "(max-width: 700px) ${narrow_share(p)}vw, ${num(desk)}vw")
+    }
+    h.raw("</div>\n")
+}
+
+/// Roughly how much of a phone's width a photo takes: uprights stand two by two.
+priv fn narrow_share(p: phos.Photo) -> u64 { if ratio(p) < 0.9 { 50 } else { 100 } }
+
+/// One photograph in a row, linked to the viewer. Its `id` is what `#photo=` points at, so the
+/// link leads to the photo without a script too.
+priv fn frame(mut h: http.HtmlBuf, p: phos.Photo, page: str, sizes: str) {
+    h.raw("<a class=\"frame\" id=\"photo=${esc(p.id)}\"${view_attrs(p, page)} style=\"--r:${num(ratio(p))}\">")
+    img(mut h, p, Img { sizes: "auto, $sizes" })
+    h.raw("</a>")
+}
+
+/// The way on: the album after the one at `path`, or the index when there is no other.
+priv fn gallery_next(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, path: str) {
+    let all = albums(site, lib)
+    let at = all.len()
+    for i in 0..all.len() { if all.get_view(i) is .Some(one) { if one.href == path { at = i } } }
+    h.raw("<nav class=\"next\" aria-label=\"More galleries\">")
+    let done = false
+    if at < all.len() && all.len() > 1 {
+        if all.get_view((at + 1) % all.len()) is .Some(one) {
+            if find(lib, one.cover) is .Some(p) {
+                done = true
+                h.raw("<a class=\"next__link gal__cover on-photo\" href=\"${esc(one.href)}\"${bright(p)} style=\"--tone:${p.tone};--shade:${num(cover_shade(luma_words(p)))};--shade-tall:${num(cover_shade(luma_foot(p)))};--lift:${num(lift(p))}\"><span class=\"gal__print gal__shade\" style=\"view-transition-name:${cover_name(one.slug)}\">")
+                img(mut h, p, Img { sizes: covering(p, 45.0), alt: .Some("") })
+                h.raw("</span><span class=\"next__words gal__words wrap\"><span class=\"next__what lede\">Next gallery</span> ")
+                gallery_name(mut h, "span", "next__name ", one.name)
+                h.raw("</span></a>")
+            }
+        }
+    }
+    if !done { h.raw("<p class=\"wrap\"><a class=\"next__all\" href=\"/galleries/\">See all galleries</a></p>") }
+    h.raw("</nav>\n")
+}
+
+// ---------------------------------------------------------------------------
+// /photos/all/
+// ---------------------------------------------------------------------------
+
+/// Every photograph, or one category with `?cat=`.
+pub fn photos(site: phos.Site, lib: phos.Library, ask: Ask) -> str {
+    let one = category(lib, ask.cat)
+    let heading = "All photographs"
+    let text = ""
+    let known = ask.cat == ""
+    let list: Vec<phos.Photo> = []
+    let page = "/photos/all/"
+    if ask.cat == "" {
+        for c in lib.categories { for p in photos_of(c) { list.push(p.clone()) } }
+    }
+    if one is .Some(c) {
+        known = true
+        heading = category_label(c)
+        text = c.description.clone()
+        list = photos_of(c)
+        page = category_href(c.slug)
+    }
+    let doc = Doc {
+        kind: "photos",
+        title: if known { heading.clone() } else { "Category not found" },
+        description: text.clone(),
+        // A category has a page of its own. This view of it is a second one of the same photos.
+        path: if one is .Some(c) { album_href(site, c.slug) } else { page.clone() },
+        noindex: !known,
+    }
+    if list.get_view(0) is .Some(p) {
+        doc.photo = p.id.clone()
+        doc.tone = p.tone.clone()
+    }
+    let h = http.HtmlBuf.with_capacity(262144)
+    open_page(mut h, site, lib, ask, doc)
+    h.raw("<div class=\"wall\" data-gallery=\"wall\">\n")
+    h.raw("<header class=\"wall__head wrap\">")
+    let title = if known { heading.clone() } else { "There is no category at this address." }
+    h.elem("h1", [("class", "display wall__title whole"), ("style", longest_word(title))], title)
+    if text != "" { h.elem("p", [("class", "lede wall__text")], text) }
+    if !list.is_empty() && ask.cat != "" { h.raw("<p class=\"wall__count quiet\">${count_words(list.len())}</p>") }
+    h.raw("</header>\n")
+    switcher(mut h, lib, ask.cat)
+    if list.is_empty() {
+        if lib_is_empty(lib) {
+            h.raw("<div class=\"wrap\">")
+            nothing_yet(mut h, site, ask)
+            h.raw("</div>")
+        } else {
+            h.raw("<div class=\"wrap bare\">")
+            if known {
+                h.raw("<p class=\"head\">There are no photographs in this category yet.</p>")
+                if ask.preview { h.raw("<p class=\"quiet\">Drop some on it in the library and they appear here.</p>") }
+            }
+            h.raw("<p><a class=\"bare__link\" href=\"/photos/all/\">See all photographs</a></p></div>\n")
+        }
+    } else {
+        // Only one element may carry the name, and only a category page has a cover to receive.
+        let morph = ""
+        if one is .Some(c) { if c.cover != "" || !list.is_empty() { morph = cover_name(c.slug) } }
+        let ratios: Vec<f64> = []
+        for p in list { ratios.push(ratio(p)) }
+        let walls = [wall_of(ratios, "l", if list.len() < 16 { 2.9 } else if list.len() < 60 { 3.4 } else { 4.2 }), wall_of(ratios, "m", 2.1), wall_of(ratios, "s", 1.35)]
+        h.raw("<div class=\"wall__rows wrap\" data-view-set=\"${if ask.cat == "" { "all" } else { esc(ask.cat) }}\">\n")
+        let first = true
+        let n: u64 = 0
+        for one_photo in list {
+            let p = one_photo.clone()
+            for w in walls { if w.cuts.contains(n) { h.raw("<i class=\"cut cut--${w.name}\"></i>") } }
+            n += 1
+            if n > BLURRED { p.blur = TONE_ONLY }
+            let r = ratio(p)
+            h.raw("<a class=\"frame\" id=\"photo=${esc(p.id)}\"${view_attrs(p, page)} style=\"--r:${num(r)}")
+            if first && morph != "" { h.raw(";view-transition-name:$morph") }
+            h.raw("\">")
+            let sizes = "(max-width: 700px) ${narrow_share(p)}vw, ${num(std.num.min(92.0, r * 32.0))}vw"
+            img(mut h, p, Img { sizes: if first { sizes } else { "auto, $sizes" }, eager: first })
+            h.raw("</a>\n")
+            first = false
+        }
+        for w in walls { if w.room > 0.0 { h.raw("<i class=\"cut--${w.name}\" style=\"--r:${num(w.room)}\"></i>") } }
+        h.raw("</div>\n")
+    }
+    h.raw("</div>\n")
+    close_page(mut h, site, lib, ask, doc)
+    (move h).finish().into_str()
+}
+
+/// How the photos break into lines in a window of one size: `l`, `m` or `s`.
+priv struct Wall {
+    name: str
+    /// The photos that begin a new line, by index.
+    cuts: Vec<u64>
+    /// Room to leave beside the last photo, as the width / height of a photo that is not there.
+    room: f64
+}
+
+priv fn wall_of(ratios: Vec<f64>, name: str, wanted: f64) -> Wall {
+    let cuts = lines(ratios, wanted)
+    let last: f64 = 0.0
+    for i in (cuts.get_cloned(cuts.len().saturating_sub(1)) ?? 0)..ratios.len() { last += ratios.get_cloned(i) ?? 1.5 }
+    // One or two photos alone would fill the whole width and be taller than the window.
+    Wall { name: name.clone(), cuts, room: if last < wanted * 0.6 { wanted * 0.8 - last } else { 0.0 } }
+}
+
+/// Breaks photos into lines of nearly the same height without changing their order, the last line
+/// included, so that a wall ends in a straight edge. `wanted` is how wide a line should be, measured in
+/// its own height. Returns the index of the first photo of every line but the first.
+pub fn lines(ratios: Vec<f64>, wanted: f64) -> Vec<u64> {
+    let n = ratios.len()
+    // The least that the lines before photo `i` can cost, and where the last of them begins.
+    let cost: Vec<f64> = [0.0]
+    let from: Vec<u64> = [0]
+    for end in 1..n + 1 {
+        let best: f64 = 1.0e18
+        let at: u64 = end - 1
+        let sum: f64 = 0.0
+        let start = end
+        while start > 0 {
+            start -= 1
+            sum += ratios.get_cloned(start) ?? 1.5
+            // A line twice as high as it should be is as bad as one half as high.
+            let off = if sum > wanted { sum / wanted } else { wanted / sum }
+            let all = (cost.get_cloned(start) ?? 0.0) + (off - 1.0) * (off - 1.0)
+            if all < best { best = all; at = start }
+            if sum > wanted * 2.5 { break }
+        }
+        cost.push(best)
+        from.push(at)
+    }
+    let back: Vec<u64> = []
+    let i = n
+    while i > 0 {
+        i = from.get_cloned(i) ?? 0
+        if i > 0 { back.push(i) }
+    }
+    back.reverse()
+    back
+}
+
+/// How many photos of a page carry a blurred placeholder. Past the first screens the tone alone holds a photo's place: the
+/// blurred versions of hundreds of photos would outweigh the rest of the page.
+priv const BLURRED: u64 = 48
+priv const TONE_ONLY: str = "data:,"
+
+priv fn lib_is_empty(lib: phos.Library) -> bool {
+    for c in lib.categories { for p in c.photos { if p.key != "" { return false } } }
+    true
+}
+
+/// The floating pane of category names. Plain links; `gallery.js` swaps the wall in place.
+priv fn switcher(mut h: http.HtmlBuf, lib: phos.Library, now: str) {
+    let n: u64 = 0
+    for c in lib.categories { if !photos_of(c).is_empty() || c.slug == now { n += 1 } }
+    if n < 2 && now == "" { return }
+    h.raw("<nav class=\"switch switch--rest glass\" aria-label=\"Categories\"><ul class=\"switch__list\">")
+    switch_item(mut h, "/photos/all/", "All", now == "")
+    for c in lib.categories {
+        if photos_of(c).is_empty() && c.slug != now { continue }
+        switch_item(mut h, category_href(c.slug), category_label(c), c.slug == now)
+    }
+    h.raw("</ul></nav>\n")
+}
+
+priv fn switch_item(mut h: http.HtmlBuf, href: str, label: str, current: bool) {
+    h.raw("<li><a class=\"switch__link\" href=\"${esc(href)}\"")
+    if current { h.raw(" aria-current=\"page\"") }
+    h.raw(">")
+    h.text(label)
+    h.raw("</a></li>")
+}

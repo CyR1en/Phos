@@ -1,0 +1,70 @@
+namespace phos.view
+
+// What search engines read: the map of public pages with their photographs, and the rules.
+
+/// Every public page with its photographs. `origin` has no trailing slash.
+pub fn sitemap(site: phos.Site, lib: phos.Library, origin: str) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\">\n"
+    page_entry(mut out, origin, "/", [])
+    page_entry(mut out, origin, "/galleries/", [])
+    let there = index(lib)
+    for g in site.galleries {
+        if g.unlisted || g.slug == "" { continue }
+        let images: Vec<str> = []
+        for s in there.list(g.photos) { if photo_at(lib, s) is .Some(p) { images.push(largest(p)) } }
+        page_entry(mut out, origin, gallery_href(g.slug), images)
+    }
+    page_entry(mut out, origin, "/photos/all/", [])
+    for c in lib.categories {
+        let images: Vec<str> = []
+        for p in c.photos {
+            if p.key != "" { images.push(largest(p)) }
+        }
+        if images.is_empty() { continue }
+        page_entry(mut out, origin, album_href(site, c.slug), images)
+    }
+    page_entry(mut out, origin, "/about/", [])
+    page_entry(mut out, origin, "/contact/", [])
+    out.push("</urlset>\n")
+    out
+}
+
+/// Keeps the admin and its API out of search results. `origin` may be empty.
+pub fn robots(origin: str) -> str {
+    let out = "User-agent: *\nDisallow: /admin/\nDisallow: /api/\n"
+    if origin != "" { out.push("\nSitemap: $origin/sitemap.xml\n") }
+    out
+}
+
+/// Where a gallery lives.
+pub fn gallery_href(slug: str) -> str { "/galleries/${url_part(slug)}/" }
+
+/// The wall of every photograph with one category picked out. See `album_href` for the page of a category.
+pub fn category_href(slug: str) -> str { "/photos/all/?cat=${url_part(slug)}" }
+
+/// Text made safe for one path segment or one query value.
+pub fn url_part(text: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, text, .Component)
+    out
+}
+
+/// A search engine takes at most this many images for one page.
+priv const MOST_IMAGES: u64 = 1000
+
+priv fn page_entry(mut out: str, origin: str, path: str, images: Vec<str>) {
+    out.push("<url><loc>${xml("$origin$path")}</loc>")
+    let n: u64 = 0
+    for one in images {
+        if n >= MOST_IMAGES { break }
+        n += 1
+        out.push("<image:image><image:loc>${xml("$origin$one")}</image:loc></image:image>")
+    }
+    out.push("</url>\n")
+}
+
+priv fn largest(p: phos.Photo) -> str { src(p, width_near(p, 2560)) }
+
+priv fn xml(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}

@@ -1,0 +1,477 @@
+namespace phos.develop
+
+// Reads the light in a photo: its tone, palette and brightness, and where the eye lands.
+// Everything here works on a thumbnail, in OKLab, where equal steps look equally big.
+
+@derive(Copy)
+priv struct Lab { l: f64, a: f64, b: f64 }
+
+priv fn Lab.chroma(c: Lab) -> f64 { std.f64.sqrt(c.a * c.a + c.b * c.b) }
+
+priv fn Lab.distance(c: Lab, d: Lab) -> f64 {
+    let (l, a, b) = (c.l - d.l, c.a - d.a, c.b - d.b)
+    std.f64.sqrt(l * l + a * a + b * b)
+}
+
+/// A small picture as colours, row by row.
+priv struct Swatch { w: u64, h: u64, lab: Vec<Lab>, luma: Vec<f64> }
+
+priv fn to_linear(v: f64) -> f64 {
+    if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }
+}
+
+priv fn from_linear(v: f64) -> f64 {
+    let x = std.f64.min(1.0, std.f64.max(0.0, v))
+    if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 }
+}
+
+/// Linear sRGB to OKLab.
+priv fn lab_of(r: f64, g: f64, b: f64) -> Lab {
+    let l = std.f64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = std.f64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = std.f64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    Lab {
+        l: 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+        a: 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+        b: 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+    }
+}
+
+priv fn linear_of(c: Lab) -> (f64, f64, f64) {
+    let l = c.l + 0.3963377774 * c.a + 0.2158037573 * c.b
+    let m = c.l - 0.1055613458 * c.a - 0.0638541728 * c.b
+    let s = c.l - 0.0894841775 * c.a - 1.2914855480 * c.b
+    let (l, m, s) = (l * l * l, m * m * m, s * s * s)
+    (4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+     -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+     -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)
+}
+
+/// `#rrggbb`. A colour no screen can show loses chroma, never its hue or lightness.
+priv fn hex_of(c: Lab) -> str {
+    let k: f64 = 1.0
+    for _ in 0..40u64 {
+        let (r, g, b) = linear_of(Lab { l: c.l, a: c.a * k, b: c.b * k })
+        let low = std.f64.min(r, std.f64.min(g, b))
+        let high = std.f64.max(r, std.f64.max(g, b))
+        if low >= -0.0005 && high <= 1.0005 { break }
+        k *= 0.95
+    }
+    let (r, g, b) = linear_of(Lab { l: c.l, a: c.a * k, b: c.b * k })
+    let bytes = [(from_linear(r) * 255.0).round().to_u8(), (from_linear(g) * 255.0).round().to_u8(), (from_linear(b) * 255.0).round().to_u8()]
+    "#${std.enc.hex_str(bytes)}"
+}
+
+// ---------------------------------------------------------------------------
+// ICC profiles
+// ---------------------------------------------------------------------------
+
+/// How a camera's or editor's RGB numbers map to light: a curve per channel, then a matrix to XYZ.
+priv struct Profile { curves: Vec<f64>, m: [f64; 9] }
+
+priv fn fixed(d: [u8], at: u64) -> f64 {
+    let v = be32(d, at)
+    (if v >= 0x8000_0000 { v.to_f64() - 4294967296.0 } else { v.to_f64() }) / 65536.0
+}
+
+/// Whether `icc` describes RGB numbers at all, so that it may be attached to our files.
+priv fn is_rgb_profile(icc: [u8]) -> bool {
+    icc.len() >= 200 && icc.len() <= 600_000 && has_bytes(icc, 36, b"acsp") && has_bytes(icc, 16, b"RGB ") && be32(icc, 0) <= icc.len()
+}
+
+/// Where the tag named `want` starts, or 0.
+priv fn icc_tag(d: [u8], want: [u8]) -> u64 {
+    let n = std.num.min<u64>(be32(d, 128), 128)
+    for i in 0..n {
+        let at = 132 + i * 12
+        if has_bytes(d, at, want) {
+            let start = be32(d, at + 4)
+            return if start >= 132 && start + 12 <= d.len() { start } else { 0 }
+        }
+    }
+    0
+}
+
+/// The linear value of each of the 256 codes under the curve at `at`.
+priv fn push_curve(d: [u8], at: u64, mut out: Vec<f64>) -> bool {
+    if has_bytes(d, at, b"curv") {
+        let n = be32(d, at + 8)
+        if n > 65536 || at + 12 + n * 2 > d.len() { return false }
+        for i in 0..256u64 {
+            let x = i.to_f64() / 255.0
+            if n == 0 { out.push(x); continue }
+            if n == 1 { out.push(std.f64.pow(x, be16(d, at + 12).to_f64() / 256.0)); continue }
+            let spot = x * (n - 1).to_f64()
+            let k = std.num.min<u64>(spot.floor().to_u64(), n - 2)
+            let low = be16(d, at + 12 + k * 2).to_f64()
+            let high = be16(d, at + 14 + k * 2).to_f64()
+            out.push((low + (high - low) * (spot - k.to_f64())) / 65535.0)
+        }
+        return true
+    }
+    if !has_bytes(d, at, b"para") { return false }
+    let form = be16(d, at + 8)
+    if form > 4 { return false }
+    let p = [0.0f64; 7]
+    let sizes = [1u64, 3, 4, 5, 7]
+    for i in 0..sizes[form] { p[i] = fixed(d, at + 12 + i * 4) }
+    let (g, a, b, c, dd, e, f) = (p[0], p[1], p[2], p[3], p[4], p[5], p[6])
+    if g < 0.1 || g > 10.0 { return false }
+    for i in 0..256u64 {
+        let x = i.to_f64() / 255.0
+        let base = std.f64.max(0.0, a * x + b)
+        let y = match form {
+            0 => std.f64.pow(x, g),
+            1 => if base > 0.0 { std.f64.pow(base, g) } else { 0.0 },
+            2 => if base > 0.0 { std.f64.pow(base, g) + c } else { c },
+            3 => if x >= dd { std.f64.pow(base, g) } else { c * x },
+            _ => if x >= dd { std.f64.pow(base, g) + e } else { c * x + f },
+        }
+        out.push(if y >= 0.0 && y <= 1.5 { y } else { 0.0 })
+    }
+    true
+}
+
+priv fn read_profile(icc: [u8]) -> Option<Profile> {
+    if !is_rgb_profile(icc) { return .None }
+    let m = [0.0f64; 9]
+    let curves: Vec<f64> = Vec.with_capacity(768)
+    let primaries = [b"rXYZ", b"gXYZ", b"bXYZ"]
+    let tones = [b"rTRC", b"gTRC", b"bTRC"]
+    for i in 0..3u64 {
+        let xyz = icc_tag(icc, primaries[i])
+        let curve = icc_tag(icc, tones[i])
+        if xyz == 0 || curve == 0 || xyz + 20 > icc.len() { return .None }
+        for j in 0..3u64 { m[j * 3 + i] = fixed(icc, xyz + 8 + j * 4) }
+        if !push_curve(icc, curve, mut curves) { return .None }
+    }
+    .Some(Profile { curves, m })
+}
+
+/// sRGB under any of its many names: the same primaries and, near enough, the same curve.
+priv fn is_srgb(p: Profile) -> bool {
+    let want = [0.4361f64, 0.3851, 0.1431, 0.2225, 0.7169, 0.0606, 0.0139, 0.0971, 0.7141]
+    for i in 0..9u64 { if std.f64.abs(p.m[i] - want[i]) > 0.005 { return false } }
+    for c in 0..3u64 {
+        for i in [26u64, 64, 128, 200] {
+            let x = i.to_f64() / 255.0
+            if std.f64.abs(p.curves[c * 256 + i] - to_linear(x)) > 0.004 { return false }
+        }
+    }
+    true
+}
+
+/// Linear sRGB for one pixel of a picture in this profile's colours.
+priv fn Profile.linear(p: Profile, r: u8, g: u8, b: u8) -> (f64, f64, f64) {
+    let v = [p.curves[r.to_u64()], p.curves[256 + g.to_u64()], p.curves[512 + b.to_u64()]]
+    let x = p.m[0] * v[0] + p.m[1] * v[1] + p.m[2] * v[2]
+    let y = p.m[3] * v[0] + p.m[4] * v[1] + p.m[5] * v[2]
+    let z = p.m[6] * v[0] + p.m[7] * v[1] + p.m[8] * v[2]
+    // XYZ under D50, as profiles have it, to linear sRGB.
+    (3.1338561 * x - 1.6168667 * y - 0.4906146 * z,
+     -0.9787684 * x + 1.9161415 * y + 0.0334540 * z,
+     0.0719453 * x - 0.2289914 * y + 1.4052427 * z)
+}
+
+/// Rewrites a small picture in sRGB, so that colours taken from it need no profile.
+priv fn to_srgb(mut img: image.Image, p: Profile) {
+    let n = img.pixels.len() / 4
+    for i in 0..n {
+        let (r, g, b) = p.linear(img.pixels[i * 4], img.pixels[i * 4 + 1], img.pixels[i * 4 + 2])
+        img.pixels[i * 4] = (from_linear(r) * 255.0).round().to_u8()
+        img.pixels[i * 4 + 1] = (from_linear(g) * 255.0).round().to_u8()
+        img.pixels[i * 4 + 2] = (from_linear(b) * 255.0).round().to_u8()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tone, palette, brightness
+// ---------------------------------------------------------------------------
+
+priv fn swatch(img: view image.Image) -> Swatch {
+    let table: Vec<f64> = Vec.with_capacity(256)
+    for i in 0..256u64 { table.push(to_linear(i.to_f64() / 255.0)) }
+    let n = img.pixels.len() / 4
+    let lab: Vec<Lab> = Vec.with_capacity(n)
+    let luma: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let r = img.pixels[i * 4]
+        let g = img.pixels[i * 4 + 1]
+        let b = img.pixels[i * 4 + 2]
+        lab.push(lab_of(table[r.to_u64()], table[g.to_u64()], table[b.to_u64()]))
+        luma.push((0.2126 * r.to_f64() + 0.7152 * g.to_f64() + 0.0722 * b.to_f64()) / 255.0)
+    }
+    Swatch { w: img.w.to_u64(), h: img.h.to_u64(), lab, luma }
+}
+
+priv fn mean(xs: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for x in xs { sum += x }
+    if xs.len() == 0 { 0.5 } else { sum / xs.len().to_f64() }
+}
+
+priv fn rounded(x: f64) -> f64 { (x * 1000.0).round() / 1000.0 }
+
+/// 0 below `from`, 1 above `to`, and a smooth climb between.
+priv fn ramp(from: f64, to: f64, x: f64) -> f64 {
+    let t = std.f64.min(1.0, std.f64.max(0.0, (x - from) / (to - from)))
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The colour of the light. Every coloured pixel votes for its hue, louder when it is bright and
+/// vivid; the winning hue is averaged over its neighbourhood and set to a lightness that glows on
+/// black and still shows on white.
+priv fn tone_of(s: Swatch) -> str {
+    let votes = [0.0f64; 36]
+    let coloured: f64 = 0.0
+    let light: f64 = 0.0
+    let weight: f64 = 0.0
+    for c in s.lab {
+        let chroma = c.chroma()
+        let lit = 0.08 + 0.92 * ramp(0.25, 0.7, c.l)
+        light += lit * c.l
+        weight += lit
+        coloured += lit * ramp(0.008, 0.05, chroma)
+        votes[hue_bin(c)] += lit * vote(chroma)
+    }
+    let level = if weight > 0.0 { light / weight } else { 0.5 }
+    let share = if weight > 0.0 { coloured / weight } else { 0.0 }
+    let glow = 0.66 + 0.13 * ramp(0.3, 0.9, level)
+    // Smooth the votes round the circle, so a hue split across two bins is not beaten by a tidy one.
+    let best: u64 = 0
+    let most: f64 = -1.0
+    for i in 0..36u64 {
+        let sum = votes[i] + 0.8 * (votes[(i + 1) % 36] + votes[(i + 35) % 36]) + 0.4 * (votes[(i + 2) % 36] + votes[(i + 34) % 36])
+        if sum > most { most = sum; best = i }
+    }
+    let sum = Lab { l: 0.0, a: 0.0, b: 0.0 }
+    let total: f64 = 0.0
+    for c in s.lab {
+        let chroma = c.chroma()
+        let apart = (hue_bin(c) + 36 - best) % 36
+        if apart > 3 && apart < 33 { continue }
+        let w = (0.08 + 0.92 * ramp(0.25, 0.7, c.l)) * vote(chroma)
+        sum.a += c.a * w
+        sum.b += c.b * w
+        total += w
+    }
+    if total <= 0.0 { return hex_of(Lab { l: glow, a: 0.0, b: 0.0 }) }
+    let c = Lab { l: glow, a: sum.a / total, b: sum.b / total }
+    let chroma = c.chroma()
+    // A photo with hardly any colour gets hardly any, and one without gets a true grey.
+    let want = std.f64.min(0.135, std.f64.max(chroma * 1.15, 0.05)) * ramp(0.01, 0.3, share)
+    if want < 0.006 || chroma < 0.004 { return hex_of(Lab { l: glow, a: 0.0, b: 0.0 }) }
+    hex_of(Lab { l: glow, a: c.a * want / chroma, b: c.b * want / chroma })
+}
+
+/// How loudly a colour speaks: greys not at all, and a vivid thing over a large dull one.
+priv fn vote(chroma: f64) -> f64 {
+    if chroma < 0.006 { 0.0 } else { chroma * chroma / (chroma + 0.06) }
+}
+
+priv fn hue_bin(c: Lab) -> u64 {
+    let turn = std.f64.atan2(c.b, c.a) / (2.0 * std.f64.PI) + 1.0
+    (turn * 36.0).floor().to_u64() % 36
+}
+
+/// Up to five colours, dark to light. Eight clusters are found and the five kept are those that
+/// cover the most while differing the most, so that a red scarf in a grey street survives.
+priv fn palette_of(s: Swatch) -> Vec<str> {
+    let n = s.lab.len()
+    if n == 0 { return [] }
+    let centres: Vec<Lab> = [average(s.lab)]
+    while centres.len() < 9 {
+        let far: u64 = 0
+        let most: f64 = -1.0
+        for i in 0..n {
+            let d = nearest(centres, s.lab[i]).1
+            if d > most { most = d; far = i }
+        }
+        if most < 0.03 { break }
+        centres.push(s.lab[far])
+    }
+    let sizes: Vec<f64> = Vec.filled(centres.len(), 0.0)
+    for _ in 0..12u64 {
+        let sums: Vec<Lab> = Vec.filled(centres.len(), Lab { l: 0.0, a: 0.0, b: 0.0 })
+        for k in 0..sizes.len() { sizes[k] = 0.0 }
+        for c in s.lab {
+            let k = nearest(centres, c).0
+            sums[k].l += c.l
+            sums[k].a += c.a
+            sums[k].b += c.b
+            sizes[k] += 1.0
+        }
+        for k in 0..centres.len() {
+            if sizes[k] > 0.0 { centres[k] = Lab { l: sums[k].l / sizes[k], a: sums[k].a / sizes[k], b: sums[k].b / sizes[k] } }
+        }
+    }
+    let kept: Vec<Lab> = []
+    while kept.len() < 5 {
+        let best: u64 = 0
+        let most: f64 = 0.0
+        for k in 0..centres.len() {
+            let cover = sizes[k] / n.to_f64()
+            if cover < 0.004 { continue }
+            let apart = if kept.is_empty() { 1.0 } else { nearest(kept, centres[k]).1 }
+            if apart < 0.045 { continue }
+            let score = std.f64.sqrt(cover) * apart * (1.0 + 2.0 * centres[k].chroma())
+            if score > most { most = score; best = k }
+        }
+        if most <= 0.0 { break }
+        kept.push(centres[best])
+    }
+    kept.sort_by({ x, y => if x.l < y.l { .Less } else if x.l > y.l { .Greater } else { .Equal } })
+    [hex_of(c) for c in kept]
+}
+
+priv fn average(cs: [Lab]) -> Lab {
+    let sum = Lab { l: 0.0, a: 0.0, b: 0.0 }
+    for c in cs { sum.l += c.l; sum.a += c.a; sum.b += c.b }
+    let n = std.f64.max(1.0, cs.len().to_f64())
+    Lab { l: sum.l / n, a: sum.a / n, b: sum.b / n }
+}
+
+priv fn nearest(cs: [Lab], c: Lab) -> (u64, f64) {
+    let best: u64 = 0
+    let least: f64 = 1000.0
+    for i in 0..cs.len() {
+        let d = c.distance(cs[i])
+        if d < least { least = d; best = i }
+    }
+    (best, least)
+}
+
+// ---------------------------------------------------------------------------
+// Focus
+// ---------------------------------------------------------------------------
+
+/// Averages over a square of `2r + 1`, clipped at the edges. Two running sums, so `r` is free.
+priv fn box_blur(xs: [f64], w: u64, h: u64, r: u64) -> Vec<f64> {
+    let across: Vec<f64> = Vec.filled(w * h, 0.0)
+    for y in 0..h {
+        let sums: Vec<f64> = Vec.with_capacity(w + 1)
+        sums.push(0.0)
+        for x in 0..w { sums.push(sums[x] + xs[y * w + x]) }
+        for x in 0..w {
+            let from = if x > r { x - r } else { 0 }
+            let to = std.num.min<u64>(w, x + r + 1)
+            across[y * w + x] = (sums[to] - sums[from]) / (to - from).to_f64()
+        }
+    }
+    let out: Vec<f64> = Vec.filled(w * h, 0.0)
+    for x in 0..w {
+        let sums: Vec<f64> = Vec.with_capacity(h + 1)
+        sums.push(0.0)
+        for y in 0..h { sums.push(sums[y] + across[y * w + x]) }
+        for y in 0..h {
+            let from = if y > r { y - r } else { 0 }
+            let to = std.num.min<u64>(h, y + r + 1)
+            out[y * w + x] = (sums[to] - sums[from]) / (to - from).to_f64()
+        }
+    }
+    out
+}
+
+/// Scales so that a typical strong value is 1, which lets unlike measures be added.
+priv fn even_out(mut xs: Vec<f64>) {
+    let sorted = xs.clone()
+    sorted.sort_by({ x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } })
+    let top = if sorted.is_empty() { 0.0 } else { sorted[sorted.len() * 95 / 100] }
+    if top < 0.004 { for i in 0..xs.len() { xs[i] = 0.0 }; return }
+    for i in 0..xs.len() { xs[i] = std.f64.min(1.0, xs[i] / top) }
+}
+
+/// Skin of every shade shares a narrow band of hue; it differs in lightness, which is not asked.
+priv fn skin(c: Lab) -> f64 {
+    let chroma = c.chroma()
+    if c.l < 0.3 || c.l > 0.95 || chroma < 0.025 || chroma > 0.17 { return 0.0 }
+    let hue = std.f64.atan2(c.b, c.a) * 180.0 / std.f64.PI
+    ramp(18.0, 35.0, hue) * (1.0 - ramp(68.0, 84.0, hue)) * ramp(0.28, 0.45, c.l) * ramp(0.025, 0.05, chroma) * (1.0 - ramp(0.12, 0.17, chroma))
+}
+
+/// Where the eye lands, in percent. Adds up what draws it (edges, a patch unlike its surroundings,
+/// a colour rare in the picture, skin), leans towards the middle, and settles on the densest spot.
+priv fn focus_of(s: Swatch) -> (f64, f64) {
+    let (w, h) = (s.w, s.h)
+    if w < 8 || h < 8 { return (50.0, 50.0) }
+    let n = w * h
+    let size = std.num.max<u64>(w, h)
+    let ls: Vec<f64> = [c.l for c in s.lab]
+    let aas: Vec<f64> = [c.a for c in s.lab]
+    let bs: Vec<f64> = [c.b for c in s.lab]
+    let wide = std.num.max<u64>(3, size / 6)
+    let (fl, fa, fb) = (box_blur(ls, w, h, 1), box_blur(aas, w, h, 1), box_blur(bs, w, h, 1))
+    let (sl, sa, sb) = (box_blur(ls, w, h, wide), box_blur(aas, w, h, wide), box_blur(bs, w, h, wide))
+    let all = average(s.lab)
+    let edges: Vec<f64> = Vec.filled(n, 0.0)
+    let local: Vec<f64> = Vec.filled(n, 0.0)
+    let rare: Vec<f64> = Vec.filled(n, 0.0)
+    let flesh: Vec<f64> = Vec.filled(n, 0.0)
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x
+            if x > 0 && y > 0 && x + 1 < w && y + 1 < h {
+                let gx = ls[i + 1] - ls[i - 1]
+                let gy = ls[i + w] - ls[i - w]
+                edges[i] = std.f64.sqrt(gx * gx + gy * gy)
+            }
+            local[i] = Lab { l: fl[i], a: fa[i] * 2.0, b: fb[i] * 2.0 }.distance(Lab { l: sl[i], a: sa[i] * 2.0, b: sb[i] * 2.0 })
+            rare[i] = Lab { l: fl[i] * 0.6, a: fa[i] * 2.0, b: fb[i] * 2.0 }.distance(Lab { l: all.l * 0.6, a: all.a * 2.0, b: all.b * 2.0 })
+            flesh[i] = skin(s.lab[i])
+        }
+    }
+    // Leaves and brick are edges everywhere. What counts is more edge than there is around it.
+    let near = box_blur(edges, w, h, std.num.max<u64>(1, size / 24))
+    let round = box_blur(edges, w, h, std.num.max<u64>(3, size / 5))
+    for i in 0..n { edges[i] = std.f64.max(0.0, near[i] - 0.75 * round[i]) }
+    even_out(mut edges)
+    even_out(mut local)
+    even_out(mut rare)
+    // Skin points at a face only when there is not much of it: sand and brick are the same colour.
+    let trust = 1.0 - ramp(0.18, 0.5, mean(flesh))
+    // People and things stand a little above the middle of an upright photo.
+    let middle = if h > w { 0.43 } else { 0.48 }
+    let sum: Vec<f64> = Vec.filled(n, 0.0)
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x
+            let dx = ((x.to_f64() + 0.5) / w.to_f64() - 0.5) / 0.36
+            let dy = ((y.to_f64() + 0.5) / h.to_f64() - middle) / 0.36
+            let centre = 0.3 + 0.7 * std.f64.exp(-0.5 * (dx * dx + dy * dy))
+            sum[i] = (1.1 * edges[i] + 0.9 * local[i] + 0.9 * rare[i] + trust * flesh[i]) * centre
+        }
+    }
+    let r = std.num.max<u64>(2, size / 12)
+    let field = box_blur(box_blur(sum, w, h, r), w, h, r)
+    let best: u64 = 0
+    for i in 0..n { if field[i] > field[best] { best = i } }
+    let (px, py) = ((best % w).to_f64(), (best / w).to_f64())
+    // From the peak to the middle of the mass around it, so that a small change cannot make it jump.
+    let reach = size.to_f64() * 0.2
+    for _ in 0..4u64 {
+        let (mx, my, mass) = (0.0f64, 0.0f64, 0.0f64)
+        for y in 0..h {
+            for x in 0..w {
+                let dx = (x.to_f64() - px) / reach
+                let dy = (y.to_f64() - py) / reach
+                let d = dx * dx + dy * dy
+                if d > 4.0 { continue }
+                let v = field[y * w + x]
+                let q = v * v * std.f64.exp(-d)
+                mx += q * x.to_f64()
+                my += q * y.to_f64()
+                mass += q
+            }
+        }
+        if mass <= 0.000001 { return (50.0, 50.0) }
+        px = mx / mass
+        py = my / mass
+    }
+    (settle((px + 0.5) / w.to_f64()), settle((py + 0.5) / h.to_f64()))
+}
+
+/// To whole percents, pulled in a little and kept off the edges.
+priv fn settle(at: f64) -> f64 {
+    let p = 50.0 + (at * 100.0 - 50.0) * 0.95
+    std.f64.min(85.0, std.f64.max(15.0, p)).round()
+}

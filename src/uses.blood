@@ -1,0 +1,144 @@
+namespace phos.uses
+
+// Where photos are shown.
+//
+// Much of that nobody chose: where the owner leaves a place open, Phos takes a photo itself, by rules that
+// live in the pages. So nothing here repeats them. It draws each part of the site and looks which photos
+// are in it.
+
+@derive(std.Json, std.Eq)
+pub struct Place {
+    /// `hero`, `scene:<id>`, `work`, `collections`, `services`, `words`, `invite`, `about`, `contact`, `missing`,
+    /// `galleries`, `gallery:<address>`, `cover:<category>`, or `share` for the picture beside a shared link.
+    pub place: str = ""
+    /// Nobody chose the photo there.
+    pub auto: bool = false
+}
+
+/// How a photo's files are called while this looks for them. Copies of one photo in two folders have the same
+/// files, and only one of them may be meant.
+priv const MARK: str = "mark-"
+
+/// Every place where `site` shows one of `photos`, or the category `slug` when that is not empty.
+pub fn places(site: phos.Site, lib: phos.Library, photos: Set<str>, slug: str) -> Vec<Place> {
+    let marked = lib.clone()
+    let ids: Vec<str> = []
+    // Photos that nobody can see yet. They will be seen where they were chosen.
+    let coming: Set<str> = Set.new<str>()
+    // Whoever chose the cover of a category or a gallery chose it for every place that shows the cover.
+    let covers: Vec<str> = []
+    for c in mut marked.categories {
+        if c.cover != "" { covers.push(c.cover.clone()) }
+        for p in mut c.photos {
+            if p.key == "" {
+                if photos.contains(p.id) { let _ = coming.insert(p.id.clone()) }
+                continue
+            }
+            p.key = "$MARK${ids.len()}"
+            ids.push(p.id.clone())
+        }
+    }
+    for g in site.galleries { if g.cover != "" { covers.push(g.cover.clone()) } }
+
+    let out: Vec<Place> = []
+    let ask = phos.view.Ask { path: "/" }
+    let sought = Sought { photos: photos.clone(), coming: move coming, ids: move ids }
+    let h = http.HtmlBuf.new()
+    phos.view.hero(mut h, site, marked, ask)
+    sought.look(mut out, "hero", (move h).finish().into_str(), site.home.hero.photos)
+    for s in site.home.sections {
+        if !s.enabled { continue }
+        let place = s.kind.clone()
+        let chosen: Vec<str> = []
+        match s.kind {
+            "scene" => {
+                place = "scene:${s.id}"
+                for one in site.home.scenes {
+                    if one.id != s.id { continue }
+                    for l in one.mobile { if !l.hidden { chosen.push(l.photo.clone()) } }
+                    for l in one.desktop { if !l.hidden { chosen.push(l.photo.clone()) } }
+                }
+            }
+            "work" => { chosen = site.home.work.photos.clone() }
+            "words" => { for q in site.home.words.items { chosen.push(q.photo.clone()) } }
+            "invite" => { chosen.push(site.home.invite.photo.clone()) }
+            "collections" | "services" => { chosen = covers.clone() }
+            _ => continue,
+        }
+        let part = http.HtmlBuf.new()
+        phos.view.home_section(mut part, site, marked, s)
+        sought.look(mut out, place, (move part).finish().into_str(), chosen)
+        if s.kind != "collections" || slug == "" { continue }
+        // Whoever named the category there chose it, whatever its cover is.
+        for item in site.home.collections.items {
+            if item.kind != "category" || item.slug != slug { continue }
+            out.retain { p => p.place != place }
+            out.push(Place { place: place.clone() })
+            break
+        }
+    }
+    sought.look(mut out, "about", main_of(site, marked, "/about/"), [site.about.photo.clone()])
+    sought.look(mut out, "contact", main_of(site, marked, "/contact/"), [])
+    sought.look(mut out, "missing", main_of(site, marked, "/404/"), [])
+    sought.look(mut out, "galleries", main_of(site, marked, "/galleries/"), covers)
+    for g in site.galleries {
+        let has = photos.contains(g.cover)
+        for id in g.photos { if photos.contains(id) { has = true } }
+        if has { out.push(Place { place: "gallery:${g.slug}" }) }
+    }
+    for c in marked.categories {
+        if c.slug == slug { continue }
+        if photos.contains(c.cover) { out.push(Place { place: "cover:${c.slug}" }) }
+        else if c.cover == "" && phos.view.home_cover_of(marked, c) is .Some(p) && photos.contains(p.id) { out.push(Place { place: "cover:${c.slug}", auto: true }) }
+    }
+    for id in [site.identity.share_photo.clone(), site.home.seo.photo.clone(), site.home.services.seo.photo.clone(), site.galleries_page.seo.photo.clone(), site.about.seo.photo.clone(), site.contact.seo.photo.clone()] {
+        if photos.contains(id) {
+            out.push(Place { place: "share" })
+            break
+        }
+    }
+    out
+}
+
+/// What is looked for in the pages.
+priv struct Sought {
+    photos: Set<str>
+    coming: Set<str>
+    ids: Vec<str>
+}
+
+/// Adds `place` when `html` shows one of the photos there. `chosen` are those that the owner picked for it.
+priv fn Sought.look(s: Sought, mut out: Vec<Place>, place: str, html: str, chosen: Vec<str>) {
+    let (any, own) = (false, false)
+    for id in shown_in(html, s.ids) {
+        if !s.photos.contains(id) { continue }
+        any = true
+        if chosen.contains(id) { own = true }
+    }
+    for id in chosen { if s.coming.contains(id) { any = true; own = true } }
+    if any { out.push(Place { place: place.clone(), auto: !own }) }
+}
+
+/// The photos whose files `html` names. `ids` has the photo for each number.
+priv fn shown_in(html: str, ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let last = ids.len()
+    let parts = html.split("/p/$MARK")
+    for i in 1..std.num.max(parts.len(), 1u64) {
+        let .Some(part) = parts.get_view(i) else { break }
+        let n = std.num.parse_u64(part[0..part.find("/") ?? 0]) ?? continue
+        // Each photo is named once for every width.
+        if n == last { continue }
+        last = n
+        if ids.get_cloned(n) is .Some(id) { out.push(id) }
+    }
+    out
+}
+
+/// What a page shows below its head, which names a picture for shared links.
+priv fn main_of(site: phos.Site, lib: phos.Library, path: str) -> str {
+    let html = phos.view.render(site, lib, phos.view.Ask { path: path.clone() }).html
+    let from = html.find("<main ") ?? 0
+    let to = std.text.rfind(html, "</main>") ?? html.len()
+    if from < to { html[from..to].clone() } else { "" }
+}

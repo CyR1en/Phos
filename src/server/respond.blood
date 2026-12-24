@@ -1,0 +1,119 @@
+namespace phos.server
+
+// Building answers.
+
+/// Kept forever: the address changes when the content does.
+pub const FOREVER: str = "public, max-age=31536000, immutable"
+/// The same for a photo, but a proxy on the way asks again every day, because the owner may have deleted it since.
+pub const PHOTO: str = "public, max-age=31536000, s-maxage=86400, immutable"
+/// Kept, but checked with the server before every use.
+pub const REVALIDATE: str = "no-cache"
+pub const PRIVATE: str = "no-store"
+
+@derive(std.Json)
+priv struct Problem { error: str }
+
+/// An answer for the admin area or a script.
+pub fn json<T: std.Json>(status: u16, value: T) -> http.Response {
+    http.Response.text(status, std.json.encode(value))
+        .with_content_type("application/json")
+        .with_header("Cache-Control", PRIVATE)
+}
+
+pub fn problem(status: u64, message: str) -> http.Response {
+    let code = if status < 400 || status > 599 { 500 } else { status }
+    json(code.to_u16(), Problem { error: message.clone() })
+}
+
+pub fn plain(status: u16, text: str) -> http.Response {
+    http.Response.text(status, text.clone()).with_header("Cache-Control", PRIVATE)
+}
+
+pub fn redirect(status: u16, to: str) -> http.Response {
+    http.Response.empty(status).with_header("Location", to).with_header("Cache-Control", PRIVATE)
+}
+
+/// How much the visitor's browser wants gzip, and how much the file as it is: from 0, not at all, to 1.
+priv fn wishes(req: http.Request) -> (f64, f64) {
+    let .Some(said) = accept_encoding(req) else { return (0.0, 1.0) }
+    let gzip: Option<f64> = .None
+    let whole: Option<f64> = .None
+    let any: Option<f64> = .None
+    for part in said.lower().split(",") {
+        let words = part.split(";")
+        let name = (words.get_cloned(0) ?? "").trim()
+        let wanted: f64 = 1.0
+        for i in 1..words.len() {
+            let word = (words.get_cloned(i) ?? "").replace(" ", "").replace("\t", "")
+            if word.starts_with("q=") { wanted = quality(word[2..]) }
+        }
+        if name == "gzip" || name == "x-gzip" { gzip = .Some(wanted) }
+        if name == "identity" { whole = .Some(wanted) }
+        if name == "*" { any = .Some(wanted) }
+    }
+    // The file as it is can always be sent unless the browser says no. When it says nothing, anything it
+    // names is better: less than the smallest quality there is.
+    (gzip ?? any ?? 0.0, whole ?? any ?? 0.0001)
+}
+
+priv fn quality(text: str) -> f64 {
+    let q = std.num.parse_f64(text) catch { _ => return 1.0 }
+    if q.is_finite() { std.num.clamp(q, 0.0, 1.0) } else { 1.0 }
+}
+
+/// The header may stand in a request more than once, and then it is one list.
+priv fn accept_encoding(req: http.Request) -> Option<str> {
+    let name = "Accept-Encoding"
+    let head = req.wire().head.headers
+    let bytes = req.rx.view_of()
+    let at = head.off.to_u64()
+    let end = at + head.len.to_u64()
+    let out: Option<str> = .None
+    while at < end {
+        let span = http.header_in(bytes, std.bytes.Span { off: at.to_u32(), len: (end - at).to_u32() }, name) catch { _ => break }
+        let from = span.off.to_u64()
+        let to = from + span.len.to_u64()
+        let one = std.text.from_utf8_lossy(bytes[from..to])
+        out = .Some(if out is .Some(before) { "$before,$one" } else { one })
+        // On to the next line.
+        at = std.num.min(std.bytes.find_byte(bytes, to, end, '\n') + 1, end)
+    }
+    out
+}
+
+/// Whether the visitor's browser would rather have gzip. It gets it on a tie, because it is smaller.
+pub fn takes_gzip(req: http.Request) -> bool {
+    let (gzip, whole) = wishes(req)
+    gzip > 0.0 && gzip >= whole
+}
+
+/// Whether `If-None-Match` names `etag`.
+pub fn unchanged(req: http.Request, etag: str) -> bool {
+    let .Some(known) = req.header("if-none-match") else { return false }
+    for part in known.split(",") {
+        let tag = part.trim()
+        // Proxies that touch an answer mark its tag as weak.
+        if tag == "*" || (tag.strip_prefix("W/") ?? tag.clone()).trim_matches("\"") == etag { return true }
+    }
+    false
+}
+
+/// Sends `f`, compressed when the browser would rather have that, or 304 when it already has it. 406 when it
+/// takes neither form.
+pub fn File.reply(f: File, req: http.Request, status: u16, caching: str) -> http.Response {
+    let (gzip, whole) = wishes(req)
+    let small = !f.gzip.is_empty() && gzip > 0.0 && gzip >= whole
+    if !small && whole <= 0.0 {
+        let ways = if f.gzip.is_empty() { "without compression" } else { "without compression or with gzip" }
+        return plain(406, "This can only be sent $ways, and the request takes neither. Change its Accept-Encoding header.\n").with_header("Vary", "Accept-Encoding")
+    }
+    // The two are different bytes, so each has a tag of its own.
+    let etag = if small { "${f.etag}-gz" } else { f.etag.clone() }
+    let r = if status == 200 && unchanged(req, etag) {
+        http.Response.empty(304)
+    } else {
+        let whole = http.Response.bytes(status, if small { f.gzip.clone() } else { f.plain.clone() }).with_content_type(f.mime)
+        if small { whole.with_header("Content-Encoding", "gzip") } else { whole }
+    }
+    r.with_header("ETag", "\"$etag\"").with_header("Cache-Control", caching).with_header("Vary", "Accept-Encoding")
+}

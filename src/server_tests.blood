@@ -1,0 +1,684 @@
+namespace phos.server
+
+fn request(raw: str) -> http.Request {
+    let rx = std.bytes.Bytes.with_capacity(raw.len())
+    rx.push_str(raw)
+    let scan: u64 = 0
+    match http.next_request(rx.view_of(), mut scan, 65536) {
+        .Whole { req } => http.Request.from_wire(req, move rx),
+        _ => request("DELETE /broken HTTP/1.1\r\nHost: x\r\n\r\n"),
+    }
+}
+
+fn get(headers: str) -> http.Request { request("GET / HTTP/1.1\r\nHost: x\r\n$headers\r\n") }
+
+test "gzip only when the browser takes it" {
+    assert takes_gzip(get("Accept-Encoding: gzip, deflate, br\r\n"))
+    assert takes_gzip(get("Accept-Encoding: br;q=1.0, GZIP;q=0.5\r\n"))
+    assert takes_gzip(get("Accept-Encoding: *\r\n"))
+    assert !takes_gzip(get("Accept-Encoding: gzip; q=0\r\n"))
+    // What it says about gzip counts more than what it says about everything.
+    assert !takes_gzip(get("Accept-Encoding: *;q=1, gzip;q=0\r\n"))
+    assert !takes_gzip(get("Accept-Encoding: gzip;q=0.000, *\r\n"))
+    assert takes_gzip(get("Accept-Encoding: gzip;q=0.001, *;q=0\r\n"))
+    assert !takes_gzip(get("Accept-Encoding: br, notgzip\r\n"))
+    assert !takes_gzip(get("Accept-Encoding: ;;,,;\r\n"))
+    assert !takes_gzip(get(""))
+}
+
+test "of the two forms of a file the browser gets the one it prefers" {
+    for (said, gzip) in [("identity;q=1,gzip;q=0.01", false), ("identity;q=0.5, gzip;q=0.5", true), ("identity;q=0.2, gzip;q=0.9", true), ("*;q=0.5, gzip;q=0.1", false), ("*;q=0.1, identity;q=0.5", false), ("*;q=0, gzip;q=0.1", true), ("br, x-gzip;q=0.001", true), ("gzip;\tQ=0", false), ("gzip;q=nan", true), ("gzip;q=7, identity", true)] {
+        assert "$said ${takes_gzip(get("Accept-Encoding: $said\r\n"))}" == "$said $gzip"
+    }
+    // The header given twice is one list.
+    assert !takes_gzip(get("Accept-Encoding: identity\r\nX-Other: 1\r\nAccept-Encoding: gzip;q=0.5\r\n"))
+    assert takes_gzip(get("Accept-Encoding: br\r\nAccept-Encoding: gzip\r\n"))
+}
+
+test "a browser that takes neither form gets neither" {
+    let f = File.of("text/plain", std.bytes.of_str("Light falls on the wall. ".repeat(200)))
+    for no in ["identity;q=0,gzip;q=0", "identity;q=0", "*;q=0", "br, *;q=0", "gzip;q=0, *;q=0", "identity;q=0, br"] {
+        // Not even when it knows the file: the page it remembers may be in a form it takes no more.
+        for known in ["", "If-None-Match: *\r\n", "If-None-Match: \"${f.etag}\"\r\n"] {
+            let r = f.reply(get("Accept-Encoding: $no\r\n$known"), 200, FOREVER)
+            assert "$no ${r.status} ${r.header("vary") ?? ""} ${r.header("cache-control") ?? ""}" == "$no 406 Accept-Encoding no-store"
+            assert r.header("etag") is .None && r.header("content-encoding") is .None
+        }
+    }
+    for yes in ["*;q=0, identity;q=0.1", "*;q=0, gzip", "identity;q=0, gzip", "gzip;q=0", "br"] {
+        let r = f.reply(get("Accept-Encoding: $yes\r\n"), 200, REVALIDATE)
+        assert "$yes ${r.status} ${r.header("vary") ?? ""}" == "$yes 200 Accept-Encoding"
+    }
+    // The form it prefers is also the one that its memory is compared with.
+    let whole = "Accept-Encoding: identity;q=1,gzip;q=0.01\r\nIf-None-Match: "
+    assert f.reply(get("$whole\"${f.etag}\"\r\n"), 200, REVALIDATE).status == 304
+    assert f.reply(get("$whole\"${f.etag}-gz\"\r\n"), 200, REVALIDATE).status == 200
+    // A file that gzip makes no smaller has one form only.
+    let short = File.of("text/plain", std.bytes.of_str("ok"))
+    assert short.reply(get("Accept-Encoding: gzip\r\n"), 200, REVALIDATE).status == 200
+    assert short.reply(get("Accept-Encoding: gzip, identity;q=0\r\n"), 200, REVALIDATE).status == 406
+}
+
+test "an unchanged page is recognised" {
+    assert unchanged(get("If-None-Match: \"abc\"\r\n"), "abc")
+    assert unchanged(get("If-None-Match: W/\"x\", W/\"abc\"\r\n"), "abc")
+    assert !unchanged(get("If-None-Match: \"abc-gz\"\r\n"), "abc")
+    assert unchanged(get("If-None-Match: *\r\n"), "abc")
+    assert !unchanged(get("If-None-Match: \"abcd\"\r\n"), "abc")
+    assert !unchanged(get("If-None-Match: W/\"\r\n"), "abc")
+    assert !unchanged(get(""), "abc")
+}
+
+test "a file answers whole, compressed or with 304" {
+    let text = "Light falls on the wall. ".repeat(200)
+    let f = File.of("text/plain", std.bytes.of_str(text))
+    assert !f.gzip.is_empty() && f.gzip.len() < f.plain.len()
+    assert f.reply(get(""), 200, REVALIDATE).status == 200
+    let gz = "Accept-Encoding: gzip\r\n"
+    assert f.reply(get("${gz}If-None-Match: \"${f.etag}-gz\"\r\n"), 200, REVALIDATE).status == 304
+    assert f.reply(get("If-None-Match: \"${f.etag}\"\r\n"), 200, REVALIDATE).status == 304
+    // The other form of the file is other bytes, so it is sent.
+    assert f.reply(get("${gz}If-None-Match: \"${f.etag}\"\r\n"), 200, REVALIDATE).status == 200
+    assert f.reply(get("If-None-Match: \"${f.etag}-gz\"\r\n"), 200, REVALIDATE).status == 200
+    // A missing page stays missing, whatever the browser remembers.
+    assert f.reply(get("If-None-Match: \"${f.etag}\"\r\n"), 404, REVALIDATE).status == 404
+}
+
+test "paths are decoded or refused" {
+    let ok: [u8] = "/galleries/caf%C3%A9/"
+    assert decoded(ok) == "/galleries/café/"
+    for bad in ["/%", "/%zz", "/%ff", "/a%00b", "/a%0d%0aSet-Cookie:x", "/a\\b", "/%5c..", "/%ED%A0%80"] {
+        let bytes: [u8] = bad
+        assert decoded(bytes) == ""
+    }
+}
+
+test "only pages that exist are pages" {
+    let site = phos.Site { galleries: [phos.Gallery { slug: "best-of" }] }
+    let lib = phos.Library { categories: [phos.Category { slug: "cars" }] }
+    for yes in ["/", "/about/", "/contact/", "/galleries/", "/photos/all/", "/galleries/best-of/", "/galleries/cars/"] {
+        assert is_page(yes, site, lib)
+    }
+    for no in ["", "//", "/about", "/galleries//", "/galleries/best-of//", "/galleries/best-of/x/", "//galleries/best-of/", "/galleries/boats/", "/galleries/../", "/nope/", "//evil.com/"] {
+        assert !is_page(no, site, lib)
+    }
+}
+
+test "only plain names reach the cache folder" {
+    assert is_key("0a1B2c")
+    assert is_width("1600")
+    for bad in ["", "..", "a/b", "a.b", "é", "a b", "a\\b"] { assert !is_key(bad) }
+    for bad in ["", "-1", "12a", "123456", "1.5", "٣"] { assert !is_width(bad) }
+}
+
+test "a developed photo is out there for as long as the photo is" {
+    let key = "0a1b2c3d4e5f6071"
+    provide { std.sys.Clock.Live, std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/cache/$key")?
+        for w in ["480", "800"] { std.sys.Fs.write("/cache/$key/$w.jpg", [0xff, 0xd8, 0xff, 0xd9])? }
+        let one = phos.Photo { id: "cars/a.jpg", category: "cars", file: "a.jpg", key: key.clone(), widths: [480, 1200] }
+        let lib = phos.Library { categories: [phos.Category { slug: "cars", photos: [one] }] }
+        let app = App.new(phos.config.Config { cache: "/cache" }, State { live: phos.Site {}, library: lib, door: phos.auth.Door.new("", b"0123") })
+        defer app.release()
+        let known = get("If-None-Match: \"$key-480\"\r\n")
+        let there = photo(app, get(""), key, "480.jpg")
+        assert there.status == 200 && there.body.len() == 4 && photo(app, known, key, "480.jpg").status == 304
+        // A file that no photo says it has, and other ways to write one that it has.
+        for file in ["800.jpg", "0480.jpg", "480", "480.JPG", "480.jpg.jpg"] { assert "$file ${photo(app, get(""), key, file).status}" == "$file 404" }
+        Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos = [] } })
+        assert photo(app, get(""), key, "480.jpg").status == 404 && photo(app, known, key, "480.jpg").status == 404
+    }
+}
+
+test "the policy never allows scripts inside a page" {
+    let p = policy("https://stats.example.com")
+    assert p.contains("script-src 'self' https://stats.example.com;")
+    assert p.contains("connect-src 'self' https://stats.example.com;")
+    assert p.contains("frame-ancestors 'self'")
+    assert !p.contains("script-src 'self' 'unsafe")
+}
+
+test "the environment cannot break out of the policy" {
+    assert phos.config.csp_sources("https://a.example, *.b.example") == "https://a.example *.b.example"
+    assert phos.config.csp_sources("'unsafe-inline' x;script-src https://ok.example") == "https://ok.example"
+    assert phos.config.csp_sources("a\r\nb") == ""
+}
+
+test "settings are checked with clear limits" {
+    assert (phos.config.parse_port("8080") catch { phos.Trouble { .. } => 0u16 }) == 8080
+    for bad in ["", "0", "65536", "-1", "http", "99999999999999999999999"] {
+        assert (phos.config.parse_port(bad) catch { phos.Trouble { .. } => 0u16 }) == 0
+    }
+    assert (phos.config.address("127.0.0.1") catch { phos.Trouble { .. } => 0u32 }) == 2130706433
+    for bad in ["::1", "256.0.0.1", "1.2.3", "1.2.3.4.5", "a.b.c.d"] {
+        assert (phos.config.address(bad) catch { phos.Trouble { .. } => 7u32 }) == 7
+    }
+    assert (phos.config.origin("https://Example.com/") catch { phos.Trouble { .. } => "" }) == "https://example.com"
+    for bad in ["example.com", "https://", "ftp://a", "https://a/b", "https://a\"b", "é"] {
+        assert (phos.config.origin(bad) catch { phos.Trouble { .. } => "bad" }) == "bad"
+    }
+}
+
+test "files have the right types" {
+    assert mime_of("a/b.JS").starts_with("text/javascript")
+    assert mime_of("x.woff2") == "font/woff2"
+    assert mime_of("noextension") == "application/octet-stream"
+    assert mime_of("") == "application/octet-stream"
+}
+
+fn a_site() -> App {
+    let config = phos.config.Config { password: "light", https: true, origin: "https://example.com" }
+    let live = phos.Site { galleries: [phos.Gallery { slug: "best-of", name: "Best of" }] }
+    let lib = phos.Library { categories: [phos.Category { slug: "cars", name: "Cars" }] }
+    App.new(move config, State { live, library: lib, door: phos.auth.Door.new("light", b"0123") })
+}
+
+test "every public address answers a visitor" {
+    let app = a_site()
+    defer app.release()
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        for page in ["/", "/about/", "/contact/", "/contact/?sent=1", "/galleries/", "/galleries/best-of/", "/galleries/cars/", "/photos/all/", "/photos/all/?cat=cars", "/photos/all/?cat=nope"] {
+            let r = server.get(page)
+            assert r.status == 200
+            assert std.text.from_utf8_lossy(r.body).contains("<main")
+        }
+        for page in ["/healthz", "/robots.txt", "/sitemap.xml"] { assert server.get(page).status == 200 }
+        for page in ["/about", "/contact", "/contact?sent=1", "/galleries", "/galleries/best-of", "/galleries/cars", "/photos/all", "/admin"] { assert server.get(page).status == 308 }
+        for page in ["/nope/", "/nope", "/%ff", "/a%0d%0aX", "/contact/x/", "/galleries/boats/", "/photos/", "/assets/x/nope.js", "/assets/x/../../etc/passwd"] { assert server.get(page).status == 404 }
+    }
+}
+
+fn header(r: http.TestRes, name: str) -> str {
+    for h in r.headers { if h.0.lower() == name { return h.1.clone() } }
+    ""
+}
+
+test "the admin learns whether a logo is the owner's" {
+    let app = a_site()
+    defer app.release()
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        assert server.get("/logo.svg?own=1").status == 204
+        Shared.with_mutex(app.state, { mut s => { s.logo = .Some(File.of("image/svg+xml", std.bytes.of_str("<svg/>"))); s.logo_look = "ink" } })
+        let own = server.get("/logo.svg?own=1")
+        assert own.status == 200 && header(own, "x-phos-look") == "ink"
+        assert server.get("/logo.svg").status == 200
+        assert server.get("/favicon.svg?own=1").status == 204
+    }
+}
+
+test "a logo says how wide it is" {
+    let png: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 1, 144, 0, 0, 0, 100, 8, 6, 0, 0, 0]
+    assert logo_ratio(png.view_of()) == 4.0
+    let some: Vec<(str, f64)> = [
+        ("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 300 100\" width=\"10\" height=\"10\"/>", 3.0),
+        ("<?xml version='1.0'?>\n<!-- x -->\n<svg\n  viewBox='0,0, 50 100'>", 0.5),
+        ("<svg width=\"200px\" height=\"100px\" stroke-width=\"9\">", 2.0),
+        ("<svg width=\"100%\" height=\"100%\">", 1.0),
+        ("<svg viewBox=\"0 0 10 0\">", 1.0),
+        ("<svg viewBox=\"0 0 nan 10\">", 1.0),
+        ("<svg viewBox=\"0 0 100000 1\">", 40.0),
+        ("<svg viewBox=\"0 0 10", 1.0),
+        ("<svg", 1.0),
+    ]
+    for (text, wanted) in some { assert logo_ratio(std.bytes.of_str(text).view_of()) == wanted }
+}
+
+test "the year on the pages turns with the clock" {
+    let app = a_site()
+    defer app.release()
+    provide { std.sys.Clock.Live } {
+        turn_year(app)
+        let (year, epoch) = Shared.with_mutex(app.state, { mut s => (s.year, s.epoch) })
+        assert year >= 2026
+        // Pages are not thrown away as long as it stays the same.
+        turn_year(app)
+        assert Shared.with_mutex(app.state, { mut s => s.epoch }) == epoch
+    }
+}
+
+test "every answer carries the security headers" {
+    let app = a_site()
+    defer app.release()
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        for page in ["/", "/contact/", "/nope/", "/about", "/healthz"] {
+            let r = server.get(page)
+            for wanted in ["content-security-policy", "x-content-type-options", "referrer-policy", "permissions-policy", "strict-transport-security"] {
+                let there = false
+                for h in r.headers { if h.0.lower() == wanted { there = true } }
+                assert there
+            }
+        }
+    }
+}
+
+/// The same site after an import from 1.x, where folders had an address made of their name.
+fn an_old_site() -> App {
+    let photo = phos.Photo { id: "Street Photos/a 1.jpg", category: "Street Photos", file: "a 1.jpg", key: "k1", widths: [480, 800, 2560, 3840] }
+    let live = phos.Site { galleries: [phos.Gallery { slug: "best-of", name: "Best of" }] }
+    let lib = phos.Library { categories: [phos.Category { slug: "Street Photos", name: "Street", photos: [photo] }, phos.Category { slug: "cars", name: "Cars" }] }
+    let journal = phos.moves.Journal {}
+    phos.legacy.learn_names(mut journal, lib)
+    App.new(phos.config.Config { origin: "https://example.com" }, State { live, library: lib, journal, door: phos.auth.Door.new("light", b"0123") })
+}
+
+test "a new gallery in the draft has its address already" {
+    let app = an_old_site()
+    defer app.release()
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        let cookie = "ab".repeat(32)
+        let now = unix()
+        Shared.with_mutex(app.state, { mut s => {
+            s.door.admit(cookie, now)
+            let draft = s.live.clone()
+            draft.galleries.push(phos.Gallery { slug: "street-photos", name: "Only drafted" })
+            s.draft = .Some(move draft)
+        } })
+        let there = "/galleries/street-photos/"
+        let mine = http.TestReq.get("$there?preview=draft").header("Cookie", "phos_session=$cookie")
+        let r = server.call(mine)
+        assert r.status == 200 && std.text.from_utf8_lossy(r.body).contains("Only drafted")
+        // Visitors still get the folder that 1.x called so.
+        assert header(server.get(there), "location") == "/galleries/Street%20Photos/"
+        assert header(server.get("$there?preview=draft"), "location") == "/galleries/Street%20Photos/?preview=draft"
+    }
+}
+
+test "addresses of 1.x lead to their new place" {
+    let app = an_old_site()
+    defer app.release()
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        for pair in [
+            ("/portfolio", "/galleries/"), ("/portfolio/", "/galleries/"), ("/portfolio/?cat=cars", "/photos/all/?cat=cars"),
+            ("/portfolio/?cat=street-photos", "/photos/all/?cat=Street%20Photos"), ("/photos/all/?cat=street-photos", "/photos/all/?cat=Street%20Photos"),
+            ("/portfolio/best-of/", "/galleries/best-of/"), ("/portfolio/best-of", "/galleries/best-of/"),
+            ("/portfolio/caf%C3%A9/", "/galleries/caf%C3%A9/"), ("/portfolio//evil.com/", "/galleries/evil.com/"),
+            ("/portfolio/street-photos/", "/galleries/Street%20Photos/"), ("/galleries/street-photos/", "/galleries/Street%20Photos/"),
+        ] {
+            let r = server.get(pair.0)
+            assert "${pair.0} ${r.status} ${header(r, "location")}" == "${pair.0} 308 ${pair.1}"
+        }
+        // What a server of files takes for the same, and what 1.x had besides.
+        for pair in [
+            ("/index.html", "/"), ("/about/index.html", "/about/"), ("/galleries/index.html?a=1", "/galleries/?a=1"), ("/galleries/best-of/index.html", "/galleries/best-of/"),
+            ("//galleries//best-of//", "/galleries/best-of/"), ("/portfolio/index.html", "/galleries/"), ("/photo/all/", "/photos/all/"), ("/photo/all", "/photos/all/"),
+            ("/photo/all/?cat=street-photos&a=1", "/photos/all/?cat=Street%20Photos&a=1"), ("/photos/all/index.html?cat=cars", "/photos/all/?cat=cars"),
+            ("/photos/all/index.html?cat=street-photos", "/photos/all/?cat=Street%20Photos"), ("/sitemap-index.xml", "/sitemap.xml"), ("/sitemap-0.xml", "/sitemap.xml"),
+        ] {
+            let r = server.get(pair.0)
+            assert "${pair.0} ${r.status} ${header(r, "location")}" == "${pair.0} 308 ${pair.1}"
+        }
+        // None of that leads to another site.
+        for at in ["//evil.com/", "///evil.com/index.html", "//evil.com", "/nope/index.html", "/index.html/", "/admin2//"] {
+            let r = server.get(at)
+            assert "$at ${r.status} ${header(r, "location")}" == "$at 404 "
+        }
+        // Where a photo is can change, so nobody is told to remember it.
+        for at in ["/photos/full/street-photos/a%201.jpg", "/photos/thumb/street-photos/a%201.jpg", "/photos//full/street-photos//a%201.jpg"] {
+            let r = server.get(at)
+            assert "$at ${r.status} ${header(r, "location")}" == "$at 302 /p/k1/2560.jpg"
+        }
+        for page in ["/portfolio/a/b/", "/portfolios/", "/portfolio/%0d%0aX/", "/photos/full/street-photos/b.jpg", "/photos/full/", "/photos/"] {
+            assert "$page ${server.get(page).status}" == "$page 404"
+        }
+        for page in ["/photos/all/?cat=Street%20Photos", "/photos/all/?cat=nope", "/galleries/Street%20Photos/"] { assert "$page ${server.get(page).status}" == "$page 200" }
+    }
+}
+
+test "an old address keeps what else it asks for" {
+    let app = an_old_site()
+    defer app.release()
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        for pair in [
+            ("/photos/all/?cat=street-photos&preview=draft", "/photos/all/?cat=Street%20Photos&preview=draft"),
+            ("/photos/all?preview=draft&cat=street-photos&utm_source=a%20b", "/photos/all/?cat=Street%20Photos&preview=draft&utm_source=a%20b"),
+            ("/portfolio/?c%61t=street-photos&&x", "/photos/all/?cat=Street%20Photos&x"), ("/portfolio/?preview=draft", "/galleries/?preview=draft"),
+            ("/portfolio/best-of/?preview=draft", "/galleries/best-of/?preview=draft"), ("/galleries/street-photos/?preview=draft&a=1", "/galleries/Street%20Photos/?preview=draft&a=1"),
+        ] {
+            let r = server.get(pair.0)
+            assert "${pair.0} ${r.status} ${header(r, "location")}" == "${pair.0} 308 ${pair.1}"
+        }
+        // A picture is the same whatever is asked for.
+        for at in ["/photos/avif/street-photos/a%201-1600.avif?v=2", "/photos/hero-portrait/street-photos/a%201-860.webp"] {
+            let r = server.get(at)
+            assert "$at ${r.status} ${header(r, "location")}" == "$at 302 /p/k1/2560.jpg"
+        }
+    }
+}
+
+test "an old address of a photo follows it, and never leads to another one" {
+    let app = an_old_site()
+    defer app.release()
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        let full = "/photos/full/street-photos/a%201.jpg"
+        // It moves to another folder, and a new photo gets its name.
+        Shared.with_mutex(app.state, { mut s => {
+            s.journal.moves.push(phos.moves.Move { at: 5, from: "Street Photos/a 1.jpg", to: "cars/a 1.jpg", step: "done" })
+            phos.moves.follow(mut s.library, s.journal, 4)
+            let _there = s.put_category(phos.Category { slug: "Street Photos", photos: [phos.Photo { id: "Street Photos/a 1.jpg", category: "Street Photos", file: "a 1.jpg", key: "k2", widths: [480] }] })
+        } })
+        for at in [full.clone(), "/photos/thumbs/street-photos/a%201.webp"] { assert "$at ${header(server.get(at), "location")}" == "$at /p/k1/2560.jpg" }
+        // While the disk that it is on is away, it leads nowhere. The viewer has to know that 1.x had one, or it would open
+        // the photo of today that is called so.
+        let small = "/photos/thumbs/street-photos/a%201.webp"
+        let away = Shared.with_mutex(app.state, { mut s => { let was = s.library.clone(); s.library.categories.retain({ c => c.slug != "cars" }); was } })
+        for at in [full.clone(), small.clone()] { let r = server.get(at); assert "$at ${r.status} ${header(r, "x-phos-old")}" == "$at 404 1" }
+        Shared.with_mutex(app.state, { mut s => { s.library = away.clone() } })
+        assert header(server.get(full), "location") == "/p/k1/2560.jpg"
+        // Then it is deleted.
+        Shared.with_mutex(app.state, { mut s => { s.journal.moves.push(phos.moves.Move { at: 6, from: "cars/a 1.jpg", step: "done" }) } })
+        for at in [full.clone(), small.clone(), "/photos//thumbs/street-photos/a%201.webp"] { let r = server.get(at); assert "$at ${r.status} ${header(r, "x-phos-old")}" == "$at 404 1" }
+        // 1.x never had one of this name.
+        for at in ["/photos/thumbs/street-photos/a%202.webp", "/photos/thumbs/cars/a%201.webp", "/photos/", "/nowhere/"] {
+            let r = server.get(at)
+            assert "$at ${r.status} ${header(r, "x-phos-old")}" == "$at 404 "
+        }
+        // A site that never was a 1.x site has no such addresses.
+        Shared.with_mutex(app.state, { mut s => { s.journal = phos.moves.Journal {} } })
+        let r = server.get(full)
+        assert "${r.status} ${header(r, "x-phos-old")}" == "404 "
+    }
+}
+
+test "a gallery that could not stay at its address of 1.x is found from there" {
+    let app = an_old_site()
+    defer app.release()
+    let long = "abcdefghi-".repeat(60)
+    long.push("end")
+    let live = phos.store.clean(phos.Site { galleries: [phos.Gallery { slug: "-1766512345007", name: "京都" }, phos.Gallery { slug: long.clone(), name: "Long" }] })
+    Shared.with_mutex(app.state, { mut s => { s.live = live.clone() } })
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        for (was, now) in [("-1766512345007", "1766512345007"), (long.clone(), live.galleries[1].slug.clone())] {
+            for page in ["/galleries/$was/", "/galleries/$was", "/portfolio/$was/"] {
+                let r = server.get(page)
+                assert "$page ${r.status} ${header(r, "location")}" == "$page 308 /galleries/$now/"
+            }
+            assert server.get("/galleries/$now/").status == 200
+        }
+        assert server.get("/galleries/-17/").status == 404
+    }
+}
+
+test "made-up categories share one page" {
+    let app = an_old_site()
+    defer app.release()
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        for i in 0..50 { assert server.get("/photos/all/?cat=x$i").status == 200 }
+        assert Shared.with_mutex(app.state, { mut s => s.pages.len() }) == 1
+        let _map = server.get("/sitemap.xml")
+        assert Shared.with_mutex(app.state, { mut s => s.pages.len() }) == 2
+    }
+}
+
+/// A picture of `w` by `h` pixels, drawn by `paint`: red, green, blue and alpha.
+fn png(w: u32, h: u32, paint: |u32, u32| -> (u8, u8, u8, u8)) -> Vec<u8> {
+    let pixels: Vec<u8> = []
+    for y in 0..h { for x in 0..w {
+        let (r, g, b, a) = paint(x, y)
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(a)
+    } }
+    image.png_encode(image.Image { w, h, pixels }) catch { _ => [] }
+}
+
+priv const SVG: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 40\""
+
+test "a broken logo is refused with the reason" {
+    for good in ["$SVG><path d=\"M0 0h40v10z\"/></svg>", "<?xml version=\"1.0\"?><!-- x -->\n$SVG><circle r=\"9\"/></svg>"] {
+        assert "$good ${brand_kind(std.bytes.of_str(good))} ${brand_problem(std.bytes.of_str(good)) ?? ""}" == "$good svg "
+    }
+    for bad in ["$SVG><path d=\"M0 0\"", "$SVG><g></svg>", "<svg viewBox=\"0 0 1 1\"/>", "$SVG/>$SVG/>", "<html><svg/></html>", "$SVG><a & b/></svg>"] {
+        assert "$bad ${brand_problem(std.bytes.of_str(bad)) ?? "is good"}" != "$bad is good"
+    }
+    let whole = png(40, 20) { x, _y => (255, 0, 0, if x < 20 { 255 } else { 0 }) }
+    assert brand_kind(whole) == "png" && brand_problem(whole) is .None
+    assert brand_problem(whole.slice(0, whole.len() / 2)) is .Some(_)
+    // Some programs append their own notes, and browsers show the picture all the same.
+    let long = whole.clone()
+    for b in b"notes of a program" { long.push(b) }
+    assert brand_problem(long) is .None && logo_look(long) == logo_look(whole)
+    assert (brand_problem(png(8, 8) { _x, _y => (0, 0, 0, 0) }) ?? "").contains("see-through")
+    for other in ["", "<", "GIF89a", "<html></html>", "\u{89}PNG"] { assert brand_kind(std.bytes.of_str(other)) == "" }
+}
+
+fn why_not(svg: str) -> str { brand_problem(std.bytes.of_str(svg)) ?? "" }
+
+test "an SVG is read to its last character" {
+    let dot = "<circle cx=\"20\" cy=\"20\" r=\"9\"/>"
+    for good in [
+        "$SVG>$dot</svg>\n<!-- made by hand --><?x y?>\n",
+        "\u{feff}$SVG>$dot</svg>",
+        "$SVG><text y=\"20\">A &amp; B &#x26; C</text></svg>",
+        "$SVG><!-- <a> & --><style><![CDATA[ .a > b { fill: red } ]]></style>$dot</svg>",
+        "<s:svg xmlns:s=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 9 9\"><s:circle r=\"9\"/></s:svg>",
+        "$SVG xmlns:xlink=\"http://www.w3.org/1999/xlink\"><defs><g id=\"a\">$dot</g></defs><use xlink:href=\"#a\"/></svg>",
+    ] { assert "$good ${why_not(good)}" == "$good " }
+    for bad in [
+        "$SVG><text>A & B</text></svg>", "$SVG><text>&nbsp;</text></svg>", "$SVG><text>&#0;</text></svg>", "$SVG><g id=\"a&b\"/>$dot</svg>",
+        "$SVG>$dot</svg>x", "$SVG>$dot</svg><g/>", "$SVG>$dot</svg><![CDATA[x]]>", "x$SVG>$dot</svg>", "$SVG><g>$dot</svg>", "$SVG><g></G>$dot</svg>",
+        "$SVG><rect width=\"9\" width=\"8\"/>$dot</svg>", "$SVG><rect width=9/>$dot</svg>", "$SVG><g id=\"<\"/>$dot</svg>", "$SVG><!-- a -- b -->$dot</svg>",
+        "$SVG><use xlink:href=\"#a\"/>$dot</svg>", "$SVG><i:x/>$dot</svg>", "$SVG><g xmlns:i=\"urn:x\"/><i:x/>$dot</svg>", "$SVG xmlns:a=\"urn:x\" xmlns:b=\"urn:x\" a:q=\"1\" b:q=\"2\">$dot</svg>",
+        " <?xml version=\"1.0\"?>$SVG>$dot</svg>", "<?xml encoding=\"utf-8\"?>$SVG>$dot</svg>", "<!DOCTYPE svg><!DOCTYPE svg>$SVG>$dot</svg>", "$SVG>$dot</svg><!DOCTYPE svg>",
+        "<!DOCTYPE svg [<!ENTITY a \"&a;&a;\">]>$SVG><text>&a;</text></svg>", "<!DOCTYPE svg [<!ENTITY a SYSTEM \"file:///etc/passwd\">]>$SVG><text>&a;</text></svg>",
+    ] { assert "$bad ${why_not(bad)}" != "$bad " }
+    assert why_not("$SVG><text>A & B</text></svg>").contains("&amp;")
+    assert why_not("<svg viewBox=\"0 0 9 9\">$dot</svg>").contains("xmlns")
+    let latin = std.bytes.of_str("<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>$SVG>$dot</svg>")
+    assert brand_problem(latin) is .None
+    latin.push(0xe9)
+    assert (brand_problem(latin) ?? "").contains("UTF-8")
+}
+
+test "an SVG has to have a size and something to see" {
+    let dot = "<circle cx=\"20\" cy=\"20\" r=\"9\"/>"
+    let head = "<svg xmlns=\"http://www.w3.org/2000/svg\""
+    for size in ["viewBox=\"0 0 100 40\"", "viewBox=\"0,0 100,40\" width=\"100%\" height=\"100%\"", "width=\"100\" height=\"40\"", "width=\"50mm\" height=\"2cm\"", "viewBox=\"0 0 9\" width=\"100\" height=\"40\""] {
+        assert "$size ${why_not("$head $size>$dot</svg>")}" == "$size "
+    }
+    for size in ["", "width=\"100\"", "width=\"100%\" height=\"100%\"", "viewBox=\"0 0 0 40\"", "viewBox=\"0 0 100 40\" width=\"0\"", "width=\"-5\" height=\"5\"", "viewBox=\"0 0 nan 40\""] {
+        assert "$size ${why_not("$head $size>$dot</svg>").contains("how large")}" == "$size true"
+    }
+    for nothing in ["", "<!-- $dot -->", "<title>Logo</title>", "<defs>$dot</defs>", "<symbol id=\"a\">$dot</symbol>", "<use href=\"#gone\"/>", "<circle r=\"0\"/>", "<path d=\"M0 0h9\"/>", "<g fill=\"none\">$dot</g>", "<g display=\"none\">$dot</g>", "<g transform=\"translate(900)\">$dot</g>"] {
+        assert "$nothing ${why_not("$SVG>$nothing</svg>").contains("is empty")}" == "$nothing true"
+    }
+    assert why_not("$SVG><image href=\"photo.png\" width=\"9\" height=\"9\"/></svg>").contains("links to a picture")
+    // A thin line in a large picture is still a line.
+    assert why_not("$head viewBox=\"0 0 1000 1000\"><path d=\"M0 500H1000\" stroke=\"#000\" stroke-width=\".2\"/></svg>") == ""
+}
+
+test "a small file cannot ask for endless work" {
+    let bomb = "$SVG><defs><g id=\"a0\"><circle cx=\"20\" cy=\"20\" r=\"9\"/></g>"
+    for i in 1..16 { bomb.push("<g id=\"a$i\">${"<use href=\"#a${i - 1}\"/>".repeat(10)}</g>") }
+    bomb.push("</defs><use href=\"#a15\"/></svg>")
+    assert (read_drawing(std.bytes.of_str(bomb))?).vast
+    assert (read_drawing(std.bytes.of_str("$SVG><g id=\"a\"><use href=\"#a\"/><circle r=\"9\"/></g></svg>"))?).vast
+    let usual = read_drawing(std.bytes.of_str("$SVG><g id=\"a\"><g id=\"b\"><circle r=\"9\"/></g></g><use href=\"#b\"/><use href=\"#a\"/></svg>"))?
+    assert !usual.vast && usual.draws
+    assert why_not("$SVG>${"<g>".repeat(501)}${"</g>".repeat(501)}</svg>").contains("nested")
+    assert why_not("$SVG>${"<g>".repeat(400)}<circle r=\"9\"/>${"</g>".repeat(400)}</svg>") == ""
+}
+
+test "what drawing programs save is taken" {
+    let mark = "<path d=\"M10 5h10v30h-10z\""
+    let dtd = "\"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\""
+    let files: Vec<(str, str)> = [
+        ("Illustrator CS", "<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>\n<!-- Generator: Adobe Illustrator -->\n<!DOCTYPE svg PUBLIC $dtd [\n\t<!ENTITY ns_ai \"http://ns.adobe.com/AdobeIllustrator/10.0/\">\n\t<!ENTITY ns_svg \"http://www.w3.org/2000/svg\">\n]>\n<svg xmlns:i=\"&ns_ai;\" xmlns=\"&ns_svg;\" width=\"100\" height=\"40\" viewBox=\"0 0 100 40\" xml:space=\"preserve\"><switch><foreignObject requiredExtensions=\"&ns_ai;\" width=\"1\" height=\"1\"><i:pgfRef xlink:href=\"#a\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"/></foreignObject><g i:extraneous=\"self\">$mark fill=\"#231F20\"/></g></switch></svg>"),
+        ("Illustrator", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><svg id=\"Layer_2\" data-name=\"Layer 2\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 40\"><defs><style>.cls-1{fill:#231f20;}</style></defs><g id=\"Layer_1-2\">$mark class=\"cls-1\"/></g></svg>"),
+        ("Inkscape", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n<svg width=\"100mm\" height=\"40mm\" viewBox=\"0 0 100 40\" inkscape:version=\"1.2\" xmlns:inkscape=\"http://www.inkscape.org/namespaces/inkscape\" xmlns:sodipodi=\"http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd\" xmlns=\"http://www.w3.org/2000/svg\"><sodipodi:namedview pagecolor=\"#ffffff\"/><g inkscape:label=\"Layer 1\">$mark style=\"fill:#1a1a1a;stop-color:#ff0000\"/></g></svg>"),
+        ("Figma", "<svg width=\"100\" height=\"40\" viewBox=\"0 0 100 40\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\n<g clip-path=\"url(#clip0)\">\n$mark fill=\"#1E1E1E\"/>\n</g>\n<defs>\n<clipPath id=\"clip0\">\n<rect width=\"100\" height=\"40\" fill=\"white\"/>\n</clipPath>\n</defs>\n</svg>\n"),
+        ("Affinity", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n<!DOCTYPE svg PUBLIC $dtd>\n<svg width=\"100%\" height=\"100%\" viewBox=\"0 0 100 40\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:serif=\"http://www.serif.com/\" style=\"fill-rule:evenodd;\"><g serif:id=\"Artboard 1\">$mark style=\"fill:rgb(30,30,30);\"/></g></svg>"),
+    ]
+    for (program, file) in files {
+        assert "$program ${why_not(file)} ${logo_look(std.bytes.of_str(file))} ${logo_ratio(std.bytes.of_str(file))}" == "$program  ink 2.5"
+    }
+}
+
+test "a logo keeps its colours when its shape would hide something" {
+    // The badge from the review: a transparent margin, and a small light mark inside.
+    assert logo_look(png(100, 100) { x, y => if x < 5 || x > 94 || y < 5 || y > 94 { (0, 0, 0, 0) } else if x < 12 && y >= 22 && y <= 42 { (255, 255, 255, 255) } else { (0, 0, 0, 255) } }) == "plain"
+    // Letters in two colours that touch nowhere lose nothing, and neither do soft edges or a trace of the old background.
+    assert logo_look(png(60, 20) { x, _y => if x % 12 > 4 { (0, 0, 0, 0) } else if x < 30 { (20, 20, 20, 255) } else { (220, 60, 20, 255) } }) == "ink"
+    assert logo_look(png(90, 20) { x, _y => if x % 30 > 9 { (0, 0, 0, 0) } else if x % 30 == 0 || x % 30 == 9 { (250, 250, 250, 255) } else { (20, 20, 20, 255) } }) == "ink"
+    // A style sheet, a gradient to the side or words may hold colours that are not drawn here.
+    for (look, inside) in [
+        ("ink", "<style>.a{fill:#123}</style><path class=\"a\" d=\"M10 5h20v30h-20z\"/>"),
+        ("plain", "<style>.a{fill:#123}.b{fill:#fff}</style><path class=\"a\" d=\"M10 5h50v30h-50z\"/><path class=\"b\" d=\"M20 15h5v5h-5z\"/>"),
+        // Shapes are black when nothing says how they are filled.
+        ("plain", "<style>.b{fill:#fff}</style><path d=\"M10 5h50v30h-50z\"/><path class=\"b\" d=\"M20 15h5v5h-5z\"/>"),
+        ("plain", "<style>@media (prefers-color-scheme:dark){path{fill:#fff}}</style><path d=\"M10 5h20v30h-20z\"/>"),
+        ("plain", "<path d=\"M10 5h50v30h-50z\"/><text y=\"20\" fill=\"white\">Ana</text>"),
+        ("plain", "<path d=\"M10 5h50v30h-50z\"/><path fill=\"#fff\" d=\"M20 15h3v3h-3z\"/>"),
+        ("plain", "<filter id=\"f\"/><path filter=\"url(#f)\" d=\"M10 5h50v30h-50z\"/>"),
+        ("ink", "<path d=\"M10 5h50v30h-50z\"/><mask id=\"m\"><path fill=\"#fff\" d=\"M20 15h3v3h-3z\"/></mask>"),
+    ] { assert "$inside ${logo_look(std.bytes.of_str("$SVG>$inside</svg>"))}" == "$inside $look" }
+}
+
+test "a faint picture is not an empty one" {
+    let mark = png(100, 100) { x, _y => (0, 0, 0, if x < 50 { 104 } else { 0 }) }
+    assert brand_problem(mark) is .None && logo_look(mark) == "ink"
+    assert brand_problem(png(100, 100) { x, _y => (255, 255, 255, if x < 50 { 20 } else { 0 }) }) is .None
+    assert (brand_problem(png(100, 100) { _x, _y => (255, 255, 255, 1) }) ?? "").contains("see-through")
+    // Its colours count like those of any other.
+    assert logo_look(png(100, 100) { x, y => if x < 5 || x > 94 || y < 5 || y > 94 { (0, 0, 0, 0) } else if x < 12 && y >= 22 && y <= 42 { (255, 255, 255, 100) } else { (0, 0, 0, 100) } }) == "plain"
+}
+
+test "a logo is shown as ink only when its shape says it all" {
+    // Letters on nothing, whatever their colour.
+    assert logo_look(png(40, 20) { x, _y => (20, 40, 90, if x % 8 < 3 { 255 } else { 0 }) }) == "ink"
+    // A photo, or letters on a background of their own.
+    assert logo_look(png(40, 20) { x, _y => if x % 8 < 3 { (255, 255, 255, 255) } else { (20, 20, 20, 255) } }) == "plain"
+    // A round badge with letters in it: as a shape it would be a dot.
+    assert logo_look(png(40, 40) { x, y =>
+        let (dx, dy) = (x.to_f64() - 19.5, y.to_f64() - 19.5)
+        if dx * dx + dy * dy > 380.0 { (0, 0, 0, 0) } else if x % 8 < 3 { (255, 255, 255, 255) } else { (160, 30, 30, 255) }
+    }) == "plain"
+    // The same without letters is a dot on purpose.
+    assert logo_look(png(40, 40) { x, y =>
+        let (dx, dy) = (x.to_f64() - 19.5, y.to_f64() - 19.5)
+        (160, 30, 30, if dx * dx + dy * dy > 380.0 { 0 } else { 255 })
+    }) == "ink"
+    assert logo_look(std.bytes.of_str("$SVG><path d=\"M10 5h10v30h-10zM40 5h10v30h-10z\" fill=\"#123\"/></svg>")) == "ink"
+    assert logo_look(std.bytes.of_str("$SVG><rect width=\"100\" height=\"40\" fill=\"#111\"/><path d=\"M10 5h20v30h-20z\" fill=\"#fff\"/></svg>")) == "plain"
+    assert logo_look(std.bytes.of_str("$SVG><image href=\"data:image/png;base64,AA\"/></svg>")) == "plain"
+}
+
+test "a stranger may not send much" {
+    let app = a_site()
+    defer app.release()
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        assert server.get("/api/login").status == 405
+        for path in ["/api/%6cogin", "/api/login/", "/api//login", "/api/publish"] {
+            assert server.call(http.TestReq.post(path).header("X-Phos", "1").body_text("{}")).status == 401
+        }
+        assert server.call(http.TestReq.post("/api/login").body_text("{}")).status == 403
+        assert server.call(http.TestReq.post("/api/login").header("X-Phos", "1").body_text("a".repeat(4097))).status == 413
+    }
+}
+
+/// A site with one developed photo, and its two files on disk.
+fn a_developed_site() -> App needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/cache/0a1b")?
+    std.sys.Fs.make_dir_all("/photos/cars")?
+    std.sys.Fs.write("/cache/0a1b/480.jpg", b"\xff\xd8 small \xff\xd9".to_vec())?
+    std.sys.Fs.write("/cache/0a1b/800.jpg", b"\xff\xd8 larger \xff\xd9".to_vec())?
+    let photo = phos.Photo { id: "cars/a.jpg", category: "cars", file: "a.jpg", print: "one", key: "0a1b", widths: [480, 800] }
+    for w in photo.widths {
+        let made = phos.develop.look_at("/cache/0a1b/$w.jpg", phos.develop.Made {})
+        photo.sizes.push(made.size)
+        photo.sums.push(made.sum)
+    }
+    let lib = phos.Library { recipe: phos.develop.RECIPE, categories: [phos.Category { slug: "cars", name: "Cars", photos: [photo] }] }
+    let config = phos.config.Config { cache: "/cache", photos: "/photos", password: "light" }
+    App.new(move config, State { live: phos.Site {}, library: lib, door: phos.auth.Door.new("light", b"0123") })
+}
+
+fn the_photo(app: App) -> phos.Photo {
+    let found: Option<phos.Photo> = Shared.with_mutex(app.state, { mut s => s.photo("cars/a.jpg") })
+    found ?? phos.Photo {}
+}
+
+test "a developed file that is as long but damaged is never sent" {
+    provide { std.sys.MemFs } {
+        let app = a_developed_site()?
+        defer app.release()
+        for bytes in [b"\xff\xd8 LARGER \xff\xd9".to_vec(), Vec.filled(12, 0u8)] {
+            Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].key = "0a1b" } })
+            std.sys.Fs.write("/cache/0a1b/800.jpg", bytes)?
+            assert photo(app, get(""), "0a1b", "480.jpg").status == 200
+            assert photo(app, get("If-None-Match: \"0a1b-800\"\r\n"), "0a1b", "800.jpg").status == 404
+            // Until it is developed again, no photo has any of them.
+            assert the_photo(app).key == "" && photo(app, get(""), "0a1b", "480.jpg").status == 404
+        }
+    }
+}
+
+test "a developed file that was cut short is never sent, and is made again" {
+    // Whether its length is known, or the photo was developed by the version before.
+    for known in [true, false] {
+        for left in [0u64, 1, 5, 11] {
+            provide { std.sys.MemFs } {
+                let app = a_developed_site()?
+                defer app.release()
+                if !known { Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].sizes = []; s.library.categories[0].photos[0].sums = [] } }) }
+                assert photo(app, get(""), "0a1b", "800.jpg").status == 200
+                assert photo(app, get("If-None-Match: \"0a1b-800\"\r\n"), "0a1b", "800.jpg").status == 304
+                assert lost("/cache", Shared.with_mutex(app.state, { mut s => s.library.clone() })).is_empty()
+                let whole = std.sys.Fs.read("/cache/0a1b/800.jpg")?
+                std.sys.Fs.write("/cache/0a1b/800.jpg", whole[0..left].to_vec())?
+                if known { assert lost("/cache", Shared.with_mutex(app.state, { mut s => s.library.clone() })).len() == 1 }
+                // The other size is as good as before.
+                assert photo(app, get(""), "0a1b", "480.jpg").status == 200 && the_photo(app).key == "0a1b"
+                assert photo(app, get("If-None-Match: \"0a1b-800\"\r\n"), "0a1b", "800.jpg").status == 404
+                assert the_photo(app).key == ""
+                assert photo(app, get(""), "0a1b", "800.jpg").status == 404
+                // Whole again, and of the same photo.
+                std.sys.Fs.write("/cache/0a1b/800.jpg", whole)?
+                Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].key = "0a1b" } })
+                assert photo(app, get(""), "0a1b", "800.jpg").status == 200
+            }
+        }
+    }
+}
+
+test "a photo stays on the pages while it is compared" {
+    provide { std.sys.MemFs } {
+        let app = a_developed_site()?
+        defer app.release()
+        assert !look_closer(app)
+        std.sys.Fs.write("/photos/cars/a.jpg", b"another picture".to_vec())?
+        let mark = Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].touched = true; s.epoch } })
+        assert Shared.with_mutex(app.state, { mut s => s.waiting() }) == 1
+        // Nobody else looks while one does, and nobody starts when the server is about to stop.
+        Shared.with_mutex(app.state, { mut s => s.busy.push("cars/a.jpg") })
+        assert !look_closer(app) && the_photo(app).key == "0a1b"
+        Shared.with_mutex(app.state, { mut s => { s.busy.clear(); s.stopping = true } })
+        assert !look_closer(app) && the_photo(app).touched
+        Shared.with_mutex(app.state, { mut s => { s.stopping = false } })
+        assert look_closer(app)
+        let now = the_photo(app)
+        assert now.key == "" && !now.touched
+        assert Shared.with_mutex(app.state, { mut s => s.waiting() == 1 && s.busy.is_empty() && s.library_dirty && s.epoch > mark })
+    }
+}
+
+test "photos of the version before are measured without leaving the pages" {
+    provide { std.sys.MemFs } {
+        let app = a_developed_site()?
+        defer app.release()
+        let mark = Shared.with_mutex(app.state, { mut s => { s.library.categories[0].photos[0].sizes = []; s.library.categories[0].photos[0].sums = []; s.epoch } })
+        assert look_closer(app) && !look_closer(app)
+        assert the_photo(app).key == "0a1b" && the_photo(app).sizes == [11, 12] && !the_photo(app).sums.contains(0)
+        assert Shared.with_mutex(app.state, { mut s => s.waiting() == 0 && s.epoch == mark })
+    }
+}

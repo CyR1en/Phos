@@ -1,0 +1,95 @@
+namespace phos.repeat
+
+priv fn said(text: str) -> http.Response { http.Response { status: 200, content_type: "application/json", headers: "", body: .Text(text.clone()) } }
+
+/// How a turn went, in a word.
+priv fn turn_of(mut a: Answers, key: str, now: i64) -> str {
+    match a.turn(key, now) {
+        .Work => "work",
+        .Wait => "wait",
+        .Answer(r) => if r.body is .Text(t) { t.clone() } else { "" },
+    }
+}
+
+test "the same request works once, and waits for the answer while it does" {
+    let a = Answers.new()
+    assert turn_of(mut a, "1", 0) == "work" && turn_of(mut a, "1", 1) == "wait" && turn_of(mut a, "2", 1) == "work"
+    a.finish("1", said("one"), 2)
+    assert turn_of(mut a, "1", 3) == "one" && turn_of(mut a, "1", 4) == "one" && turn_of(mut a, "2", 4) == "wait"
+}
+
+test "a request that was refused may work the next time" {
+    for status in [401u64, 409, 415, 422, 429, 500, 503, 507] {
+        let a = Answers.new()
+        assert turn_of(mut a, "1", 0) == "work"
+        a.finish("1", phos.server.problem(status, "Not now."), 1)
+        assert turn_of(mut a, "1", 2) == "work"
+    }
+}
+
+test "only so many answers are kept, but always the latest one, and those still at work" {
+    let a = Answers.new()
+    assert turn_of(mut a, "slow", 0) == "work"
+    for i in 0..MOST + 5 {
+        assert turn_of(mut a, "n$i", 1) == "work"
+        a.finish("n$i", said("$i"), 1)
+    }
+    assert turn_of(mut a, "n4", 1) == "work" && turn_of(mut a, "n5", 1) == "5" && turn_of(mut a, "slow", 1) == "wait"
+    // One that is larger than all may be together is kept until the next one comes.
+    assert turn_of(mut a, "big", 2) == "work"
+    a.finish("big", said("x".repeat(BYTES + 1)), 2)
+    assert turn_of(mut a, "big", 2).len() == BYTES + 1 && turn_of(mut a, "n9", 2) == "work"
+    assert turn_of(mut a, "last", 2) == "work"
+    a.finish("last", said("last"), 2)
+    assert turn_of(mut a, "last", 2) == "last" && turn_of(mut a, "big", 2) == "work"
+    // And none for ever.
+    a.tidy(2 + SECONDS)
+    assert turn_of(mut a, "last", 2 + SECONDS) == "work" && turn_of(mut a, "slow", 2 + SECONDS) == "wait"
+}
+
+test "the latest notes stay, one for each request" {
+    let all: Vec<Note> = []
+    for i in 0..NOTES + 5 { keep(mut all, Note { id: "$i", work: "words", what: "cars/a.jpg", moved: 1 }) }
+    assert all.len() == NOTES && all[0].id == "5"
+    keep(mut all, Note { id: "7", work: "words", what: "cars/b.jpg", moved: 2 })
+    assert all.len() == NOTES && all[2].id == "8" && all[NOTES - 1] == Note { id: "7", work: "words", what: "cars/b.jpg", moved: 2 }
+    // Another kind of work is another note, whatever its request is called.
+    keep(mut all, Note { id: "7", work: "order" })
+    assert all.len() == NOTES && all[NOTES - 2].id == "7" && all[0].id == "6"
+}
+
+priv fn asked(line: str, headers: str) -> http.Request {
+    let raw = "$line HTTP/1.1\r\nHost: x\r\n$headers\r\n"
+    let rx = std.bytes.Bytes.with_capacity(raw.len())
+    rx.push_str(raw)
+    let scan: u64 = 0
+    match http.next_request(rx.view_of(), mut scan, 65536) {
+        .Whole { req } => http.Request.from_wire(req, move rx),
+        _ => asked("GET /", ""),
+    }
+}
+
+test "the server does what an id asks for once, for the owner alone" {
+    provide { std.sys.Host } {
+        let config = phos.config.Config { photos: "/nowhere/phos/photos", dir: "/nowhere/phos/config" }
+        let app = phos.server.App.new(move config, phos.server.State { live: phos.Site {}, library: phos.Library {}, door: phos.auth.Door.new("light", b"0123") })
+        defer app.release()
+        let cookie = "0123456789abcdef".repeat(4)
+        Shared.with_mutex(app.state, { mut s => s.door.admit(cookie, phos.server.unix()) })
+        let done: u64 = 0
+        let owner = "Cookie: ${phos.api.COOKIE}=$cookie\r\n"
+        for (line, headers, want) in [
+            ("POST /api/categories", "${owner}X-Phos-Request: a\r\n", 1u64),
+            ("POST /api/categories", "${owner}X-Phos-Request: a\r\n", 1),
+            ("POST /api/categories", "${owner}X-Phos-Request: b\r\n", 2),
+            // Another address is another request, whatever it calls itself.
+            ("POST /api/publish", "${owner}X-Phos-Request: a\r\n", 3),
+            ("POST /api/categories", owner.clone(), 4), ("POST /api/categories", owner.clone(), 5),
+            ("GET /api/state", "${owner}X-Phos-Request: a\r\n", 6), ("GET /api/state", "${owner}X-Phos-Request: a\r\n", 7),
+            ("POST /api/categories", "X-Phos-Request: a\r\n", 8), ("POST /api/categories", "X-Phos-Request: a\r\n", 9),
+        ] {
+            let _answer = once(app, asked(line, headers)) { done += 1; said("done") }
+            assert done == want
+        }
+    }
+}

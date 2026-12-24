@@ -1,0 +1,522 @@
+namespace phos.moves
+
+// Where photos went.
+//
+// A photo's id is its place on disk, so a photo that goes to another folder gets another id, and every
+// document that names it has to follow. `moves.json` is the one journal of everything that was moved,
+// renamed or deleted, oldest first. Each document says in `moved` up to which entry it has followed, so
+// any of them can be brought up to date at any time: the draft after a crash, a step of undo, a version
+// from last year. So can a single name that a window has had in front of it for an hour.
+//
+// An entry is on disk before its photo is touched. Whatever interrupts the change, the next start finds the entry
+// and either finishes what it says or takes it back; see "Changes of place" in `library.blood`. So a photo is in one
+// place from then on, and what the change may have left in the other one is in `strays`. Only a category can have to
+// wait, when it is neither in the photos nor in the trash. Its entry goes to the end of the journal once it is settled,
+// so that no document has passed it unseen.
+//
+// What somebody takes away without Phos leaves no entry, because nobody knows where it went, and it may come back.
+// So its name is kept in `gone`, and no other photo gets it.
+
+/// How many entries stay when Phos starts. A deleted category is one, however many photos it had.
+pub const KEPT: u64 = 20_000
+
+/// The `moved` of a site that still names folders the way 1.x did. See `phos.legacy.match_names`.
+pub const OLD_NAMES: i64 = -1
+
+@derive(std.Json)
+pub struct Journal {
+    /// Everything that happened after this entry is in `moves`. What was before is not known any more, so
+    /// nobody can say what an older document means.
+    pub since: i64 = 0
+    pub moves: Vec<Move> = []
+    /// The last entry before the first import from 1.x, or less than 0 when there was none.
+    pub imported: i64 = -1
+    /// What 1.x called its folders and photos. A later import means the same ones, wherever they are.
+    pub old_names: Vec<OldName> = []
+    /// What a site from 1.x shows and nobody has found yet.
+    pub waiting: Vec<Waiting> = []
+    /// What was there and is not any more, though Phos has not taken it away.
+    pub gone: Vec<Gone> = []
+    /// What is no photo and lies where one could be.
+    pub strays: Vec<Stray> = []
+}
+
+@derive(std.Json)
+pub struct Move {
+    /// Names the entry: the time in milliseconds since 1970, and always more than the one before.
+    pub at: i64 = 0
+    /// The id it had. Ends with `/` when it is a whole category.
+    pub from: str = ""
+    /// Its new id, or empty when it was deleted.
+    pub to: str = ""
+    /// Where the file is in the trash, below the photos folder. Empty when nothing went there.
+    pub bin: str = ""
+    /// `planned` until the photo has its new name beside the old one, `decided` while the old one goes, and then `done`.
+    pub step: str = "planned"
+    /// Which picture it is, to know it again after a crash, and which one takes its place at `to` when it is replaced
+    /// by one of another format. See `phos.Photo.print`.
+    pub print: str = ""
+    pub fresh: str = ""
+    /// Stands for the words that go with it, to know them again where they do not belong any more.
+    pub left: str = ""
+}
+
+/// What a change left in the place where its photo is not: the old one when it has happened, and the new one when it has
+/// not. Its folder is away, or Phos may not remove it. Nobody sees it, whatever becomes of the photo meanwhile, and it
+/// goes as soon as it can.
+@derive(std.Json, std.Eq)
+pub struct Stray {
+    pub name: str = ""
+    /// Which picture it is. Empty when only the words are left.
+    pub print: str = ""
+    /// Stands for its words.
+    pub left: str = ""
+    /// Where the same picture was then, among the photos and in the trash.
+    pub to: str = ""
+    pub bin: str = ""
+    /// The change was taken back, so this is where the photo never came to be.
+    pub back: bool = false
+    /// The photo has a file of its own there by now. Until then this can be another name of the very same file.
+    pub apart: bool = false
+}
+
+/// A folder (`name/`) or a photo that 1.x called `from`, or the address of a smaller copy that it made of one.
+/// As of the entry `at` it was called `to`, which is empty when it is deleted and `NOBODY` when nobody can say.
+/// Once written this never means anything else. What happens later is in the entries after `at`.
+@derive(std.Json)
+pub struct OldName {
+    pub at: i64 = 0
+    pub from: str = ""
+    pub to: str = ""
+    /// The photos that 1.x showed in the folder, if its own list says so. Else those that were there when it was found.
+    pub files: Vec<str> = []
+    pub listed: bool = false
+}
+
+/// The `to` of a name that could mean more than one thing. No photo and no folder has this id.
+pub const NOBODY: str = "?"
+
+/// The name of the `Waiting` that stands for every folder of 1.x: there was none at all at the first import, and no list
+/// that says what they were called.
+pub const ALL: str = "*/"
+
+/// What 1.x had and is not there, by the name it had as of the entry `at`.
+@derive(std.Json, std.Eq)
+pub struct Waiting {
+    pub at: i64 = 0
+    pub name: str = ""
+    /// Nobody can say what it was, so nothing is looked for any more. Its name stays taken.
+    pub vain: bool = false
+    /// Something here may be it, and that shows once it is developed. A folder has `NOBODY` in front of its name then, if
+    /// there is one that is called so.
+    pub open: bool = false
+}
+
+/// A photo or a folder (`name/`) that somebody took away, which picture it was, and what that was developed as.
+@derive(std.Json)
+pub struct Gone {
+    pub name: str = ""
+    pub print: str = ""
+    pub key: str = ""
+}
+
+/// How much of a document cannot be shown.
+@derive(std.Json, std.Eq)
+pub struct Lost {
+    pub deleted: u64 = 0
+    /// Their files are not there, but they may come back.
+    pub missing: u64 = 0
+    /// The journal does not reach back to when the document was written. A name in it may stand for another
+    /// photo by now.
+    pub unsure: bool = false
+}
+
+/// The next entry for `j`. `now` is the time in milliseconds.
+pub fn plan(j: Journal, from: str, to: str, bin: str, now: i64) -> Move {
+    let after = j.since
+    for m in j.moves { after = std.num.max(after, m.at) }
+    Move { at: std.num.max(now, after + 1), from: from.clone(), to: to.clone(), bin: bin.clone() }
+}
+
+/// Adds something that has happened without a photo moving: only its name is another one.
+pub fn note(mut j: Journal, from: str, to: str, now: i64) {
+    let m = plan(j, from, to, "", now)
+    m.step = "done"
+    j.moves.push(move m)
+}
+
+/// The newest entry that has happened.
+pub fn last(j: Journal) -> i64 {
+    let n = j.moves.len()
+    while n > 0 && j.moves[n - 1].step == "planned" { n -= 1 }
+    if n == 0 { j.since } else { std.num.max(j.since, j.moves[n - 1].at) }
+}
+
+/// Puts down what became of the entry `m`, which waited until now. It becomes the newest one when others
+/// have happened since: documents have followed those already.
+pub fn settle(mut j: Journal, m: Move, now: i64) {
+    let one = m.clone()
+    let passed = false
+    let rest: Vec<Move> = []
+    for old in j.moves {
+        if old.at == m.at { continue }
+        if old.at > m.at && old.step != "planned" { passed = true }
+        rest.push(old.clone())
+    }
+    let happened = false
+    for old in j.moves { if old.at == m.at && old.step == "planned" { happened = true } }
+    if passed && happened { one.at = plan(j, "", "", "", now).at }
+    rest.push(move one)
+    rest.sort_by { a, b => a.at.cmp(b.at) }
+    j.moves = move rest
+    if m.step != "planned" { let_go(mut j, m) }
+}
+
+/// What everything that 1.x knew is called now. What left its folder has an entry of its own then.
+pub fn known_to_1x(j: Journal) -> Vec<OldName> {
+    let now = last(j)
+    let own: Set<str> = Set.new<str>()
+    for n in j.old_names { let _ = own.insert(n.from.clone()) }
+    let out: Vec<OldName> = []
+    let apart: Vec<OldName> = []
+    let news: Vec<Move> = []
+    // Where in `news` something happened to a name, because there can be thousands of both.
+    let places: Map<str, Vec<u64>> = Map.new()
+    let read: Option<i64> = .None
+    for n in j.old_names {
+        if (read ?? n.at - 1) != n.at {
+            news = after(n.at, j)
+            places = Map.new()
+            for i in 0..news.len() {
+                let all = places.get_cloned(news[i].from) ?? []
+                all.push(i)
+                places.insert(news[i].from.clone(), move all)
+            }
+            read = .Some(n.at)
+        }
+        // An older copy of the journal was put back, and what happened in between is lost.
+        let sure = reaches(j, n.at)
+        let one = OldName { at: now, from: n.from.clone(), to: if sure { followed(n.to, news, places) } else { NOBODY }, listed: n.listed }
+        for file in n.files {
+            let to = if sure { followed(inside(n.to, file), news, places) } else { NOBODY }
+            let from = "${n.from}$file"
+            if to == inside(one.to, file) { one.files.push(file.clone()) }
+            else if !own.contains(from) { apart.push(OldName { at: now, from, to }) }
+        }
+        out.push(move one)
+    }
+    for n in apart { out.push(n.clone()) }
+    out
+}
+
+/// The id of `file` in `folder`, the `to` of a folder.
+pub fn inside(folder: str, file: str) -> str { if folder == "" || folder == NOBODY { folder.clone() } else { "$folder$file" } }
+
+/// The same as `now_at`, for many names.
+priv fn followed(id: str, news: Vec<Move>, places: Map<str, Vec<u64>>) -> str {
+    let at = id.clone()
+    let next: u64 = 0
+    while at != "" {
+        let hit = news.len()
+        for name in [at.clone(), "${at.split("/")[0]}/"] {
+            for i in places.get_cloned(name) ?? [] { if i >= next && i < hit { hit = i } }
+        }
+        if hit == news.len() { break }
+        at = now_at(at, [news[hit].clone()])
+        next = hit + 1
+    }
+    at
+}
+
+/// Without the oldest entries, once there are too many. Call it when no document needs them any more. What
+/// 1.x called things needs them too, so that is brought up to date here. `imported` stays: a name of 1.x that
+/// nobody has asked for yet can only be trusted while everything since then is known.
+pub fn shortened(j: Journal) -> Journal {
+    let out = j.clone()
+    if j.moves.len() <= KEPT { return out }
+    let now = last(j)
+    out.old_names = known_to_1x(j)
+    out.waiting = []
+    for w in j.waiting {
+        let name = today(j, w.name, w.at)
+        if name != "" { out.waiting.push(Waiting { at: now, name, ..w.clone() }) }
+    }
+    let cut = j.moves.len() - KEPT * 3 / 4
+    out.moves = []
+    for i in 0..j.moves.len() {
+        let .Some(m) = j.moves.get_view(i) else { break }
+        // One that is not settled is not history yet.
+        if i >= cut || m.step != "done" { out.moves.push(m.to_owned()) }
+        if i < cut { out.since = std.num.max(out.since, m.at) }
+    }
+    out
+}
+
+/// Whether `j` knows everything that happened since the entry `moved`. It does not when an older copy of it was put back
+/// and does not even have that one.
+pub fn reaches(j: Journal, moved: i64) -> bool { moved >= j.since && moved <= last(j) }
+
+/// What the photo is called today that was called `id` as of the entry `moved`. Empty when it was deleted.
+/// The same for a category, whose id ends with `/`.
+pub fn today(j: Journal, id: str, moved: i64) -> str { now_at(id, after(moved, j)) }
+
+/// Names that a change has not let go of yet, though there may be no file.
+pub fn held(j: Journal) -> Vec<str> {
+    let out = [s.name.clone() for s in j.strays]
+    for m in j.moves { if m.step == "planned" { out.push(m.from.clone()) } }
+    out
+}
+
+/// The files that no photo is, however much they look like one.
+pub fn hidden(j: Journal) -> Set<str> {
+    let out: Set<str> = Set.new<str>()
+    for s in j.strays { if s.print != "" { let _ = out.insert(s.name.clone()) } }
+    out
+}
+
+/// Keeps the names of what `was` there and is not there `now`, and lets go of those that are back. `now` can be a
+/// part of the library. True when that changes `j`.
+pub fn notice(mut j: Journal, was: phos.Library, now: phos.Library) -> bool {
+    let here = ids_of(now)
+    for c in now.categories { let _ = here.insert("${c.slug}/") }
+    let known: Set<str> = Set.new<str>()
+    let out: Vec<Gone> = []
+    for g in j.gone { if !here.contains(g.name) && known.insert(g.name.clone()) { out.push(g.clone()) } }
+    let same = out.len() == j.gone.len()
+    for c in was.categories {
+        let folder = "${c.slug}/"
+        if !here.contains(folder) && known.insert(folder.clone()) {
+            out.push(Gone { name: move folder })
+            same = false
+        }
+        for p in c.photos {
+            if here.contains(p.id) || !known.insert(p.id.clone()) { continue }
+            out.push(Gone { name: p.id.clone(), print: p.print.clone(), key: p.key.clone() })
+            same = false
+        }
+    }
+    if same { return false }
+    // Whatever a document shows keeps its name without this. So the oldest may go when there are too many.
+    if out.len() > KEPT { out = out[out.len() - KEPT..out.len()].to_vec() }
+    j.gone = move out
+    true
+}
+
+/// What the picture `print` was called among the photos `all` of one folder. It comes as one of `names`: those are first
+/// when it had several. One that nobody had read before it went may have been any picture, so it is not among them.
+pub fn was_called(all: Vec<Gone>, print: str, names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let others: Vec<str> = []
+    for g in all {
+        if g.print != print { continue }
+        let file = g.name.split("/").get_cloned(1) ?? ""
+        if names.contains(file) { out.push(move file) } else { others.push(move file) }
+    }
+    out.append_move(move others)
+    out
+}
+
+/// Adds `m`, which has happened.
+pub fn add(mut j: Journal, m: Move) {
+    j.moves.push(m.clone())
+    let_go(mut j, m)
+}
+
+/// Whoever deletes a folder means everything that was ever in it.
+priv fn let_go(mut j: Journal, m: Move) {
+    if !m.from.ends_with("/") || m.to != "" { return }
+    j.gone.retain { g => !g.name.starts_with(m.from) }
+    j.strays.retain { s => !s.name.starts_with(m.from) }
+}
+
+/// Brings `site` up to date with everything that happened since it was written. True when a photo it
+/// shows has another id now, or is gone.
+///
+/// Only entries after its own `moved` count. A new file can get the name of one that left, and an older
+/// document always means the one that left.
+pub fn catch_up(mut site: phos.Site, j: Journal) -> bool {
+    // The names in it have to be understood first.
+    if site.moved == OLD_NAMES { return false }
+    let news = after(site.moved, j)
+    site.moved = std.num.max(site.moved, last(j))
+    if news.is_empty() { return false }
+    let any = false
+    each_photo(mut site) { mut id =>
+        let now = now_at(id, news)
+        if now != id {
+            id = now
+            any = true
+        }
+        id != ""
+    }
+    let items: Vec<phos.CollectionItem> = []
+    for item in site.home.collections.items {
+        let next = item.clone()
+        if item.kind == "category" && item.slug != "" {
+            next.slug = now_at("${item.slug}/", news).trim_matches("/")
+            if next.slug != item.slug { any = true }
+            if next.slug == "" { continue }
+        }
+        items.push(move next)
+    }
+    site.home.collections.items = move items
+    any
+}
+
+/// Lets `lib` know what has happened after the entry `moved`, so that it is right even when the folders cannot be
+/// read again.
+pub fn follow(mut lib: phos.Library, j: Journal, moved: i64) { for m in after(moved, j) { follow_one(mut lib, m) } }
+
+priv fn follow_one(mut lib: phos.Library, m: Move) {
+    if m.from.ends_with("/") {
+        // Only a name from 1.x turns into another one, and no folder ever had it.
+        if m.to != "" { return }
+        let folder = m.from.trim_matches("/")
+        lib.categories.retain { c => c.slug != folder }
+        return
+    }
+    let slash = m.to.find("/") ?? 0
+    let found: Option<phos.Photo> = .None
+    for c in mut lib.categories {
+        let all = c.photos.clone()
+        for p in all { if p.id == m.from { found = .Some(p.clone()) } }
+        all.retain { p => p.id != m.from }
+        c.photos = move all
+        if c.cover == m.from { c.cover = if m.to.starts_with("${c.slug}/") { m.to.clone() } else { "" } }
+    }
+    let .Some(p) = move found else { return }
+    p.id = m.to.clone()
+    p.category = m.to[0..slash].clone()
+    for c in mut lib.categories {
+        if c.slug != p.category { continue }
+        p.file = m.to[slash + 1..].clone()
+        c.photos.push(p.clone())
+    }
+}
+
+/// How many of the photos in `site` cannot be shown any more.
+pub fn lost(site: phos.Site, j: Journal, lib: phos.Library) -> Lost {
+    let news = after(site.moved, j)
+    let here = ids_of(lib)
+    let deleted: Set<str> = Set.new<str>()
+    let missing: Set<str> = Set.new<str>()
+    let copy = site.clone()
+    each_photo(mut copy) { mut id =>
+        let now = now_at(id, news)
+        if now == "" { let _ = deleted.insert(id.clone()) } else if !here.contains(now) { let _ = missing.insert(id.clone()) }
+        true
+    }
+    Lost { deleted: deleted.len(), missing: missing.len(), unsure: !reaches(j, site.moved) }
+}
+
+/// Adds the ids of all photos that `site` names, and those of its categories, which end with `/`.
+pub fn gather(site: phos.Site, mut into: Set<str>) {
+    let copy = site.clone()
+    each_photo(mut copy) { mut id =>
+        let _ = into.insert(id.clone())
+        true
+    }
+    for item in site.home.collections.items { if item.kind == "category" && item.slug != "" { let _ = into.insert("${item.slug}/") } }
+}
+
+/// Lets `ids` follow what has happened after the entry `moved`.
+pub fn renamed(ids: Set<str>, j: Journal, moved: i64) -> Set<str> {
+    let news = after(moved, j)
+    let out: Set<str> = Set.new<str>()
+    for id in ids.items_view() {
+        let now = now_at(id, news)
+        if now != "" { let _ = out.insert(move now) }
+    }
+    out
+}
+
+/// The ids of all photos in `lib`.
+pub fn ids_of(lib: phos.Library) -> Set<str> {
+    let out: Set<str> = Set.new<str>()
+    for c in lib.categories { for p in c.photos { let _ = out.insert(p.id.clone()) } }
+    out
+}
+
+/// What has happened after the entry `moved`, oldest first.
+priv fn after(moved: i64, j: Journal) -> Vec<Move> {
+    let out: Vec<Move> = []
+    for m in j.moves { if m.at > moved && m.step != "planned" { out.push(m.clone()) } }
+    out
+}
+
+/// The id today of the photo that was called `id` before `news`. Empty when it was deleted.
+priv fn now_at(id: str, news: Vec<Move>) -> str {
+    let at = id.clone()
+    // In order, because a photo may have moved more than once.
+    for m in news {
+        if at == "" { break }
+        if at == m.from { at = m.to.clone() }
+        else if m.from.ends_with("/") && at.starts_with(m.from) { at = if m.to == "" { "" } else { "${m.to}${at[m.from.len()..at.len()]}" } }
+    }
+    at
+}
+
+/// Hands every id of a photo in `site` to `look`, which may change it. Where it answers false, a list
+/// loses the entry, a scene the photo with its frame, and any other place becomes empty. Places that are
+/// empty already are left alone: a scene keeps the ones that wait for a photo.
+///
+/// `each_place` is the one list of places that name a photo.
+pub fn each_photo(mut site: phos.Site, look: |mut str| -> bool) {
+    each_place(mut site) { _place, mut id => look(mut id) }
+}
+
+/// The same, and says which place it is. Everything that there can be several of goes by the id that stays its own. No place
+/// can have the same photo twice, so its name and the photo together say what somebody has put where.
+pub fn each_place(mut site: phos.Site, look: |str, mut str| -> bool) {
+    one(mut site.identity.share_photo, "share", look)
+    one(mut site.home.seo.photo, "home share", look)
+    one(mut site.home.services.seo.photo, "services share", look)
+    one(mut site.home.invite.photo, "invite", look)
+    for q in mut site.home.words.items {
+        let id = q.id.clone()
+        one(mut q.photo, "words $id", look)
+    }
+    one(mut site.galleries_page.seo.photo, "galleries share", look)
+    one(mut site.about.photo, "about", look)
+    one(mut site.about.seo.photo, "about share", look)
+    one(mut site.contact.seo.photo, "contact share", look)
+    some(mut site.home.hero.photos, "hero", look)
+    some(mut site.home.work.photos, "work", look)
+    for s in mut site.home.scenes {
+        let id = s.id.clone()
+        frames(mut s.mobile, "$FRAMES$id mobile", look)
+        frames(mut s.desktop, "$FRAMES$id desktop", look)
+    }
+    for g in mut site.galleries {
+        let id = g.id.clone()
+        one(mut g.cover, "cover $id", look)
+        some(mut g.photos, "gallery $id", look)
+    }
+}
+
+/// How the name of a place starts that has frames around its photos. A frame can wait for a photo.
+pub const FRAMES: str = "scene "
+
+priv fn one(mut id: str, place: str, look: |str, mut str| -> bool) {
+    if id != "" && !look(place, mut id) { id = "" }
+}
+
+priv fn some(mut ids: Vec<str>, place: str, look: |str, mut str| -> bool) {
+    let kept: Vec<str> = []
+    // Two names of a site from 1.x can turn out to be one photo.
+    let seen: Set<str> = Set.new<str>()
+    for id in ids {
+        let next = id.clone()
+        if next == "" || (look(place, mut next) && seen.insert(next.clone())) { kept.push(move next) }
+    }
+    ids = move kept
+}
+
+priv fn frames(mut layers: Vec<phos.Layer>, place: str, look: |str, mut str| -> bool) {
+    let kept: Vec<phos.Layer> = []
+    for l in layers {
+        let next = l.clone()
+        if next.photo == "" || look("$place ${l.id}", mut next.photo) { kept.push(move next) }
+    }
+    layers = move kept
+}

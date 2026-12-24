@@ -1,60 +1,153 @@
-name: Build and Push Docker Image
+name: Test and publish
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
     tags: ['v*']
-  pull_request:
-    branches: [main]
+
+# Every job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  build-and-push:
-    runs-on: ubuntu-latest
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The Dockerfile pins the compiler; this job uses the same one.
+      - name: Read the compiler version
+        id: blood
+        run: |
+          version=$(sed -n 's/^ARG BLOOD_VERSION=//p' Dockerfile)
+          sum=$(sed -n 's/^ARG BLOOD_SHA256_AMD64=//p' Dockerfile)
+          test -n "$version" && test -n "$sum"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sum=$sum" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the compiler
+        id: toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/blood
+          key: blood-${{ steps.blood.outputs.sum }}
+
+      - name: Install the compiler
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        env:
+          VERSION: ${{ steps.blood.outputs.version }}
+          SUM: ${{ steps.blood.outputs.sum }}
+        run: |
+          curl --proto '=https' --tlsv1.2 --retry 3 -fsSL -o "$RUNNER_TEMP/blood.tar.gz" \
+            "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-linux-x86_64.tar.gz"
+          echo "$SUM  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
+          mkdir -p ~/blood
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C ~/blood
+
+      - run: echo "$HOME/blood" >> "$GITHUB_PATH"
+
+      - name: Restore packages and compiled code
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/blood
+            .blood
+          key: build-${{ steps.blood.outputs.version }}-${{ hashFiles('package.lock', 'src/**') }}
+          restore-keys: build-${{ steps.blood.outputs.version }}-
+
+      - name: Fetch packages
+        run: |
+          blood pkg fetch
+          git diff --exit-code package.lock
+
+      - run: blood check
+      # Some tests let a disk fail at every single step. Here they need longer than the usual 30 seconds.
+      - run: blood test
+        env:
+          BLOOD_TEST_TIMEOUT_MS: 180000
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: node --test 'web/**/*.test.mjs'
+
+      - run: blood build --release -o build/phos
+      - run: tests/smoke.sh build/phos
+
+  # On an arm64 machine, because that is where cross-compiling for both is known to work.
+  image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: matrix.arch == 'amd64'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: phos:test
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+      - run: tests/smoke.sh phos:test
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, image]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
-
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          registry: ghcr.io
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract Docker metadata
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
-        uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
             type=semver,pattern={{version}}
+            type=semver,pattern={{major}}
             type=raw,value=latest
-
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          platforms: linux/amd64,linux/arm64
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Make package public
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          curl -sL -X POST \
-            -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
-            -H "Accept: application/vnd.github.v3+json" \
-            "https://api.github.com/repos/${{ github.repository }}/packages/container/phos/visibility" \
-            -d '{"visibility": "public"}'
+          cache-from: |
+            type=gha,scope=amd64
+            type=gha,scope=arm64

@@ -1,0 +1,1168 @@
+namespace phos.library
+
+const JPEG: [u8; 16] = b"\xff\xd8\xff\xe0 not really."
+
+priv fn put_file(dir: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(std.path.join(dir, name), text)?
+}
+
+/// Two categories as 1.x left them, a hidden folder, and things that are not photos.
+priv fn sample(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let wedding = std.path.join(root, "wedding")
+    for n in ["sample-01.jpg", "sample-02.JPG", "sample-03.jpeg", "sample-04.webp", "notes.txt", ".hidden.jpg", "._sample-01.jpg"] {
+        put_file(wedding, n, "photo $n")?
+    }
+    put_file(wedding, "_meta.yaml", """
+        name: Wedding Photography
+        cover: sample-03.jpeg
+        description: Capturing love stories on the most special days
+        watermark: false
+        photos:
+          sample-01.jpg:
+            title: Outdoor Ceremony
+            hero_priority: 0
+            focus: 20% 80%
+            shot_by: "007"
+          sample-04.webp:
+            hero_priority: 2
+          gone.jpg:
+            title: Will be back
+        offer_service: false
+        order: 1
+        """)?
+    put_file(std.path.join(root, "golden_hour"), "a.png", "png")?
+    put_file(std.path.join(root, ".trash/20260101-000000-000/old"), "x.jpg", "x")?
+    put_file(root, "loose.jpg", "x")?
+}
+
+priv fn meta_text(root: str, slug: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(std.path.join(root, "$slug/_meta.yaml"))?
+}
+
+priv fn files(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? { out.push(e.name.clone()) }
+    std.text.join(out, " ")
+}
+
+test "scan reads folders, words and files" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        sample(t.path())?
+        let lib = scan(t.path(), phos.Library {})?
+        assert lib.recipe == phos.develop.RECIPE
+        assert lib.categories.len() == 2
+        let w = lib.categories[0].clone()
+        assert w.slug == "wedding" && w.name == "Wedding Photography" && w.order == 1.0
+        assert !w.offer_service
+        assert w.cover == "wedding/sample-03.jpeg"
+        assert w.photos.len() == 4
+        assert w.photos[0].id == "wedding/sample-01.jpg"
+        assert w.photos[0].title == "Outdoor Ceremony"
+        assert w.photos[0].focus_x == 20.0 && w.photos[0].focus_y == 80.0
+        assert w.photos[0].source_bytes == 19
+        // In nanoseconds, because a photo can be replaced twice in one microsecond.
+        assert w.photos[0].source_mtime > 1_700_000_000_000_000_000
+        assert w.photos[0].source_changed > 1_700_000_000_000_000_000
+        assert w.photos[0].key == ""
+        assert w.photos[1].file == "sample-02.JPG"
+        assert w.photos[3].priority == 2
+        let g = lib.categories[1].clone()
+        assert g.slug == "golden_hour" && g.name == "Golden Hour" && g.order == 99.0 && g.offer_service
+        assert g.cover == ""
+    }
+}
+
+test "scan keeps what was developed until the file or the recipe changes" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        sample(t.path())?
+        let known = scan(t.path(), phos.Library {})?
+        for p in mut known.categories[0].photos {
+            p.key = "k${p.file.len()}"
+            p.title = "Stale"
+            p.auto_x = 33.0
+        }
+        known.categories[0].photos[2].key = ""
+        known.categories[0].photos[2].problem = "Not a photo."
+        std.sys.write_text(std.path.join(t.path(), "wedding/sample-02.JPG"), "a new photo of another size")?
+        let lib = scan(t.path(), known)?
+        let w = lib.categories[0].photos.clone()
+        assert w[0].key == "k13" && w[0].title == "Outdoor Ceremony"
+        // The focus the owner wrote wins over the one that was found.
+        assert w[0].focus_x == 20.0 && w[0].focus_own && w[0].auto_x == 33.0
+        assert w[1].key == ""
+        assert w[2].problem == "Not a photo."
+        assert w[3].key == "k14" && w[3].title == "" && w[3].focus_x == 33.0 && !w[3].focus_own
+        known.recipe += 1
+        assert scan(t.path(), known)?.categories[0].photos[0].key == ""
+    }
+}
+
+test "categories come in the order that 1.x gave them" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let places: Vec<(str, str)> = [
+            ("autumn", "1.5"), ("boats", "1"), ("coast", "\"2\""), ("last", "1e3"), ("first", "-3"), ("sea", ".5"), ("void", "null"), ("text", "soon"),
+            ("9", ""), ("10", ""), ("007", ""), ("2024 b", ""), ("2024", ""), ("#tag", ""), ("@home", ""), ("A", ""),
+        ]
+        for (folder, place) in places { put_file(std.path.join(t.path(), folder), "_meta.yaml", if place == "" { "name: x\n" } else { "order: $place\n" })? }
+        let lib = scan(t.path(), phos.Library {})?
+        let names: Vec<str> = [c.slug.clone() for c in lib.categories]
+        assert std.text.join(names, "|") == "first|sea|boats|autumn|coast|9|10|2024|#tag|007|2024 b|@home|A|text|void|last"
+        // A place between two others is no change, and one that is put back stays where it was.
+        let path = std.path.join(t.path(), "autumn/_meta.yaml")
+        edit_category(t.path(), "autumn", CategoryWords { order: .Some(order_of(t.path(), "autumn")?) })?
+        assert std.sys.Fs.read_text(path)? == "order: 1.5\n"
+        edit_category(t.path(), "autumn", CategoryWords { order: .Some(4.0) })?
+        assert std.sys.Fs.read_text(path)? == "order: 4\n"
+        edit_category(t.path(), "autumn", CategoryWords { order: .Some(1.5) })?
+        assert std.sys.Fs.read_text(path)? == "order: 1.5\n"
+    }
+}
+
+test "scan survives bad files, folders and YAML" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_file(std.path.join(root, "broken"), "a.jpg", "a")?
+        put_file(std.path.join(root, "broken"), "_meta.yaml", "name: [oops\n\t: }")?
+        put_file(std.path.join(root, "list"), "_meta.yaml", "- a\n- b\n")?
+        put_file(std.path.join(root, "types"), "_meta.yaml", "name: 2024\norder: soon\noffer_service: maybe\nphotos: 7\n")?
+        put_file(std.path.join(root, "empty"), "zero.jpg", "")?
+        std.sys.Fs.make_dir_all(std.path.join(root, "empty/folder.jpg"))?
+        std.sys.Fs.symlink("/etc/passwd", std.path.join(root, "empty/link.jpg"))?
+        std.sys.Fs.symlink("/etc", std.path.join(root, "etc"))?
+        put_file(std.path.join(root, "locked"), "a.jpg", "a")?
+        for skipped in ["@eaDir", "#recycle", "$$RECYCLE.BIN"] { put_file(std.path.join(root, skipped), "a.jpg", "a")? }
+        let lib = scan(root, phos.Library {})?
+        let seen = ""
+        for c in lib.categories { seen.push("${c.slug}:${c.name}:${c.photos.len()} ") }
+        assert seen == "broken:Broken:1 empty:Empty:1 list:List:0 locked:Locked:1 types:2024:0 "
+        assert lib.categories[1].photos[0].problem.contains("empty")
+        assert lib.categories[4].order == 99.0
+        let gone: Result<phos.Library, phos.Trouble> = try scan(std.path.join(root, "nowhere"), phos.Library {})
+        assert gone is .Err(_)
+    }
+}
+
+test "an edit changes what was asked for and nothing else" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let before = meta_text(root, "wedding")?
+        // What the file says already is no reason to write it.
+        edit_category(root, "wedding", CategoryWords { name: .Some("Wedding Photography"), order: .Some(1.0), offer_service: .Some(false), cover: .Some("sample-03.jpeg") })?
+        edit_photo(root, "wedding/sample-01.jpg", PhotoWords { title: .Some("Outdoor Ceremony"), priority: .Some(0), focus: .Some(.Own(20.0, 80.0)) })?
+        assert meta_text(root, "wedding")? == before
+
+        edit_category(root, "wedding", CategoryWords { name: .Some("Weddings: 2026 # best"), offer_service: .Some(true), cover: .Some("") })?
+        edit_photo(root, "wedding/sample-01.jpg", PhotoWords { title: .Some(""), focus: .Some(.Own(12.5, 80.0)) })?
+        edit_photo(root, "wedding/sample-02.JPG", PhotoWords { title: .Some("Yes"), description: .Some("She said \"yes\".\nThen — rain.") })?
+        edit_photo(root, "wedding/sample-04.webp", PhotoWords { priority: .Some(5) })?
+        let want: Vec<str> = [
+            r#"name: "Weddings: 2026 # best""#,
+            r#"description: Capturing love stories on the most special days"#,
+            r#"watermark: false"#,
+            r#"photos:"#,
+            r#"  sample-01.jpg:"#,
+            r#"    hero_priority: 0"#,
+            r#"    focus: 12.5% 80%"#,
+            r#"    shot_by: "007""#,
+            r#"  sample-04.webp:"#,
+            r#"    hero_priority: 5"#,
+            r#"  gone.jpg:"#,
+            r#"    title: Will be back"#,
+            r#"  sample-02.JPG:"#,
+            r#"    title: "Yes""#,
+            r#"    description: "She said \"yes\".\nThen — rain.""#,
+            r#"offer_service: true"#,
+            r#"order: 1"#,
+            r#""#,
+        ]
+        assert meta_text(root, "wedding")? == std.text.join(want, "\n")
+        let back = scan(root, phos.Library {})?.categories[0].clone()
+        assert back.name == "Weddings: 2026 # best" && back.offer_service && back.cover == ""
+        assert back.photos[0].title == "" && back.photos[0].focus_x == 12.5 && back.photos[0].focus_y == 80.0
+        assert back.photos[1].title == "Yes" && back.photos[1].description == "She said \"yes\".\nThen — rain."
+        assert back.photos[3].priority == 5
+    }
+}
+
+test "words written by hand since the last scan survive an edit" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let c = scan(root, phos.Library {})?.categories[0].clone()
+        let by_hand = meta_text(root, "wedding")?.replace("Outdoor Ceremony", "By hand").replace("order: 1", "order: 7\nmood: \"0034\"\ncount: !!str 0034")
+        std.sys.write_text(std.path.join(root, "wedding/_meta.yaml"), by_hand)?
+        edit_photo(root, "wedding/sample-04.webp", PhotoWords { title: .Some("From the admin area") })?
+        read_words(root, mut c)?
+        assert c.order == 7.0 && c.photos[0].title == "By hand" && c.photos[3].title == "From the admin area"
+        // What was text stays text, although it looks like a number.
+        let text = meta_text(root, "wedding")?
+        assert text.contains("mood: \"0034\"\n") && text.contains("count: \"0034\"\n")
+    }
+}
+
+test "the focal point is the owner's, or the one that was found" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_file(std.path.join(root, "a"), "one.jpg", "1")?
+        put_file(std.path.join(root, "a"), "two.jpg", "2")?
+        let c = scan(root, phos.Library {})?.categories[0].clone()
+        for p in mut c.photos { p.auto_x = 30.0; p.auto_y = 40.0 }
+        read_words(root, mut c)?
+        assert c.photos[0].focus_x == 30.0 && !c.photos[0].focus_own
+        // The middle is a choice as well.
+        edit_photo(root, "a/one.jpg", PhotoWords { focus: .Some(.Own(50.0, 50.0)) })?
+        read_words(root, mut c)?
+        assert c.photos[0].focus_own && c.photos[0].focus_x == 50.0 && c.photos[1].focus_y == 40.0
+        edit_photo(root, "a/one.jpg", PhotoWords { focus: .Some(.Found) })?
+        read_words(root, mut c)?
+        assert !c.photos[0].focus_own && c.photos[0].focus_x == 30.0
+        assert meta_text(root, "a")? == ""
+
+        // 1.x could aim the cover by itself, and showed the first photo when none was chosen.
+        put_file(std.path.join(root, "a"), "_meta.yaml", "cover_focus: 10% 20%\n")?
+        read_words(root, mut c)?
+        assert c.photos[0].focus_x == 10.0 && c.photos[0].focus_own && !c.photos[1].focus_own
+        put_file(std.path.join(root, "a"), "_meta.yaml", "cover: two.jpg\ncover_focus: 10% 20%\nphotos:\n  two.jpg:\n    focus: 60% 70%\n")?
+        read_words(root, mut c)?
+        assert c.photos[1].focus_x == 60.0 && !c.photos[0].focus_own
+        edit_photo(root, "a/two.jpg", PhotoWords { focus: .Some(.Found) })?
+        read_words(root, mut c)?
+        assert !c.photos[1].focus_own && meta_text(root, "a")? == "cover: two.jpg\n"
+    }
+}
+
+test "words that could not be read again are refused" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_file(std.path.join(root, "a"), "one.jpg", "1")?
+        let text = "description: ${std.text.repeat("x", META_LIMIT - 100)}\n"
+        put_file(std.path.join(root, "a"), "_meta.yaml", text)?
+        let r: Result<Words, phos.Trouble> = try edit_photo(root, "a/one.jpg", PhotoWords { description: .Some(std.text.repeat("y", 500)) })
+        assert r is .Err(e) && e.status == 422
+        assert meta_text(root, "a")? == text
+    }
+}
+
+test "any words survive the trip through _meta.yaml" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_file(std.path.join(root, "a"), "- odd: name #1.jpg", "x")?
+        for words in ["true", "~", "null", "0x10", "1e3", "2024-01-01", "- a", "a: b", "a #b", "'q'", "\"q\"", " lead", "trail ",
+            "tab\there", "back\\slash", "bell\u{7}", "\u{85}x", "\u{2028}", "*star", "&amp", "!bang", "%d", "@me", "`t`", "{a}", "[a]",
+            "né à Paris", "日本", "a:", "a\r\nb", "\u{feff}x", "x\u{feff}", "| pipe", "> fold", "?", "-", "=", "<<"] {
+            edit_category(root, "a", CategoryWords { name: .Some(words.clone()) })?
+            edit_photo(root, "a/- odd: name #1.jpg", PhotoWords { title: .Some(words.clone()) })?
+            let back = scan(root, phos.Library {})?.categories[0].clone()
+            assert back.name == words
+            assert back.photos[0].title == words
+        }
+    }
+}
+
+test "a _meta.yaml that is not YAML is kept before a new one is written" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        for _ in 0..2u64 {
+            put_file(std.path.join(root, "a"), "_meta.yaml", "name: [oops")?
+            edit_category(root, "a", CategoryWords { name: .Some("New"), order: .Some(3.0) })?
+        }
+        assert files(std.path.join(root, "a"))? == "_meta.damaged-1.yaml _meta.damaged-2.yaml _meta.yaml"
+        assert std.sys.Fs.read_text(std.path.join(root, "a/_meta.damaged-1.yaml"))? == "name: [oops"
+        assert scan(root, phos.Library {})?.categories[0].order == 3.0
+    }
+}
+
+test "as long as a damaged file with words is there, its names are nobody's and no photo leaves" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let damaged = "photos:\n  away.jpg:\n    title: Away\nunfinished: [\n"
+        put_file(std.path.join(root, "wedding"), "_meta.yaml", damaged)?
+        // Its own place in the order is worth less than what is in there.
+        let r: Result<(), phos.Trouble> = try put_place(root, "wedding", 7.0)
+        assert r is .Err(e) && e.status == 422 && e.message.contains("\"wedding\"") && meta_text(root, "wedding")? == damaged
+        for name in ["_meta.yaml", "_meta.damaged-1.yaml"] {
+            for r in [try add_photo(root, "wedding", "away.jpg", JPEG, nothing()), try place_in(root, "golden_hour/a.png", "wedding", nothing()), try place_in(root, "wedding/sample-01.jpg", "golden_hour", nothing()), try place_in_trash(root, "wedding/sample-01.jpg", true)] {
+                assert r is .Err(e) && e.status == 422 && e.message.contains("The $name in \"wedding\"")
+            }
+            // Words of the owner's make it another file, and a new place in the order leaves that alone.
+            edit_photo(root, "wedding/sample-01.jpg", PhotoWords { title: .Some("New") })?
+            put_place(root, "wedding", 7.0)?
+        }
+        assert std.sys.Fs.read_text(std.path.join(root, "wedding/_meta.damaged-1.yaml"))? == damaged
+        // Repaired, its names are known, and it keeps them for as long as it is there.
+        put_file(std.path.join(root, "wedding"), "_meta.damaged-1.yaml", "photos:\n  away.jpg:\n    title: Away\ncover: too.jpg\n")?
+        assert add_photo(root, "wedding", "away.jpg", JPEG, nothing())? == "wedding/away-2.jpg"
+        assert add_photo(root, "wedding", "Too.jpg", JPEG, nothing())? == "wedding/Too-2.jpg"
+        assert relocate(root, "wedding/sample-01.jpg", "golden_hour")? == "golden_hour/sample-01.jpg"
+        std.sys.Fs.remove(std.path.join(root, "wedding/_meta.damaged-1.yaml"))?
+        assert add_photo(root, "wedding", "away.jpg", JPEG, nothing())? == "wedding/away.jpg"
+    }
+}
+
+test "one name in two spellings is not taken for a similar one" {
+    for (a, b) in [("\u{fc}ber \u{c5}", "u\u{308}ber A\u{30a}"), ("caf\u{e9} cre\u{300}me", "cafe\u{301} cr\u{e8}me"), ("\u{141}\u{f3}d\u{17a}", "\u{141}o\u{301}dz\u{301}"), ("\u{6771}", "\u{6771}"), ("a.jpg", "a.jpg")] {
+        assert is_same_name(a, b) && is_same_name(b, a)
+    }
+    for (a, b) in [("\u{fc}ber", "uber"), ("\u{fc}ber", "\u{dc}ber"), ("u\u{308}ber", "\u{fc}be"), ("\u{e9}te", "et\u{e9}"), ("\u{6771}", "\u{4eac}"), ("a.jpg", "A.jpg"), ("", "\u{308}"), ("\u{2019}a", "a")] {
+        assert !is_same_name(a, b) && !is_same_name(b, a)
+    }
+}
+
+test "a name is the same however its accents are stored, and never too long" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        assert fold("\u{c9}t\u{e9}.JPG") == fold("e\u{301}te\u{301}.jpg") && fold("\u{6771}.jpg") != fold("\u{4eac}.jpg")
+        let long = "${"x".repeat(249)}.jpg"
+        let there = ["\u{e9}te\u{301}.jpg", long.clone(), "\u{304b}\u{3099}.jpg"]
+        for file in ["e\u{301}t\u{e9}.jpg", long.clone(), "\u{304c}.jpg"] { put_file(std.path.join(root, "a"), file, "one $file")? }
+        for file in there { put_file(std.path.join(root, "b"), file, "two $file")? }
+        // Beyond Latin letters the disk decides: a Mac takes the last two for one name, Linux has room for both.
+        let both = !(std.sys.Fs.exists(std.path.join(root, "b/\u{304c}.jpg"))?)
+        for p in scan(root, phos.Library {})?.categories[0].photos {
+            let next = relocate(root, p.id, "b")?
+            assert next.ends_with("-2.jpg") != (both && p.id == "a/\u{304c}.jpg") && next.len() <= 257
+        }
+        // Either way every photo is there, and none has taken the place of another.
+        assert scan(root, phos.Library {})?.categories[1].photos.len() == 6
+        for file in there { assert std.sys.Fs.read_text(std.path.join(root, "b/$file"))? == "two $file" }
+        // Words wait for a photo by any way to write its name.
+        put_file(std.path.join(root, "a"), "_meta.yaml", "photos:\n  \u{e9}.jpg:\n    title: Away\n")?
+        assert add_photo(root, "a", "e\u{301}.jpg", JPEG, nothing())? == "a/e\u{301}-2.jpg"
+    }
+}
+
+test "an alias bomb is refused, not expanded" {
+    let text = "a: &a [x,x,x,x,x,x,x,x,x,x]\n"
+    for (name, of) in [("b", "a"), ("c", "b"), ("d", "c"), ("e", "d"), ("f", "e"), ("g", "f"), ("h", "g")] {
+        text.push("$name: &$name [*$of,*$of,*$of,*$of,*$of,*$of,*$of,*$of,*$of,*$of]\n")
+    }
+    assert parse_meta(text) is .Broken
+    assert parse_meta("a: &a {t: 1}\nb: *a\n") is .Tree(n) && emit(n) == "a:\n  t: 1\nb:\n  t: 1\n"
+    assert parse_meta("") is .Tree(_)
+    assert parse_meta("# only a comment\n") is .Tree(_)
+}
+
+priv fn nothing() -> Set<str> { Set.new<str>() }
+
+/// Which picture the file `id` is.
+priv fn print_at(root: str, id: str) -> str needs { std.sys.Fs } {
+    let now = phos.develop.names_of_file(std.path.join(root, id)) { false }
+    if now is .Some(names) { names.print.clone() } else { "" }
+}
+
+/// What the server writes down before it moves or deletes the photo `from`.
+priv fn planned(root: str, from: str, to: str, bin: str) -> phos.moves.Move needs { std.sys.Fs } fails { phos.Trouble } {
+    let m = phos.moves.plan(phos.moves.Journal {}, from, to, bin, 1)
+    if !from.ends_with("/") {
+        m.print = print_at(root, from)
+        m.left = mark_of_words(root, from)?
+    }
+    m
+}
+
+/// What the server does to move or delete something, without its documents.
+priv fn relocate(root: str, from: str, to: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { phos.Trouble } {
+    let bin = if to == "" { place_in_trash(root, from, true)? } else { "" }
+    let next = if to == "" { "" } else { place_in(root, from, to, nothing())? }
+    let m = planned(root, from, next, bin)?
+    begin(root, m, "")?
+    m.step = "decided"
+    assert recover(root, m) is .Done(.None)
+    if to == "" { bin } else { next }
+}
+
+test "categories: create, name clashes, remove" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.path.join(t.path(), "photos")
+        assert create_category(root, "  Golden Hour — Paris! ", 1.0, nothing())? == "golden-hour-paris"
+        assert create_category(root, "Golden hour, Paris", 2.0, nothing())? == "golden-hour-paris-2"
+        assert create_category(root, "東京", 3.0, nothing())? == "category"
+        let lib = scan(root, phos.Library {})?
+        assert lib.categories.len() == 3
+        assert lib.categories[0].name == "Golden Hour — Paris!" && lib.categories[0].order == 1.0
+        assert lib.categories[2].name == "東京"
+        let none: Result<str, phos.Trouble> = try create_category(root, " \n ", 4.0, nothing())
+        assert none is .Err(e) && e.status == 400
+        let bin = relocate(root, "category/", "")?
+        assert scan(root, phos.Library {})?.categories.len() == 2
+        assert std.sys.Fs.exists(std.path.join(root, "$bin/_meta.yaml"))?
+        for bad in ["/", "./", "../", ".trash/", "../photos/", "golden-hour-paris/../", "nope/", "a/b/"] {
+            let r: Result<str, phos.Trouble> = try place_in_trash(root, bad, true)
+            assert r is .Err(e) && e.status == 404
+        }
+    }
+}
+
+test "photos: add, clash, move and remove, with their words" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        assert add_photo(root, "wedding", "new.jpg", JPEG, nothing())? == "wedding/new.jpg"
+        assert add_photo(root, "wedding", "NEW.jpg", JPEG, nothing())? == "wedding/NEW-2.jpg"
+        assert add_photo(root, "wedding", "../../etc/x.jpg", JPEG, nothing())? == "wedding/x.jpg"
+        assert add_photo(root, "wedding", "C:\\me\\..\\.été?.JPG", JPEG, nothing())? == "wedding/été-.JPG"
+        assert std.sys.Fs.read(std.path.join(root, "wedding/new.jpg"))?.len() == 16
+        assert files(std.path.join(root, WORK))? == ""
+
+        assert relocate(root, "wedding/sample-01.jpg", "golden_hour")? == "golden_hour/sample-01.jpg"
+        assert add_photo(root, "wedding", "sample-01.jpg", JPEG, nothing())? == "wedding/sample-01.jpg"
+        assert relocate(root, "wedding/sample-01.jpg", "golden_hour")? == "golden_hour/sample-01-2.jpg"
+        let g = scan(root, phos.Library {})?.categories[1].clone()
+        assert g.photos.len() == 3
+        assert g.photos[2].title == "Outdoor Ceremony" && g.photos[2].focus_y == 80.0
+        assert g.photos[1].title == ""
+        assert meta_text(root, "golden_hour")?.contains("shot_by: \"007\"")
+        assert !meta_text(root, "wedding")?.contains("Outdoor")
+
+        let bin = std.path.join(root, relocate(root, "golden_hour/sample-01.jpg", "")?)
+        assert scan(root, phos.Library {})?.categories[1].photos.len() == 2
+        let (folder, _name) = split_path(bin)
+        assert files(folder)? == "_meta.yaml sample-01.jpg"
+        assert std.sys.Fs.read_text(std.path.join(folder, "_meta.yaml"))?.contains("Outdoor Ceremony")
+        for bad in ["", "wedding", "/sample-02.JPG", "wedding/../wedding/sample-02.JPG", "wedding/_meta.yaml", "wedding/none.jpg", ".trash/x.jpg"] {
+            let r: Result<str, phos.Trouble> = try place_in_trash(root, bad, true)
+            assert r is .Err(e) && e.status == 404
+        }
+    }
+}
+
+test "words that wait for their photo are not given to another" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        put_file(std.path.join(root, "golden_hour"), "gone.jpg", "another photo")?
+        // `wedding` still has the words of a `gone.jpg` that is away.
+        assert relocate(root, "golden_hour/gone.jpg", "wedding")? == "wedding/gone-2.jpg"
+        assert meta_text(root, "wedding")?.contains("gone.jpg:\n    title: Will be back")
+        // Neither are they to one that happens to be called the same.
+        assert add_photo(root, "wedding", "gone.jpg", JPEG, nothing())? == "wedding/gone-3.jpg"
+        // Who puts the file back finds them.
+        put_file(std.path.join(root, "wedding"), "gone.jpg", "the photo itself")?
+        let w = scan(root, phos.Library {})?.categories[0].clone()
+        for p in w.photos { if p.file == "gone.jpg" { assert p.title == "Will be back" } }
+    }
+}
+
+test "a cover that leaves gives its place back, and a renamed one keeps it" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let temp = put_aside(root, b"\x89PNG\r\n\x1a\n and more")?
+        let next = place_of_new(root, "wedding/sample-03.jpeg", b"\x89PNG\r\n\x1a\n and more", nothing())?
+        assert next == "wedding/sample-03.png"
+        assert place_of_new(root, "wedding/sample-03.jpeg", JPEG, nothing())? == "wedding/sample-03.jpeg"
+        let bin = place_in_trash(root, "wedding/sample-03.jpeg", true)?
+        let m = planned(root, "wedding/sample-03.jpeg", next, bin)?
+        m.fresh = print_at(root, temp)
+        begin(root, m, temp)?
+        m.step = "decided"
+        assert recover(root, m, temp) is .Done(.None)
+        assert scan(root, phos.Library {})?.categories[0].cover == "wedding/sample-03.png"
+        assert std.sys.Fs.read_text(std.path.join(root, bin))? == "photo sample-03.jpeg"
+        let _bin = relocate(root, "wedding/sample-03.png", "")?
+        assert scan(root, phos.Library {})?.categories[0].cover == "" && !meta_text(root, "wedding")?.contains("cover")
+    }
+}
+
+test "a file in the place of another keeps its name, and the old one goes to the trash" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let temp = put_aside(root, JPEG)?
+        // It is no photo yet.
+        assert scan(root, phos.Library {})?.categories[0].photos.len() == 4
+        let bin = place_in_trash(root, "wedding/sample-01.jpg", false)?
+        swap_file(root, "wedding/sample-01.jpg", temp, bin)?
+        assert std.sys.Fs.read(std.path.join(root, "wedding/sample-01.jpg"))?.len() == 16
+        assert std.sys.Fs.read_text(std.path.join(root, bin))? == "photo sample-01.jpg"
+        assert scan(root, phos.Library {})?.categories[0].photos[0].title == "Outdoor Ceremony"
+        // It has a copy of its words with it.
+        let (folder, _name) = split_path(std.path.join(root, bin))
+        assert std.sys.Fs.read_text(std.path.join(folder, "_meta.yaml"))?.contains("Outdoor Ceremony")
+    }
+}
+
+test "only what Phos left unfinished is swept away" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let dir = std.path.join(root, "wedding")
+        for name in [".upload-proof.png", ".my.blood-tmp-image.png", ".phos-upload-12-3.jpg", ".sample-01.jpg.blood-tmp-12-3", "._meta.yaml.blood-tmp-4711-0", "12-3"] { put_file(dir, name, "the owner's")? }
+        for name in ["notes.txt", "12-3.jpg", "12-", "-3", "1-2-3"] { put_file(std.path.join(root, WORK), name, "the owner's")? }
+        let before = files(dir)?
+        let beside = files(std.path.join(root, WORK))?
+        let left = put_aside(root, JPEG)?
+        assert std.sys.Fs.exists(std.path.join(root, left))? && files(dir)? == before
+        sweep(root)
+        assert files(dir)? == before && files(std.path.join(root, WORK))? == beside
+    }
+}
+
+test "what has happened is never taken back, whatever has the old name by now" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let before = meta_text(root, "wedding")?
+        let mark = mark_of_words(root, "wedding/sample-01.jpg")?
+        let next = relocate(root, "wedding/sample-01.jpg", "golden_hour")?
+        // As if the old _meta.yaml could not be written then.
+        put_file(std.path.join(root, "wedding"), "_meta.yaml", before)?
+        let left = phos.moves.Stray { name: "wedding/sample-01.jpg", print: print_at(root, next), left: mark, to: next.clone() }
+        put_file(std.path.join(root, "wedding"), "sample-01.jpg", "a stranger")?
+        assert cleared(root, left)
+        assert std.sys.Fs.read_text(std.path.join(root, "wedding/sample-01.jpg"))? == "a stranger"
+        assert std.sys.Fs.read_text(std.path.join(root, next))? == "photo sample-01.jpg"
+        assert !meta_text(root, "wedding")?.contains("Outdoor") && meta_text(root, "golden_hour")?.contains("Outdoor")
+        // Words that somebody wrote for the other one are not those.
+        put_file(std.path.join(root, "wedding"), "_meta.yaml", "photos:\n  sample-01.jpg:\n    title: Stranger\n")?
+        assert cleared(root, left) && meta_text(root, "wedding")?.contains("Stranger")
+        // As long as nobody can read them it waits.
+        put_file(std.path.join(root, "wedding"), "_meta.yaml", "photos: [\n")?
+        assert !cleared(root, left) && meta_text(root, "wedding")? == "photos: [\n"
+        // Once the old file is gone, one that is put there again is meant, even the same picture.
+        put_file(std.path.join(root, "wedding"), "sample-01.jpg", "photo sample-01.jpg")?
+        left.print = ""
+        put_file(std.path.join(root, "wedding"), "_meta.yaml", before)?
+        assert cleared(root, left) && print_at(root, "wedding/sample-01.jpg") == print_at(root, next) && !meta_text(root, "wedding")?.contains("Outdoor")
+    }
+}
+
+priv fn cleared(root: str, s: phos.moves.Stray) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let one = s.clone()
+    clear(root, mut one)
+}
+
+/// What a crash left behind, and what somebody did to the files before the next start.
+priv enum Then { Nothing, Begun, Finished, OtherAtOld, OtherAtNew, OldTaken, NewTaken, TrashEmptied }
+
+/// Runs `recover` on a photo with words that was on its way to `to`, or to the trash, and returns what came out: the
+/// outcome, what is at the old and the new place, and who has the words.
+priv fn recovered(to: str, step: str, then: Then) -> str needs { std.sys.Host } fails { std.sys.IoError, phos.Trouble } {
+    let t = std.r#test.TempDir.with_prefix("phos-library")?
+    defer std.r#test.TempDir.close_quiet(move t)
+    let root = t.path()
+    sample(root)?
+    let old = "wedding/sample-01.jpg"
+    let bin = if to == "" { place_in_trash(root, old, true)? } else { "" }
+    let m = planned(root, old, to, bin)?
+    m.step = step.clone()
+    let place = if to == "" { bin.clone() } else { to.clone() }
+    if !(then is .Nothing) { begin(root, m, "")? }
+    match then {
+        .Finished => {
+            let n = m.clone()
+            n.step = "decided"
+            let _how = recover(root, n)
+        }
+        // As long as the photo, so only what is in it tells.
+        .OtherAtOld => {
+            std.sys.Fs.remove(std.path.join(root, old))?
+            put_file(std.path.join(root, "wedding"), "sample-01.jpg", "a stranger, so long")?
+        }
+        .OtherAtNew => {
+            std.sys.Fs.remove(std.path.join(root, place))?
+            std.sys.write_text(std.path.join(root, place), "a stranger, so long")?
+        }
+        .OldTaken => std.sys.Fs.remove(std.path.join(root, old))?,
+        .NewTaken => std.sys.Fs.remove(std.path.join(root, place))?,
+        // Somebody drags it out of the photos.
+        .TrashEmptied => std.sys.Fs.rename(std.path.join(root, TRASH), std.path.join(root, ".emptied"))?,
+        _ => {}
+    }
+    let how = match recover(root, m) { .Done(.None) => "done", .Undone(.None) => "undone", _ => "unclear" }
+    "$how: ${found(root, old)}, ${found(root, place)}"
+}
+
+/// Which file is at `id`, and whether the words of the photo are there.
+priv fn found(root: str, id: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(std.path.join(root, id)) ?? "none"
+    let who = if text.starts_with("photo ") { "photo" } else if text.starts_with("a stranger") { "stranger" } else { text }
+    let words = std.sys.Fs.read_text(std.path.join(root, "${split_path(id).0}/_meta.yaml")) ?? ""
+    "$who ${if words.contains("Outdoor") { "words" } else { "bare" }}"
+}
+
+test "after a crash it counts which picture is where, not what it is called" {
+    provide { std.sys.Host } {
+        let to = "golden_hour/sample-01.jpg"
+        // Only planned: it goes back, unless it is not there any more.
+        assert recovered(to, "planned", .Nothing)? == "undone: photo words, none bare"
+        assert recovered(to, "planned", .Begun)? == "undone: photo words, none bare"
+        assert recovered(to, "planned", .OtherAtOld)? == "done: stranger bare, photo words"
+        assert recovered(to, "planned", .OldTaken)? == "done: none bare, photo words"
+        assert recovered(to, "planned", .OtherAtNew)? == "undone: photo words, stranger bare"
+        assert recovered(to, "planned", .NewTaken)? == "undone: photo words, none bare"
+        // Decided: it goes on, unless it is nowhere else.
+        assert recovered(to, "decided", .Begun)? == "done: none bare, photo words"
+        assert recovered(to, "decided", .Finished)? == "done: none bare, photo words"
+        assert recovered(to, "decided", .OtherAtOld)? == "done: stranger bare, photo words"
+        assert recovered(to, "decided", .OtherAtNew)? == "undone: photo words, stranger bare"
+        assert recovered(to, "decided", .NewTaken)? == "undone: photo words, none bare"
+        // The same for the trash.
+        assert recovered("", "planned", .Nothing)? == "undone: photo words, none bare"
+        assert recovered("", "planned", .Begun)? == "undone: photo words, none bare"
+        assert recovered("", "planned", .TrashEmptied)? == "undone: photo words, none bare"
+        assert recovered("", "decided", .Begun)? == "done: none bare, photo words"
+        assert recovered("", "decided", .Finished)? == "done: none bare, photo words"
+        assert recovered("", "decided", .TrashEmptied)? == "undone: photo words, none bare"
+        assert recovered("", "decided", .OtherAtOld)? == "done: stranger bare, photo words"
+    }
+}
+
+test "a change that is taken back leaves everything in the new place that is not its own" {
+    provide { std.sys.Host } {
+        // The photo has no words, and the owner has put another one there before the next start.
+        for theirs in ["A line of text", "\n      - a list", "\n      title: Theirs"] {
+            for begun in [false, true] {
+                let t = std.r#test.TempDir.with_prefix("phos-library")?
+                defer std.r#test.TempDir.close_quiet(move t)
+                let root = t.path()
+                sample(root)?
+                put_file(std.path.join(root, "wedding"), "bare.jpg", "photo bare")?
+                let m = planned(root, "wedding/bare.jpg", "golden_hour/bare.jpg", "")?
+                if begun {
+                    begin(root, m, "")?
+                    std.sys.Fs.remove(std.path.join(root, m.to))?
+                }
+                put_file(std.path.join(root, "golden_hour"), "bare.jpg", "a stranger")?
+                let words = "cover: bare.jpg\nphotos:\n    bare.jpg: $theirs\n"
+                put_file(std.path.join(root, "golden_hour"), "_meta.yaml", words)?
+                assert recover(root, m) is .Undone(.None)
+                assert meta_text(root, "golden_hour")? == words && std.sys.Fs.read_text(std.path.join(root, m.to))? == "a stranger"
+            }
+        }
+    }
+}
+
+test "nothing and a line of text are not the same words" {
+    assert mark_in("{}") == mark_of(empty_map()) && mark_in("") == mark_of(empty_map())
+    let marks: Set<str> = Set.new<str>()
+    for words in ["", "One", "Two", "[One]", "[Two]", "{title: One}", "{title: Two}"] { let _ = marks.insert(mark_in(words)) }
+    assert marks.len() == 7
+}
+
+priv fn mark_in(words: str) -> str { if parse_meta("x: $words\n") is .Tree(t) && child(t, "x") is .Some(x) { mark_of(x) } else { "?" } }
+
+/// A disk on which nobody may take anything out of the folder `wedding`.
+priv layer Held: std.sys.Fs needs { std.sys.Fs } {
+    fn remove(path: str) fails { std.sys.IoError } {
+        if path.contains("/wedding/") { fail std.sys.io_of(std.os.EACCES, path) }
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+test "a name that cannot go away does not change the photo" {
+    provide { std.sys.Host } {
+        for to in ["golden_hour", ""] {
+            let t = std.r#test.TempDir.with_prefix("phos-library")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let root = t.path()
+            sample(root)?
+            let old = "wedding/sample-01.jpg"
+            let next = if to == "" { place_in_trash(root, old, true)? } else { place_in(root, old, to, nothing())? }
+            let m = planned(root, old, if to == "" { "" } else { next.clone() }, if to == "" { next.clone() } else { "" })?
+            begin(root, m, "")?
+            m.step = "decided"
+            let left: Option<phos.moves.Stray> = provide { Held } { if recover(root, m) is .Done(rest) { rest.clone() } else { .None } }
+            let .Some(s) = left else { assert false; return }
+            assert s.name == old && s.apart && std.sys.Fs.exists(std.path.join(root, old))?
+            // Somebody copies another picture over it, into the very same file.
+            let fd: std.os.Fd = std.sys.Fs.open(std.path.join(root, old), .ReadWrite)?
+            let written: Result<u64, std.sys.IoError> = try std.sys.Fs.write_at(fd, 0, std.bytes.of_str("other"))
+            std.sys.Fs.close(move fd)?
+            assert written is .Ok(5)
+            assert std.sys.Fs.read_text(std.path.join(root, next))? == "photo sample-01.jpg"
+            assert cleared(root, s) && std.sys.Fs.read_text(std.path.join(root, old))?.starts_with("other")
+            assert std.sys.Fs.list(std.path.join(root, WORK))?.is_empty()
+        }
+    }
+}
+
+test "while a folder is away the photo is where it can be seen, and stays there" {
+    provide { std.sys.Host } {
+        for step in ["planned", "decided"] {
+            for folder in ["wedding", "golden_hour"] {
+                for since in ["nothing", "replaced", "deleted"] {
+                    let t = std.r#test.TempDir.with_prefix("phos-library")?
+                    defer std.r#test.TempDir.close_quiet(move t)
+                    let root = t.path()
+                    sample(root)?
+                    let m = planned(root, "wedding/sample-01.jpg", "golden_hour/sample-01.jpg", "")?
+                    begin(root, m, "")?
+                    m.step = step.clone()
+                    let (there, away) = (std.path.join(root, folder), std.path.join(root, ".away"))
+                    std.sys.Fs.rename(there, away)?
+                    let old = folder == "golden_hour"
+                    let left: Option<phos.moves.Stray> = match recover(root, m) {
+                        .Undone(rest) if old => rest.clone()
+                        .Done(rest) if !old => rest.clone()
+                        _ => .None
+                    }
+                    let .Some(s) = left else { assert false; return }
+                    let (here, stray) = if old { (m.from.clone(), m.to.clone()) } else { (m.to.clone(), m.from.clone()) }
+                    assert s.name == stray && !cleared(root, s)
+                    // The owner goes on with the photo meanwhile.
+                    let (category, file) = split_path(here)
+                    if since == "replaced" { put_file(std.path.join(root, category), file, "another photo")? }
+                    if since == "deleted" { let _bin = relocate(root, here, "")? }
+                    std.sys.Fs.rename(away, there)?
+                    let hidden: Set<str> = Set.new<str>()
+                    let _ = hidden.insert(stray.clone())
+                    for c in scan(root, phos.Library {}, hidden)?.categories { for p in c.photos { assert p.id != stray } }
+                    assert cleared(root, s)
+                    assert !std.sys.Fs.exists(std.path.join(root, stray))? && !meta_text(root, split_path(stray).0)?.contains("Outdoor")
+                    let text = std.sys.Fs.read_text(std.path.join(root, here)) ?? "none"
+                    assert text == (if since == "nothing" { "photo sample-01.jpg" } else if since == "replaced" { "another photo" } else { "none" })
+                    // What is not at its place any more goes to the trash, once more even when it was deleted. One folder
+                    // there is from the sample.
+                    let bins = std.sys.Fs.list(std.path.join(root, TRASH))?.len() - 1
+                    assert bins == (if since == "replaced" { 1u64 } else if since == "deleted" { 2u64 } else { 0u64 })
+                }
+            }
+        }
+    }
+}
+
+test "a category that was to be deleted comes back, unless that was decided" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let m = planned(root, "wedding/", "", place_in_trash(root, "wedding/", true)?)?
+        assert recover(root, m) is .Undone(_) && std.sys.Fs.list(std.path.join(root, TRASH))?.len() == 1
+        m.bin = place_in_trash(root, "wedding/", true)?
+        let away = std.path.join(root, ".away")
+        std.sys.Fs.rename(std.path.join(root, "wedding"), away)?
+        assert recover(root, m) is .Unclear
+        std.sys.Fs.rename(away, std.path.join(root, m.bin))?
+        assert recover(root, m) is .Undone(_) && meta_text(root, "wedding")?.contains("Outdoor")
+        m.bin = place_in_trash(root, "wedding/", true)?
+        begin(root, m, "")?
+        m.step = "decided"
+        assert recover(root, m) is .Done(_) && !(std.sys.Fs.exists(std.path.join(root, "wedding"))?)
+        // Another one has the name by now.
+        m.step = "planned"
+        std.sys.Fs.create_dir(std.path.join(root, "wedding"))?
+        assert recover(root, m) is .Done(_) && files(std.path.join(root, "wedding"))? == ""
+    }
+}
+
+test "a replacement that a crash interrupted loses neither photo" {
+    provide { std.sys.Host } {
+        for (step, begun) in [("planned", false), ("planned", true), ("decided", true)] {
+            let t = std.r#test.TempDir.with_prefix("phos-library")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let root = t.path()
+            sample(root)?
+            let png = b"\x89PNG\r\n\x1a\n and more"
+            let temp = put_aside(root, png)?
+            let m = planned(root, "wedding/sample-01.jpg", place_of_new(root, "wedding/sample-01.jpg", png, nothing())?, place_in_trash(root, "wedding/sample-01.jpg", true)?)?
+            m.fresh = print_at(root, temp)
+            m.step = step.clone()
+            if begun { begin(root, m, temp)? }
+            let how = recover(root, m)
+            sweep(root)
+            let (old, new, bin) = (std.path.join(root, m.from), std.path.join(root, m.to), std.path.join(root, m.bin))
+            if step == "planned" {
+                assert how is .Undone(.None) && std.sys.Fs.read_text(old)? == "photo sample-01.jpg" && !std.sys.Fs.exists(new)? && !std.sys.Fs.exists(bin)?
+                assert meta_text(root, "wedding")?.contains("  sample-01.jpg:\n    title: Outdoor Ceremony") && !meta_text(root, "wedding")?.contains("sample-01.png")
+            } else {
+                assert how is .Done(.None) && !std.sys.Fs.exists(old)? && std.sys.Fs.read(new)?.len() == png.len() && std.sys.Fs.read_text(bin)? == "photo sample-01.jpg"
+                assert meta_text(root, "wedding")?.contains("  sample-01.png:\n    title: Outdoor Ceremony") && !meta_text(root, "wedding")?.contains("sample-01.jpg")
+            }
+        }
+    }
+}
+
+test "a photo does not leave a category whose words nobody can read" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let damaged = "photos:\n  sample-01.jpg:\n    title: Test\n    credit: Ana\nunfinished: [\n"
+        put_file(std.path.join(root, "wedding"), "_meta.yaml", damaged)?
+        let png = b"\x89PNG\r\n\x1a\n and more"
+        for r in [try place_in(root, "wedding/sample-01.jpg", "golden_hour", nothing()), try place_in_trash(root, "wedding/sample-01.jpg", true), try place_of_new(root, "wedding/sample-01.jpg", png, nothing())] {
+            assert r is .Err(e) && e.status == 422 && e.message.contains("wedding") && e.message.contains("damaged")
+        }
+        assert files(std.path.join(root, ".trash"))? == "20260101-000000-000" && meta_text(root, "wedding")? == damaged
+        // The same name keeps the words, readable or not.
+        assert place_of_new(root, "wedding/sample-01.jpg", JPEG, nothing())? == "wedding/sample-01.jpg"
+    }
+}
+
+test "the crop that 1.x had for a cover stays with its photo" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        for file in ["a.jpg", "b.jpg", "c.jpg"] { put_file(std.path.join(root, "cars"), file, file)? }
+        put_file(std.path.join(root, "other"), "x.jpg", "x")?
+        for cover in ["cover: a.jpg\n", ""] {
+            put_file(std.path.join(root, "cars"), "_meta.yaml", "${cover}cover_focus: 1% 2%\n")?
+            edit_category(root, "cars", CategoryWords { cover: .Some("b.jpg") })?
+            for p in scan(root, phos.Library {})?.categories[0].photos {
+                let first = p.file == "a.jpg"
+                assert p.focus_own == first && p.focus_x == (if first { 1.0 } else { 50.0 })
+            }
+            assert !meta_text(root, "cars")?.contains("cover_focus")
+        }
+        // Nor does it go to the next one when the cover moves away.
+        put_file(std.path.join(root, "cars"), "_meta.yaml", "cover_focus: 1% 2%\n")?
+        assert relocate(root, "cars/a.jpg", "other")? == "other/a.jpg"
+        let lib = scan(root, phos.Library {})?
+        assert !lib.categories[0].photos[0].focus_own && lib.categories[1].photos[0].id == "other/a.jpg" && lib.categories[1].photos[0].focus_y == 2.0
+    }
+}
+
+test "photos that leave together share a folder in the trash" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let bins = places_in_trash(root, ["wedding/sample-01.jpg", "wedding/sample-02.JPG"], true)?
+        let (folder, _name) = split_path(std.path.join(root, bins[0]))
+        assert split_path(std.path.join(root, bins[1])).0 == folder
+        let m = planned(root, "wedding/sample-01.jpg", "", bins[0])?
+        begin(root, m, "")?
+        m.step = "decided"
+        assert recover(root, m) is .Done(.None)
+        // The other one stays after all. That takes nothing from the first.
+        close_trash(root, bins[1])
+        assert files(folder)? == "_meta.yaml sample-01.jpg" && std.sys.Fs.read_text(std.path.join(folder, "_meta.yaml"))?.contains("Outdoor")
+        let alone = place_in_trash(root, "wedding/sample-02.JPG", true)?
+        close_trash(root, alone)
+        // One is from the sample.
+        assert std.sys.Fs.list(std.path.join(root, ".trash"))?.len() == 2
+    }
+}
+
+test "photos that left together and are put back together all have their words again" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let ids: Vec<str> = ["wedding/sample-01.jpg", "wedding/sample-02.JPG", "wedding/sample-04.webp"]
+        let bins = places_in_trash(root, ids.clone(), true)?
+        let moves: Vec<phos.moves.Move> = []
+        for i in 0..ids.len() {
+            let m = planned(root, ids[i], "", bins[i])?
+            begin(root, m, "")?
+            m.step = "decided"
+            moves.push(move m)
+        }
+        for m in moves { assert recover(root, m) is .Done(.None) }
+        assert mark_of_words(root, ids[0])? != moves[0].left && mark_of_words(root, ids[2])? != moves[2].left
+        // Phos stops before it has written down that this is done, and somebody puts all of them back.
+        for m in moves { std.sys.Fs.rename(std.path.join(root, m.bin), std.path.join(root, m.from))? }
+        for m in moves { assert recover(root, m) is .Undone(.None) }
+        for m in moves { assert mark_of_words(root, m.from)? == m.left }
+        // One is from the sample.
+        assert std.sys.Fs.list(std.path.join(root, ".trash"))?.len() == 1
+    }
+}
+
+test "photos that 1.x could read and Phos cannot are found" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for (dir, file) in [("a", "one.TIFF"), ("a", "two.jpg"), ("a", ".three.bmp"), ("b", "four.avif"), (".c", "five.bmp")] { put_file(std.path.join(t.path(), dir), file, "x")? }
+        let lib = with_unread(t.path(), scan(t.path(), phos.Library {})?)
+        let found: Vec<phos.Photo> = []
+        for c in lib.categories { for p in c.photos { if is_unread(p.file) { found.push(p.clone()) } } }
+        assert found.len() == 2 && found[0].id == "a/one.TIFF" && found[1].id == "b/four.avif" && found[1].category == "b"
+        assert found[0].source_bytes == 1 && found[0].source_mtime > 0 && lib.categories[0].photos.len() == 2
+    }
+}
+
+test "a photo that cannot leave stays with its words" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let before = meta_text(root, "wedding")?
+        // Something took the name between the plan and the move.
+        let m = planned(root, "wedding/sample-01.jpg", place_in(root, "wedding/sample-01.jpg", "golden_hour", nothing())?, "")?
+        put_file(std.path.join(root, "golden_hour"), "sample-01.jpg", "a stranger")?
+        let r: Result<(), phos.Trouble> = try begin(root, m, "")
+        assert r is .Err(_) && recover(root, m) is .Undone(.None)
+        assert std.sys.Fs.read_text(std.path.join(root, "golden_hour/sample-01.jpg"))? == "a stranger"
+        assert std.sys.Fs.read_text(std.path.join(root, "wedding/sample-01.jpg"))? == "photo sample-01.jpg"
+        assert meta_text(root, "wedding")? == before
+        assert (std.sys.Fs.read_text(std.path.join(root, "golden_hour/_meta.yaml")) ?? "") == ""
+    }
+}
+
+test "add_photo refuses what is not a photo" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        sample(t.path())?
+        for (name, bytes) in [("a.svg", "<svg onload=alert(1)>"), ("a.jpg", "<svg onload=alert(1)>"), ("a.jpg", "")] {
+            let r: Result<str, phos.Trouble> = try add_photo(t.path(), "wedding", name, bytes, nothing())
+            assert r is .Err(e) && e.status == 415
+        }
+        let r: Result<str, phos.Trouble> = try add_photo(t.path(), "nowhere", "a.jpg", JPEG, nothing())
+        assert r is .Err(e) && e.status == 404
+    }
+}
+
+test "file names are safe and still say what they said" {
+    assert file_name("IMG_1234.JPG") == "IMG_1234.JPG"
+    assert file_name("Zoë & Tom #1.jpg") == "Zoë - Tom -1.jpg"
+    assert file_name(".jpg") == "photo.jpg"
+    assert file_name("...") == "photo"
+    assert file_name("a\u{0}b\u{202e}gpj.jpg") == "abgpj.jpg"
+    assert file_name("..\\..\\x.png") == "x.png"
+    let long = file_name("${std.text.repeat("é", 300)}.webp")
+    assert long.len() <= NAME_LIMIT && long.ends_with("é.webp")
+}
+
+test "slugs from names" {
+    assert slugify("Golden Hour — Paris!") == "golden-hour-paris"
+    assert slugify("  --Été à l'Île--  ") == "ete-a-lile"
+    assert slugify("Łódź Ñandú Straße Øre Æther") == "lodz-nandu-strasse-ore-aether"
+    assert slugify("e\u{301}te\u{301}") == slugify("été")
+    assert slugify("ÿ × ÷ Ÿ") == "y-y"
+    assert slugify("東京 🎞") == ""
+    assert slugify("") == ""
+    assert slugify("a_b.c") == "a-b-c"
+    assert slugify(std.text.repeat("ab ", 100)).len() <= NAME_LIMIT + 1
+}
+
+test "focus values in every spelling" {
+    assert parse_focus("50% 30%") is .Some(f) && f.0 == 50.0 && f.1 == 30.0
+    assert parse_focus("40") is .Some(f) && f.0 == 40.0 && f.1 == 50.0
+    assert parse_focus("Top  left") is .Some(f) && f.0 == 0.0 && f.1 == 0.0
+    assert parse_focus("120% 0%") is .None
+    assert parse_focus("nan") is .None
+    assert parse_focus("left 20%") is .None
+    assert parse_focus("") is .None
+}
+
+test "entries that are not what Phos writes stay as they are" {
+    let text = "photos:\n  a.jpg: Just a title\n  b.jpg:\n    - 1\n    - x: 2\n  c.jpg:\n"
+    let .Tree(meta) = parse_meta(text) else { fail NotFound {} }
+    for f in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] { put_photo(mut meta, f, PhotoWords { title: .Some(""), priority: .Some(0), focus: .Some(.Found) }) }
+    assert emit(meta) == "photos:\n  a.jpg: Just a title\n  b.jpg:\n    - 1\n    -\n      x: 2\n  c.jpg:\n"
+    assert parse_meta(emit(meta)) is .Tree(again) && emit(again) == emit(meta)
+}
+
+test "a list where Phos keeps its words is kept aside" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_file(std.path.join(root, "a"), "one.jpg", "1")?
+        put_file(std.path.join(root, "a"), "_meta.yaml", "name: Mine\nphotos:\n  - one.jpg\n")?
+        edit_photo(root, "a/one.jpg", PhotoWords { title: .Some("One") })?
+        assert files(std.path.join(root, "a"))? == "_meta.damaged-1.yaml _meta.yaml one.jpg"
+        assert meta_text(root, "a")? == "name: Mine\nphotos:\n  one.jpg:\n    title: One\n"
+    }
+}
+
+test "something else under the name of a photo is kept aside, and goes along to the trash" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        for file in ["one.jpg", "two.jpg", "three.jpg"] { put_file(std.path.join(root, "a"), file, file)? }
+        let was = "photos:\n  one.jpg: A line of text\n  two.jpg:\n    - x\n    - y\n  three.jpg:\n"
+        put_file(std.path.join(root, "a"), "_meta.yaml", was)?
+        edit_photo(root, "a/one.jpg", PhotoWords { title: .Some("One") })?
+        assert std.sys.Fs.read_text(std.path.join(root, "a/_meta.damaged-1.yaml"))? == was
+        assert meta_text(root, "a")? == "photos:\n  one.jpg:\n    title: One\n  two.jpg:\n    - x\n    - y\n  three.jpg:\n"
+        // Nothing gets lost by this one.
+        edit_photo(root, "a/three.jpg", PhotoWords { title: .Some("Three") })?
+        edit_photo(root, "a/one.jpg", PhotoWords { title: .Some("") })?
+        assert !std.sys.Fs.exists(std.path.join(root, "a/_meta.damaged-2.yaml"))?
+        let bin = std.path.join(root, relocate(root, "a/two.jpg", "")?)
+        assert std.sys.Fs.read_text(std.path.join(split_path(bin).0, "_meta.yaml"))? == "photos:\n  two.jpg:\n    - x\n    - y\n"
+    }
+}
+
+test "a photo is not replaced when nobody can read its words" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        put_file(std.path.join(root, "wedding"), "_meta.yaml", "photos: [\n")?
+        let temp = put_aside(root, JPEG)?
+        let r: Result<(), phos.Trouble> = try swap_file(root, "wedding/sample-01.jpg", temp, place_in_trash(root, "wedding/sample-01.jpg", false)?)
+        assert r is .Err(e) && e.status == 422
+        assert std.sys.Fs.read_text(std.path.join(root, "wedding/sample-01.jpg"))? == "photo sample-01.jpg" && meta_text(root, "wedding")? == "photos: [\n"
+        // One is from the sample.
+        assert std.sys.Fs.list(std.path.join(root, TRASH))?.len() == 1
+    }
+}
+
+test "a cover that is away keeps its name and its crop" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_file(std.path.join(root, "cars"), "a.jpg", "a")?
+        put_file(std.path.join(root, "cars"), "_meta.yaml", "cover: main.jpg\ncover_focus: 20% 30%\n")?
+        let before = scan(root, phos.Library {})?.categories[0].clone()
+        assert before.cover == "" && !before.photos[0].focus_own
+        assert add_photo(root, "cars", "main.jpg", JPEG, nothing())? == "cars/main-2.jpg"
+        edit_photo(root, "cars/a.jpg", PhotoWords { title: .Some("A") })?
+        put_file(std.path.join(root, "cars"), "main.jpg", "the cover")?
+        let c = scan(root, phos.Library {})?.categories[0].clone()
+        assert c.cover == "cars/main.jpg"
+        for p in c.photos { assert p.focus_own == (p.file == "main.jpg") && (!p.focus_own || (p.focus_x == 20.0 && p.focus_y == 30.0)) }
+    }
+}
+
+test "a _meta.yaml that Phos may not read is not replaced" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_file(std.path.join(root, "a"), "real.yaml", "name: Kept")?
+        std.sys.Fs.symlink("real.yaml", std.path.join(root, "a/_meta.yaml"))?
+        assert scan(root, phos.Library {})?.categories[0].name == "A"
+        let r: Result<Words, phos.Trouble> = try edit_category(root, "a", CategoryWords { name: .Some("New") })
+        assert r is .Err(e) && e.message.contains("_meta.yaml")
+        assert std.sys.Fs.read_text(std.path.join(root, "a/real.yaml"))? == "name: Kept"
+        assert files(std.path.join(root, "a"))? == "_meta.yaml real.yaml"
+    }
+}
+
+test "words survive a rescan while _meta.yaml cannot be read" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        sample(root)?
+        let dir = std.path.join(root, "wedding")
+        let known = scan(root, phos.Library {})?
+        // Phos follows no link here, so this file is there but cannot be read.
+        std.sys.Fs.rename(std.path.join(dir, "_meta.yaml"), std.path.join(dir, "aside.yaml"))?
+        std.sys.Fs.symlink("aside.yaml", std.path.join(dir, "_meta.yaml"))?
+        let during = scan(root, known)?
+        assert std.json.encode(during) == std.json.encode(known)
+        // Readable again: an edit must find every word where it was.
+        std.sys.Fs.remove(std.path.join(dir, "_meta.yaml"))?
+        std.sys.Fs.rename(std.path.join(dir, "aside.yaml"), std.path.join(dir, "_meta.yaml"))?
+        let before = meta_text(root, "wedding")?
+        edit_photo(root, "wedding/sample-02.JPG", PhotoWords { title: .Some("") })?
+        assert std.json.encode(scan(root, during)?) == std.json.encode(known)
+        assert before.contains("Outdoor Ceremony") && meta_text(root, "wedding")?.contains("Outdoor Ceremony")
+    }
+}
+
+test "a tag says how a value is meant, and stays" {
+    let same = """
+        --- !gallery
+        usage: !!int "0034"
+        plain: !!int 0034
+        active: !!bool "true"
+        credit: !creator Ada
+        quoted: !creator "Ada: Berlin"
+        nothing: !creator
+        none: !!null ""
+        !creator Ada: !!float 1
+        "": !x ""
+        far: !<tag:example.com,2026:a!b> 1
+        odd: !caf%c3%a9%21 1
+        photos: !album
+          a.jpg: !print
+            size: !cm
+              - !!int "30"
+              - !!int "40"
+              - !cm []
+              - !cm
+              -
+                !k k: v
+          b.jpg: !print {}
+        """
+    let .Tree(meta) = parse_meta(same) else { fail NotFound {} }
+    assert emit(meta) == "$same\n"
+    // However the file spelled it.
+    let spelled = "%TAG !e! tag:example.com,2026:\n%TAG !! tag:example.com,2026:own/\n---\na: !e!creator Ada\nb: !!int 1\nc: !<tag:yaml.org,2002:int> 1\nd: !<!creator> {x: ! 1, y: !<tag:yaml.org,2002:str> 2, ! z: ! [1]}\ne: &e !x 1\nf: *e\n"
+    let .Tree(other) = parse_meta(spelled) else { fail NotFound {} }
+    let want = "a: !<tag:example.com,2026:creator> Ada\nb: !<tag:example.com,2026:own/int> 1\nc: !!int 1\nd: !creator\n  x: \"1\"\n  y: \"2\"\n  \"z\":\n    - 1\ne: !x 1\nf: !x 1\n"
+    assert emit(other) == want
+    assert parse_meta(emit(other)) is .Tree(again) && emit(again) == want
+}
+
+test "a tag with nothing behind it waits for the first words" {
+    let .Tree(meta) = parse_meta("--- !gallery\nphotos: !album\n") else { fail NotFound {} }
+    put_photo(mut meta, "a.jpg", PhotoWords { title: .Some("A") })
+    assert emit(meta) == "--- !gallery\nphotos: !album\n  a.jpg:\n    title: A\n"
+    let .Tree(entry) = parse_meta("photos:\n  a.jpg: !print\n  b.jpg: !print {}\n") else { fail NotFound {} }
+    put_photo(mut entry, "a.jpg", PhotoWords { title: .Some("A") })
+    put_photo(mut entry, "b.jpg", PhotoWords { title: .Some("") })
+    assert emit(entry) == "photos:\n  a.jpg: !print\n    title: A\n  b.jpg: !print {}\n"
+    // Without any words the file is still one that Phos can read.
+    cut(mut meta, "photos")
+    assert emit(meta) == "--- !gallery {}\n"
+    assert parse_meta(emit(meta)) is .Tree(again) && emit(again) == emit(meta)
+}
+
+test "an edit leaves the tags of everything else alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("phos-library")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        put_file(std.path.join(root, "a"), "one.jpg", "1")?
+        put_file(std.path.join(root, "a"), "_meta.yaml", "usage: !!int \"0034\"\nactive: !!bool \"true\"\ncredit: !creator Ada\norder: !!int \"7\"\nname: !!null \"\"\nphotos:\n  one.jpg: !print\n    title: !creator By hand\n    hero_priority: !!int \"5\"\n")?
+        let c = scan(root, phos.Library {})?.categories[0].clone()
+        assert c.order == 7.0 && c.name == "A" && c.photos[0].title == "By hand" && c.photos[0].priority == 5
+        // A value that is set anew is what the owner typed, and no longer what the tag said about the old one.
+        edit_photo(root, "a/one.jpg", PhotoWords { description: .Some("New"), priority: .Some(6) })?
+        assert meta_text(root, "a")? == "usage: !!int \"0034\"\nactive: !!bool \"true\"\ncredit: !creator Ada\norder: !!int \"7\"\nname: !!null \"\"\nphotos:\n  one.jpg: !print\n    title: !creator By hand\n    hero_priority: 6\n    description: New\n"
+        // They go where the photo goes.
+        put_file(std.path.join(root, "b"), "two.jpg", "2")?
+        assert relocate(root, "a/one.jpg", "b")? == "b/one.jpg"
+        assert meta_text(root, "b")? == "photos:\n  one.jpg: !print\n    title: !creator By hand\n    hero_priority: 6\n    description: New\n"
+    }
+}

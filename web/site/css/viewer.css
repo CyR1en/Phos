@@ -1,0 +1,64 @@
+/* The darkroom. viewer.js moves things with transforms; this file says where they rest. */
+.viewer{position:fixed;inset:0;width:100%;max-width:none;height:100dvh;max-height:none;margin:0;padding:0;border:0;overflow:clip;background:none;color:var(--ink);outline:0;overscroll-behavior:contain;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;--edge:clamp(.75rem,1.6vw,1.75rem)}
+.viewer:focus-visible{border-radius:0}
+.viewer::backdrop{background:none}
+.viewer__room,.viewer__room i,.viewer__stage{position:absolute;inset:0}
+.viewer__room{background:#000}
+/* the photo lights the room it hangs in */
+.viewer__room i{opacity:0;transition:opacity .7s;background:radial-gradient(ellipse 85% 85% at 50% 46%,color-mix(in oklab,var(--tone) 44%,#000),color-mix(in oklab,var(--tone) 19%,#000) 58%,color-mix(in oklab,var(--tone) 8%,#000))}
+.viewer__stage{touch-action:none;cursor:zoom-in}
+.is-zoomed .viewer__stage{cursor:zoom-out}
+.is-moving .viewer__stage{cursor:grabbing}
+.viewer__box{position:absolute;inset:var(--edge) 5.5rem 6.75rem;pointer-events:none}
+.viewer__track,.viewer__slide{position:absolute;left:0;top:0;width:0;height:0}
+.viewer__photo{position:relative;transform-origin:0 0;background-size:100% 100%}
+.is-moving .viewer__photo,.is-moving .viewer__track{will-change:transform}
+.viewer__photo img{position:absolute;inset:0;width:100%;height:100%;background:none;pointer-events:none}
+
+.viewer__knob{position:absolute;z-index:2;display:grid;place-items:center;width:3rem;height:3rem;-webkit-tap-highlight-color:transparent}
+.viewer__knob svg{position:relative;z-index:2;width:1.5rem;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.viewer__knob:disabled{visibility:hidden}
+.viewer__knob:active{scale:.94}
+.viewer__knob:focus-visible{outline-offset:3px;border-radius:99px}
+.viewer__close{top:max(var(--edge),env(safe-area-inset-top));right:max(var(--edge),env(safe-area-inset-right))}
+.viewer__prev,.viewer__next{top:calc(50% - 4.5rem)}
+.viewer__prev{left:var(--edge)}
+.viewer__next{right:var(--edge)}
+.viewer__place{position:absolute;z-index:2;top:max(var(--edge),env(safe-area-inset-top));left:max(var(--edge),env(safe-area-inset-left));line-height:3rem;pointer-events:none}
+
+.viewer__foot{position:absolute;z-index:2;inset:auto 0 0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,min(36rem,42vw)) minmax(0,1fr);gap:1.5rem;align-items:center;min-height:6.75rem;padding:.75rem max(var(--edge),env(safe-area-inset-right)) max(.75rem,env(safe-area-inset-bottom)) max(var(--edge),env(safe-area-inset-left));pointer-events:none}
+.viewer__words{grid-column:1;max-height:5.25rem;overflow-y:auto;scrollbar-width:none;pointer-events:auto;user-select:text;-webkit-user-select:text}
+.viewer__title{font-size:1.0625rem;font-weight:500;letter-spacing:-.01em;line-height:1.3}
+.viewer__text{font-size:var(--step-small);line-height:1.42;color:var(--ink-2)}
+.viewer__marks{grid-column:3;justify-self:end;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.15rem 1.1rem;color:var(--ink-2)}
+.viewer__strip{grid-column:2;position:relative;height:3.5rem;overflow:clip;touch-action:none;pointer-events:auto;cursor:ew-resize;-webkit-mask:linear-gradient(90deg,transparent,#000 14% 86%,transparent);mask:linear-gradient(90deg,transparent,#000 14% 86%,transparent)}
+.viewer__strip:focus-visible{outline-offset:2px}
+.viewer__cells{position:absolute;left:50%;top:0;height:100%}
+.viewer__cell{position:absolute;top:.375rem;width:32px;height:2.75rem;max-width:none;opacity:.5;transition:opacity .2s,transform .3s var(--ease-out);pointer-events:none}
+.viewer__cell.is-now{opacity:1;transform:scale(1.14);z-index:1}
+
+.viewer__knob,.viewer__place,.viewer__foot{transition:opacity .35s,scale .4s var(--spring)}
+.is-idle :is(.viewer__knob,.viewer__place,.viewer__foot),.is-closing :is(.viewer__knob,.viewer__place,.viewer__foot),.is-opening :is(.viewer__knob,.viewer__place,.viewer__foot){opacity:0}
+.is-idle .viewer__stage{cursor:none}
+.is-closing :is(.viewer__knob,.viewer__place,.viewer__foot){transition-duration:.12s}
+.is-zoomed :is(.viewer__foot,.viewer__place){opacity:0}
+.is-zoomed .viewer__foot *{pointer-events:none}
+.is-single :is(.viewer__strip,.viewer__prev,.viewer__next){display:none}
+
+@media (max-width:760px),(pointer:coarse) and (max-width:1000px) and (orientation:portrait){
+  .viewer__box{inset:calc(4.25rem + env(safe-area-inset-top)) 0 calc(9.5rem + env(safe-area-inset-bottom))}
+  .viewer__foot{grid-template-columns:minmax(0,1fr);gap:.5rem;align-items:end;min-height:0;padding:3rem var(--gutter) max(.75rem,env(safe-area-inset-bottom));background:linear-gradient(to top,rgb(0 0 0/.8) 55%,rgb(0 0 0/.62) calc(100% - 3rem),transparent)}
+  .viewer__words,.viewer__marks,.viewer__strip{grid-column:1}
+  .viewer__words{max-height:7rem}
+  .viewer__marks{order:1;justify-self:start;justify-content:flex-start}
+  .viewer__strip{order:2;margin-inline:calc(var(--gutter)*-1)}
+  .viewer__place{left:var(--gutter)}
+}
+@media (max-width:760px),(pointer:coarse){.viewer__prev,.viewer__next{clip-path:inset(50%);width:1px;height:1px;overflow:hidden}.viewer__prev:focus-visible,.viewer__next:focus-visible{clip-path:none;width:3rem;height:3rem}}
+/* a phone on its side: the photo gets everything */
+@media (max-height:480px){
+  .viewer__box{inset:.5rem 4.25rem}
+  .viewer__foot{min-height:0;grid-template-columns:minmax(0,1fr) auto;align-items:end;padding-top:2.5rem;background:linear-gradient(to top,rgb(0 0 0/.74) 40%,rgb(0 0 0/.55) calc(100% - 2.5rem),transparent)}
+  .viewer__strip{display:none}
+  .viewer__marks{grid-column:2}
+}

@@ -1,0 +1,418 @@
+namespace phos
+
+// The documents Phos stores and serves.
+//
+// `Site` is everything the owner edits and publishes. `Library` describes the photographs on
+// disk. `Settings` holds private values that never reach a page. All three are JSON, and every
+// field has a default, so a document written by an older version still loads.
+
+// ---------------------------------------------------------------------------
+// Site
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct Site {
+    pub version: u64 = 1
+    /// The last entry of `moves.json` that the photo ids in this document take into account. See
+    /// `phos.moves`.
+    pub moved: i64 = 0
+    /// The id of the version this was published as. Empty for a site that never was.
+    pub published: str = ""
+    pub identity: Identity = Identity {}
+    pub look: Look = Look {}
+    pub home: Home = Home {}
+    pub galleries_page: Heading = Heading { heading: "Galleries" }
+    pub about: About = About {}
+    pub contact: Contact = Contact {}
+    pub not_found: NotFound = NotFound {}
+    pub galleries: Vec<Gallery> = []
+    pub social: Vec<Social> = []
+}
+
+@derive(std.Json)
+pub struct Identity {
+    /// The wordmark, and the end of every page title.
+    pub name: str = "Phos"
+    /// What stands at the top and at the end of every page: `both`, `logo` or `name`. The logo is the
+    /// owner's own file, or the mark of Phos.
+    pub sign: str = "both"
+    /// How the owner's logo is shown: `auto`, where Phos decides whether its shape in the colour of the text
+    /// is enough, or `original`, always in its own colours.
+    pub logo_look: str = "auto"
+    pub description: str = ""
+    /// A BCP 47 tag for `<html lang>`.
+    pub language: str = "en"
+    /// Photo id used when a page has no image of its own to share.
+    pub share_photo: str = ""
+}
+
+/// How the site looks. Values are closed sets checked by `Look.clean`.
+@derive(std.Json)
+pub struct Look {
+    /// `auto`, `dark` or `light`.
+    pub mode: str = "auto"
+    /// `phos`, `nord`, `noir`, `slate`, `rose-pine`, `everforest`, `solarized` or `bone`.
+    pub palette: str = "phos"
+    /// `clear`, `frosted` or `solid`.
+    pub glass: str = "clear"
+    /// `flared`, `plain` or `volume`: three voices of the one typeface.
+    pub letterforms: str = "flared"
+    /// `full`, `calm` or `still`.
+    pub motion: str = "full"
+}
+
+/// The words and sharing details of one page.
+@derive(std.Json)
+pub struct Seo {
+    pub title: str = ""
+    pub description: str = ""
+    pub photo: str = ""
+}
+
+@derive(std.Json)
+pub struct Heading {
+    pub heading: str = ""
+    pub text: str = ""
+    pub seo: Seo = Seo {}
+}
+
+@derive(std.Json)
+pub struct Social {
+    /// Stays, wherever the link stands and whatever it says. Unique within the list, and never shown. See
+    /// `phos.store.tidied`, which gives one to every link, quote and layer that has none.
+    pub id: str = ""
+    pub platform: str = ""
+    pub url: str = ""
+}
+
+// -- Home --------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct Home {
+    pub seo: Seo = Seo {}
+    pub hero: Hero = Hero {}
+    /// What follows the hero, in order. See `Section`.
+    pub sections: Vec<Section> = []
+    pub intro: str = ""
+    pub scenes: Vec<Scene> = []
+    pub work: Work = Work {}
+    pub collections: Collections = Collections {}
+    pub services: Heading = Heading { heading: "Services" }
+    pub words: Words = Words {}
+    pub invite: Invite = Invite {}
+}
+
+/// One block of the home page. `kind` is `intro`, `scene`, `work`, `collections`, `services`,
+/// `words` or `invite`. Every kind but `scene` appears at most once and has `id` equal to
+/// `kind`. A `scene` section shows the `Scene` with the same `id`.
+@derive(std.Json)
+pub struct Section {
+    pub id: str = ""
+    pub kind: str = ""
+    pub enabled: bool = true
+}
+
+@derive(std.Json)
+pub struct Hero {
+    pub heading: str = "Light through the lens"
+    pub text: str = ""
+    pub primary: str = "View galleries"
+    pub secondary: str = "Get in touch"
+    /// Photo ids. The first one fills the screen. Up to five more hang around it once the visitor
+    /// has stepped back. Whatever is missing is chosen from the library.
+    pub photos: Vec<str> = []
+    /// `step-back` leaves the photo as one print among others while scrolling, `still` just scrolls.
+    pub effect: str = "step-back"
+    /// 0 leaves the photo alone, 1 dims it most, so that text stays readable.
+    pub dim: f64 = 0.35
+}
+
+/// A scroll-driven collage that the visitor flies through. Phones and larger screens have their
+/// own arrangement, so each can be composed on its own.
+@derive(std.Json)
+pub struct Scene {
+    pub id: str = ""
+    /// The editor's name for the scene. Never shown to visitors.
+    pub name: str = "Scene"
+    pub caption: str = ""
+    pub text: str = ""
+    /// `dramatic`, `balanced` or `subtle`.
+    pub intensity: str = "dramatic"
+    /// `short`, `standard` or `long`.
+    pub length: str = "standard"
+    /// `stars`, `vignette` or `none`.
+    pub atmosphere: str = "stars"
+    pub mobile: Vec<Layer> = []
+    pub desktop: Vec<Layer> = []
+}
+
+/// One photo in a scene. `x` and `y` place its centre relative to the centre of the stage, `w`
+/// and `h` are its size; all four are percentages of the stage (vw and vh in the 1.x site).
+/// `z` is depth: higher is closer to the visitor, moves faster and sits on top.
+@derive(std.Json)
+pub struct Layer {
+    /// Unique within one arrangement, see `Social`.
+    pub id: str = ""
+    pub photo: str = ""
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub w: f64 = 30.0
+    pub h: f64 = 30.0
+    pub z: f64 = 10.0
+    /// Corner radius in px.
+    pub radius: f64 = 0.0
+    /// Focal point in percent, and zoom from 1.
+    pub crop_x: f64 = 50.0
+    pub crop_y: f64 = 50.0
+    pub crop_zoom: f64 = 1.0
+    pub hidden: bool = false
+}
+
+@derive(std.Json)
+pub struct Work {
+    pub heading: str = "Selected work"
+    pub text: str = ""
+    /// Photo ids. Empty means a mix chosen from every category.
+    pub photos: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct Collections {
+    pub heading: str = "Collections"
+    /// Empty means every category, in library order.
+    pub items: Vec<CollectionItem> = []
+}
+
+/// `kind` is `category` or `gallery`. Empty `title` and `text` fall back to the source.
+@derive(std.Json)
+pub struct CollectionItem {
+    pub kind: str = "category"
+    pub slug: str = ""
+    pub title: str = ""
+    pub text: str = ""
+}
+
+@derive(std.Json)
+pub struct Words {
+    pub heading: str = ""
+    pub items: Vec<Quote> = []
+}
+
+@derive(std.Json)
+pub struct Quote {
+    /// See `Social`.
+    pub id: str = ""
+    pub quote: str = ""
+    pub author: str = ""
+    pub role: str = ""
+    /// Photo id shown next to it. Empty means one that fits: from the category `role` mentions, or from that of the first screen.
+    pub photo: str = ""
+}
+
+@derive(std.Json)
+pub struct Invite {
+    pub heading: str = "Let's work together"
+    pub text: str = ""
+    pub button: str = "Get in touch"
+    /// Photo id that the light crosses. Empty means the last hero photo.
+    pub photo: str = ""
+}
+
+// -- Other pages -------------------------------------------------------------
+
+@derive(std.Json)
+pub struct About {
+    pub name: str = ""
+    pub email: str = ""
+    pub intro: str = ""
+    /// Markdown.
+    pub bio: str = ""
+    pub photo: str = ""
+    pub gear_heading: str = "My gear"
+    pub gear: Vec<str> = []
+    pub invite_heading: str = "Let's work together"
+    pub invite_button: str = "Get in touch"
+    pub seo: Seo = Seo {}
+}
+
+@derive(std.Json)
+pub struct Contact {
+    pub heading: str = "Get in touch"
+    pub text: str = ""
+    pub button: str = "Send message"
+    pub sent: str = "Thanks. Your message has arrived."
+    pub seo: Seo = Seo {}
+}
+
+@derive(std.Json)
+pub struct NotFound {
+    pub heading: str = "Page not found"
+    pub text: str = ""
+    pub button: str = "View galleries"
+}
+
+/// A set of photos picked from any category.
+@derive(std.Json)
+pub struct Gallery {
+    /// Never changes, whatever else about the gallery does, and is never shown. Unique within a document.
+    pub id: str = ""
+    /// Its address, see `phos.store.is_address`.
+    pub slug: str = ""
+    pub name: str = ""
+    pub description: str = ""
+    /// Photo id. Empty means the first photo.
+    pub cover: str = ""
+    /// Unlisted galleries open from their link and appear nowhere else.
+    pub unlisted: bool = false
+    pub photos: Vec<str> = []
+}
+
+// ---------------------------------------------------------------------------
+// Library
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct Library {
+    /// Raised when the way photos are developed changes, so old results are redone.
+    pub recipe: u64 = 0
+    pub categories: Vec<Category> = []
+}
+
+/// A folder of `PHOTOS_PATH`. Its words live in that folder's `_meta.yaml`.
+@derive(std.Json)
+pub struct Category {
+    pub slug: str = ""
+    pub name: str = ""
+    pub description: str = ""
+    /// Photo id. Empty means the first photo.
+    pub cover: str = ""
+    /// Its place among the others. One can be put between two others by hand, such as at 1.5.
+    pub order: f64 = 99.0
+    pub offer_service: bool = false
+    pub photos: Vec<Photo> = []
+}
+
+@derive(std.Json)
+pub struct Photo {
+    /// `category/file.jpg`: how every document refers to a photo.
+    pub id: str = ""
+    pub category: str = ""
+    pub file: str = ""
+    /// Which picture this is, whatever it is called and wherever it lies: made from what is in the file. Until
+    /// somebody has read the file, its length and time stand in for that. See `phos.library.is_print`.
+    pub print: str = ""
+    /// Empty when the owner has not named the photo.
+    pub title: str = ""
+    pub description: str = ""
+    /// Higher appears first when the hero chooses for itself.
+    pub priority: i64 = 0
+    /// Size after the camera's rotation is applied.
+    pub width: u32 = 0
+    pub height: u32 = 0
+    /// Names the developed files: `/p/<key>/<width>.jpg`.
+    pub key: str = ""
+    /// The widths that exist, ascending. The last one is the largest.
+    pub widths: Vec<u32> = []
+    /// How long the file of each width is, to notice one that was cut short. Empty when nobody has measured
+    /// them yet.
+    pub sizes: Vec<u64> = []
+    /// A checksum of each of them, to notice one that is as long but damaged. Empty like `sizes`.
+    pub sums: Vec<u32> = []
+    /// `#rrggbb`: the colour of the light in the photo.
+    pub tone: str = "#808080"
+    /// Up to five `#rrggbb`, from dark to light.
+    pub palette: Vec<str> = []
+    /// Average brightness from 0 to 1: of the whole, of the bottom third where text sits, and of the top left corner where
+    /// the site's name does.
+    pub luma: f64 = 0.5
+    pub luma_bottom: f64 = 0.5
+    pub luma_top: f64 = 0.5
+    /// A `data:` URI of a tiny version, to show while the real one loads.
+    pub blur: str = ""
+    /// Where the eye should land, in percent.
+    pub focus_x: f64 = 50.0
+    pub focus_y: f64 = 50.0
+    /// Whether the owner chose that point. Otherwise it is the one that developing found, `auto_x` and
+    /// `auto_y`, which stay known so that the owner can go back to them.
+    pub focus_own: bool = false
+    pub auto_x: f64 = 50.0
+    pub auto_y: f64 = 50.0
+    pub exposure: Exposure = Exposure {}
+    /// Size and modification time of the source, to notice changes, and when anything at all about it last
+    /// changed, its name and its permissions too. In nanoseconds since 1970, 0 when the system does not say, and
+    /// -1 from a version of Phos that only kept the modification time, in microseconds.
+    pub source_bytes: u64 = 0
+    pub source_mtime: i64 = 0
+    pub source_changed: i64 = -1
+    /// Something about the source changed since `key` was made, so it is still to be compared.
+    pub touched: bool = false
+    /// Why the photo could not be developed, or empty.
+    pub problem: str = ""
+    /// What the owner should know about how it looks, though it was developed. Or empty.
+    pub note: str = ""
+}
+
+/// What the camera recorded. Every field is ready to print and empty when unknown.
+@derive(std.Json)
+pub struct Exposure {
+    pub camera: str = ""
+    pub lens: str = ""
+    /// `85 mm`
+    pub focal: str = ""
+    /// `f/1.8`
+    pub aperture: str = ""
+    /// `1/250 s`
+    pub shutter: str = ""
+    /// `ISO 100`
+    pub iso: str = ""
+    /// `2026-10-24`
+    pub taken: str = ""
+}
+
+// ---------------------------------------------------------------------------
+// Private documents
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct Settings {
+    pub smtp: Smtp = Smtp {}
+}
+
+@derive(std.Json, std.Eq)
+pub struct Smtp {
+    pub host: str = ""
+    pub port: u32 = 587
+    pub user: str = ""
+    pub pass: str = ""
+    pub from: str = ""
+    pub to: str = ""
+}
+
+@derive(std.Json)
+pub struct Message {
+    pub id: str = ""
+    /// Unix seconds.
+    pub at: i64 = 0
+    pub name: str = ""
+    pub email: str = ""
+    pub text: str = ""
+    pub read: bool = false
+    /// `off`, `waiting`, `sent` or `failed`: what happened to the email copy.
+    pub mail: str = "off"
+    /// The Message-ID of that copy, the same however often it is sent. Empty when there is none.
+    pub mail_id: str = ""
+}
+
+/// One published version of the site.
+@derive(std.Json)
+pub struct Version {
+    pub id: str = ""
+    pub at: i64 = 0
+}
+
+/// Why something the owner or a visitor asked for did not happen, in words they can act on.
+pub struct Trouble {
+    /// HTTP status that fits.
+    pub status: u64 = 400
+    pub message: str
+}

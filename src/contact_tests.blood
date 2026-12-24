@@ -1,0 +1,101 @@
+namespace phos.contact
+
+priv fn form(name: str, email: str, message: str) -> Vec<(str, str)> {
+    [("name".clone(), name.clone()), ("email".clone(), email.clone()), ("message".clone(), message.clone())]
+}
+
+priv fn verdict(name: str, email: str, message: str) -> str {
+    try { let _m = read_letter(form(name, email, message))?; "fine" } catch { phos.Trouble { message, .. } => message }
+}
+
+priv fn server() -> phos.Smtp {
+    phos.Smtp { host: "mail.example.com", port: 587, user: "me", pass: "a\"b\\c", from: "site@example.com", to: "me@example.com, you@example.com" }
+}
+
+test "a letter needs a name, an address and words" {
+    assert verdict("Ana", "ana@example.com", "Hello") == "fine"
+    assert verdict(" ", "ana@example.com", "Hello") == "Enter your name."
+    assert verdict("Ana", "", "Hello") == "Enter your email address."
+    assert verdict("Ana", "ana@home", "Hello").starts_with("Check the address")
+    assert verdict("Ana", "a@b@c.de", "Hello").starts_with("Check the address")
+    assert verdict("Ana", "ana@example.com", "\r\n \t") == "Write a message."
+    assert verdict("Ana", "ana@example.com", std.text.repeat("x", 20001)).starts_with("That message is too long")
+}
+
+test "line breaks cannot leave their field" {
+    let m = read_letter(form("Ana\r\nBcc: x@y.zz", "ana@example.com", "One\r\nTwo\u{0}"))?
+    assert m.name == "Ana  Bcc: x@y.zz"
+    assert m.text == "One\nTwo"
+}
+
+test "a mail has only the headers we wrote" {
+    let m = phos.Message { name: "Zoë \"Z\"\r\nBcc: evil@example.com", email: "ana@example.com>\r\nBcc: evil@example.com", text: ".\r\nQUIT" }
+    let mail = compose(server(), m, "abc", std.time.Timestamp { ns: 1766500000000000000 })
+    let head = mail.split("\r\n\r\n").get_cloned(0) ?? ""
+    assert !mail.contains("Bcc")
+    assert !head.contains("Reply-To")
+    assert head.contains("From: =?UTF-8?B?")
+    assert head.contains("\r\nDate: Tue, 23 Dec 2025 14:26:40 +0000\r\n")
+    assert head.contains("\r\nMessage-ID: <abc@example.com>\r\n")
+    assert head.contains("To: me@example.com, you@example.com\r\n")
+}
+
+test "a letter has one name, however often it is sent" {
+    let now = std.time.Timestamp { ns: 1766500000000000000 }
+    let m = phos.Message { id: "a1b2", name: "Ana", email: "ana@example.com", text: "Hello", mail_id: mail_id("a1b2", "site@example.com") }
+    for (from, token) in [("site@example.com", "x"), ("site@example.com", "y"), ("other@example.org", "z")] {
+        assert compose(phos.Smtp { from: from.clone(), ..server() }, m, token, now).contains("\r\nMessage-ID: <a1b2@example.com>\r\n")
+    }
+    // A name that could break out of its line is not used.
+    let odd = phos.Message { mail_id: "a@b.cc>\r\nBcc: x@y.zz", ..m }
+    assert compose(server(), odd, "a1b2", now).contains("\r\nMessage-ID: <a1b2@example.com>\r\n")
+}
+
+test "curl's config quotes what the owner typed" {
+    let c = curl_config(server(), "/tmp/a b")
+    assert c.contains("url = \"smtp://mail.example.com:587/example.com\"\nssl-reqd\n")
+    assert c.contains("user = \"me:a\\\"b\\\\c\"\n")
+    assert c.contains("mail-rcpt = \"you@example.com\"\n")
+    assert c.contains("upload-file = \"/tmp/a b\"\n")
+    let open = curl_config(phos.Smtp { port: 465, user: "", ..server() }, "x")
+    assert open.contains("smtps://") && !open.contains("user =")
+}
+
+test "mail settings are checked" {
+    assert settings_problem(phos.Smtp {}) is .None
+    assert settings_problem(server()) is .None
+    assert settings_problem(phos.Smtp { host: "a b", ..server() }) is .Some(_)
+    assert settings_problem(phos.Smtp { host: "x\"\nurl=evil", ..server() }) is .Some(_)
+    assert settings_problem(phos.Smtp { port: 70000, ..server() }) is .Some(_)
+    assert settings_problem(phos.Smtp { from: "me", ..server() }) is .Some(_)
+    assert settings_problem(phos.Smtp { to: "a@b.cc, nope", ..server() }) is .Some(_)
+    assert settings_problem(phos.Smtp { pass: "a\nb", ..server() }) is .Some(_)
+}
+
+test "too many letters are held back" {
+    let p = Pace {}
+    for i in 0..5 { assert p.allows("10.0.0.1", 1000 + i.to_i64()) }
+    assert !p.allows("10.0.0.1", 1010)
+    for i in 0..5 { assert p.allows("", 1010 + i.to_i64()) }
+    assert !p.allows("", 1015)
+    assert p.allows("", 1200)
+    assert p.allows("10.0.0.1", 1700)
+}
+
+test "a full inbox takes no more, and nothing leaves by itself" {
+    let few: Vec<phos.Message> = [phos.Message { id: "a", text: "Hello", read: true }]
+    assert !is_full(few) && !is_full([])
+    let many: Vec<phos.Message> = []
+    for _ in 0..MAX_MESSAGES { many.push(phos.Message { read: true }) }
+    assert is_full(many)
+    let _last = many.pop()?
+    assert !is_full(many)
+    let long: Vec<phos.Message> = []
+    for _ in 0..4u64 { long.push(phos.Message { text: std.text.repeat("x", MAX_TEXT / 4) }) }
+    assert is_full(long)
+}
+
+test "copies that were not sent yet are sent after a restart, oldest first" {
+    let list: Vec<phos.Message> = [phos.Message { id: "new", mail: "waiting" }, phos.Message { id: "b", mail: "sent" }, phos.Message { id: "old", mail: "waiting" }, phos.Message { id: "d", mail: "failed" }, phos.Message { id: "e" }]
+    assert unsent(list) == ["old", "new"]
+}

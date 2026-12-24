@@ -1,0 +1,246 @@
+namespace phos.server
+
+// The part of the server that answers on the network thread. Everything here comes from memory
+// and must stay quick; whatever touches a disk or takes time is a `Worker` route, see `back`.
+
+pub const R_VISIT: u32 = 1
+pub const R_PHOTO: u32 = 2
+pub const R_READ: u32 = 3
+pub const R_POST: u32 = 4
+pub const R_PUT: u32 = 5
+pub const R_PATCH: u32 = 6
+pub const R_DELETE: u32 = 7
+pub const R_UPLOAD: u32 = 8
+pub const R_CONTACT: u32 = 9
+pub const R_LOGIN: u32 = 10
+priv const R_OTHER: u32 = 11
+
+pub const MAX_UPLOAD: u64 = 104857600
+priv const MAX_DOCUMENT: u64 = 8388608
+priv const MAX_LETTER: u64 = 65536
+priv const MAX_LOGIN: u64 = 4096
+
+pub layer Front(app: App): http.Exchange needs { std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let none = http.BodyPlan.Discard
+        b.add_with_plan(.Get, "/", R_VISIT, none)?
+        b.add_with_plan(.Get, "/*path", R_VISIT + 100, none)?
+        b.add_with_plan(.Get, "/p/{key}/{file}", R_PHOTO, .Worker { max_bytes: .Some(0) })?
+        b.add_with_plan(.Get, "/api/*path", R_READ, .Worker { max_bytes: .Some(0) })?
+        // The only API request a stranger may send a body with, so it gets a small one of its own.
+        b.add_with_plan(.Post, "/api/login", R_LOGIN, .Worker { max_bytes: .Some(MAX_LOGIN) })?
+        b.add_with_plan(.Post, "/api/*path", R_POST, .Worker { max_bytes: .Some(MAX_DOCUMENT) })?
+        b.add_with_plan(.Put, "/api/*path", R_PUT, .Worker { max_bytes: .Some(MAX_DOCUMENT) })?
+        b.add_with_plan(.Patch, "/api/*path", R_PATCH, .Worker { max_bytes: .Some(MAX_DOCUMENT) })?
+        b.add_with_plan(.Delete, "/api/*path", R_DELETE, .Worker { max_bytes: .Some(0) })?
+        b.add_with_plan(.Put, "/api/photos/{category}/{file}", R_UPLOAD, .Worker { max_bytes: .Some(MAX_UPLOAD) })?
+        b.add_with_plan(.Patch, "/api/photos/{category}/{file}", R_PATCH + 100, .Worker { max_bytes: .Some(MAX_DOCUMENT) })?
+        b.add_with_plan(.Delete, "/api/photos/{category}/{file}", R_DELETE + 100, .Worker { max_bytes: .Some(0) })?
+        // A path with a POST route no longer reaches `/*path`, so its page needs a route too.
+        b.add_with_plan(.Get, "/contact", R_VISIT + 200, none)?
+        b.add_with_plan(.Get, "/contact/", R_VISIT + 300, none)?
+        b.add_with_plan(.Post, "/contact", R_CONTACT, .Worker { max_bytes: .Some(MAX_LETTER) })?
+        b.add_with_plan(.Post, "/contact/", R_CONTACT + 100, .Worker { max_bytes: .Some(MAX_LETTER) })?
+        b.add_with_plan(.Post, "/*path", R_OTHER, none)?
+        b.add_with_plan(.Put, "/*path", R_OTHER + 100, none)?
+        b.add_with_plan(.Patch, "/*path", R_OTHER + 200, none)?
+        b.add_with_plan(.Delete, "/*path", R_OTHER + 300, none)?
+    }
+
+    // Strangers are turned away before their upload is read.
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        match meta.route_id {
+            R_LOGIN | R_POST | R_PUT | R_PATCH | R_DELETE | R_UPLOAD | 106 | 107 => {
+                // By route and not by path, or another spelling of `/api/login` would let a
+                // stranger send as much as the owner may.
+                if phos.api.gate(app, req, meta.route_id == R_LOGIN) is .Some(no) { return .Reply(no) }
+                .Proceed
+            }
+            std.u32.MAX => {
+                // Nothing matched: whatever body follows is not worth reading.
+                if req.method() is .Get | .Head { return .Proceed }
+                .Reply(plain(if meta.match_status >= 400 { meta.match_status } else { 404 }, "There is nothing here."))
+            }
+            _ => .Proceed
+        }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id % 100 == R_VISIT && meta.route_id < 400 { return .Reply(visit(app, req)) }
+        if meta.route_id == std.u32.MAX {
+            if meta.match_status == 405 { return .Reply(plain(405, "That is not possible here.").with_header("Allow", req.allow)) }
+            if meta.match_status == 400 { return .Reply(plain(400, "That address is not valid.")) }
+            return .Reply(visit(app, req))
+        }
+        .Reply(plain(405, "That is not possible here.").with_header("Allow", "GET, HEAD"))
+    }
+
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) { guard(app, mut head.headers) }
+}
+
+/// Security headers, on every answer. An answer that set its own policy keeps it.
+priv fn guard(app: App, mut h: http.ClientHeaders) {
+    if !h.contains("Content-Security-Policy") { h.set("Content-Security-Policy", app.csp) ?? () }
+    h.set("X-Content-Type-Options", "nosniff") ?? ()
+    h.set("X-Frame-Options", "SAMEORIGIN") ?? ()
+    h.set("Referrer-Policy", "strict-origin-when-cross-origin") ?? ()
+    h.set("Permissions-Policy", "accelerometer=(self), gyroscope=(self), camera=(), microphone=(), geolocation=(), payment=(), usb=()") ?? ()
+    h.set("Cross-Origin-Opener-Policy", "same-origin") ?? ()
+    if app.config.https { h.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains") ?? () }
+}
+
+/// The value of `name` in the query string.
+pub fn query(req: http.Request, name: str) -> str {
+    let raw = std.text.from_utf8_lossy(req.query())
+    http.Form.get_cloned(http.Form.parse(raw), name) ?? ""
+}
+
+/// The path with `%20` and friends decoded, or empty when it is not valid text.
+pub fn decoded(raw: [u8]) -> str {
+    let bytes = std.enc.percent_decode_bytes(raw) ?? return ""
+    for b in bytes { if b < 32 || b == 127 || b == '\\' { return "" } }
+    std.text.from_utf8(bytes) ?? ""
+}
+
+/// GET and HEAD for everything outside `/api` and `/p`.
+priv fn visit(app: App, req: http.Request) -> http.Response needs { std.sys.Clock } {
+    let path = decoded(req.path())
+    // Not valid text, so no page can be meant.
+    if path == "" { path = "/404/" }
+    if path == "/healthz" { return plain(200, "ok\n") }
+    if path.starts_with("/assets/") { return asset(app, req, path) }
+    if path == "/admin" { return redirect(308, "/admin/") }
+    if path.starts_with("/admin/") { return admin(app, path) }
+    if path == "/favicon.svg" || path == "/logo.svg" { return brand(app, req, path) }
+    if path == "/robots.txt" || path == "/sitemap.xml" { return feed(app, req, path) }
+    // Search engines still ask for the two that 1.x had.
+    if path == "/sitemap-index.xml" || path == "/sitemap-0.xml" { return redirect(308, "/sitemap.xml") }
+    let cat = query(req, "cat")
+    let preview = query(req, "preview") == "draft" && phos.api.signed_in(app, req)
+    // A server of files, such as the one in front of 1.x, takes doubled slashes for one, needs none at the end, and
+    // knows the file that a page is in.
+    let plain = plainly(path)
+    let there = if plain.ends_with("/") { plain.clone() } else { "$plain/" }
+    // A new gallery in the draft has its address already.
+    let (away, real, was) = Shared.with_mutex(app.state, { mut s => {
+        let site = if preview && s.draft is .Some(d) { d } else { s.live }
+        // 1.x had folders without a name, whose photos had doubled slashes in their address.
+        let away: Option<str> = if path.starts_with("/photos/") { old_address(path, cat, site, s.library, s.journal) } else { .None }
+        if away is .None { away = old_address(plain, cat, site, s.library, s.journal) }
+        (away, is_page(there, site, s.library), phos.legacy.was_shown(s.journal, path) || phos.legacy.was_shown(s.journal, plain))
+    } })
+    let rest = std.text.from_utf8_lossy(req.query())
+    if away is .Some(now) {
+        // A photo can be moved or replaced at any time, so no browser may remember where it was.
+        return redirect(if now.starts_with("/p/") { 302 } else { 308 }, with_rest(now, rest))
+    }
+    let wish = Wish { path: path.clone(), cat: move cat, sent: query(req, "sent") == "1", preview }
+    if there != path {
+        // `is_page` only knows plain paths, so this can never point at another site.
+        if real { return redirect(308, if rest == "" { encoded(there) } else { "${encoded(there)}?$rest" }) }
+        wish.path = "/404/"
+    }
+    let (status, file) = page(app, wish)
+    if wish.preview {
+        return http.Response.bytes(status, move file.plain).with_content_type(file.mime).with_header("Cache-Control", PRIVATE)
+    }
+    let answer = file.reply(req, status, REVALIDATE)
+    // The viewer asks for old addresses. A photo of today that is called alike is not the one that this was about.
+    if was { answer.with_header("X-Phos-Old", "1") } else { answer }
+}
+
+/// `path` with single slashes, and without the name of the file that a page is in.
+priv fn plainly(path: str) -> str {
+    let out = path.clone()
+    while out.contains("//") { out = out.replace("//", "/") }
+    if out.ends_with("/index.html") { out[0..out.len() - 10].clone() } else { out }
+}
+
+/// Where an address of Phos 1.x leads today, encoded, or nothing when it is not one. The galleries moved,
+/// some of them had an address that is none here, folders are called by their own names now, and photos have
+/// other addresses. `journal` says where a photo went since 1.x showed it.
+pub fn old_address(path: str, cat: str, site: phos.Site, lib: phos.Library, journal: phos.moves.Journal) -> Option<str> {
+    if path == "/portfolio" || path == "/portfolio/" || path == "/photo/all" || path == "/photo/all/" {
+        return .Some(if cat != "" { phos.view.category_href(phos.legacy.folder_named(lib, journal, cat) ?? cat) } else if path.starts_with("/photo/") { "/photos/all/" } else { "/galleries/" })
+    }
+    if path == "/photos/all" || path == "/photos/all/" {
+        if phos.view.category(lib, cat) is .Some(_) { return .None }
+        let .Some(folder) = phos.legacy.folder_named(lib, journal, cat) else { return .None }
+        return .Some(phos.view.category_href(folder))
+    }
+    if path.starts_with("/photos/") {
+        let .Some(p) = phos.legacy.photo_at(lib, journal, path) else { return .None }
+        return .Some(phos.view.src(p, phos.view.width_near(p, 2560)))
+    }
+    let old = path.strip_prefix("/portfolio/") ?? ""
+    let slug = (if old != "" { old } else { path.strip_prefix("/galleries/") ?? "" }).trim_matches("/")
+    if slug == "" || slug.contains("/") { return .None }
+    let known = is_page("/galleries/$slug/", site, lib)
+    if !known && phos.store.now_at(site, slug) is .Some(now) { return .Some(phos.view.gallery_href(now)) }
+    if !known && phos.legacy.folder_named(lib, journal, slug) is .Some(folder) { return .Some(phos.view.album_href(site, folder)) }
+    if old != "" { .Some(phos.view.gallery_href(slug)) } else { .None }
+}
+
+/// `to`, an answer of `old_address`, with what else `query` asks for, such as a preview. The category is in `to`
+/// already, and a picture takes nothing.
+priv fn with_rest(to: str, query: str) -> str {
+    let out = to.clone()
+    if to.starts_with("/p/") { return out }
+    for part in query.split("&") {
+        if part == "" || http.Form.get_cloned(http.Form.parse(part), "cat") is .Some(_) { continue }
+        out.push(if out.contains("?") { "&" } else { "?" })
+        out.push(part)
+    }
+    out
+}
+
+priv fn encoded(path: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, path, .Path)
+    out
+}
+
+/// `/assets/<version>/<path>`. Any version answers, but only the current one may be kept.
+priv fn asset(app: App, req: http.Request, path: str) -> http.Response {
+    let rest = path.strip_prefix("/assets/") ?? ""
+    let slash = rest.find("/") ?? return plain(404, "There is no such file.")
+    let version = rest[0..slash].clone()
+    let name = rest[slash + 1..].clone()
+    let (current, file): (bool, Option<File>) = Shared.with_mutex(app.state, { mut s =>
+        (s.assets.version == version, s.assets.files.lookup_str(name))
+    })
+    let .Some(f) = move file else { return plain(404, "There is no such file.") }
+    f.reply(req, 200, if current { FOREVER } else { REVALIDATE })
+}
+
+priv fn admin(app: App, path: str) -> http.Response {
+    if path != "/admin/" && path != "/admin/index.html" { return redirect(303, "/admin/") }
+    let (version, file, sign): (str, Option<File>, str) = Shared.with_mutex(app.state, { mut s =>
+        (s.assets.version.clone(), s.assets.files.lookup_str("admin/index.html"), phos.view.sign_html(s.live, ask_of(s, "")))
+    })
+    let .Some(f) = move file else { return plain(404, "The admin area is not installed.") }
+    let html = std.text.from_utf8_lossy(f.plain).replace("{{assets}}", "/assets/$version").replace("{{sign}}", sign)
+    http.Response.text(200, move html).with_content_type(f.mime).with_header("Cache-Control", PRIVATE)
+}
+
+/// The owner's logo or icon, or the one that comes with Phos.
+priv fn brand(app: App, req: http.Request, path: str) -> http.Response {
+    // The admin area asks for the owner's file only, to show whether there is one.
+    let own_only = query(req, "own") == "1"
+    let own: Option<File> = Shared.with_mutex(app.state, { mut s =>
+        let mine = if path == "/logo.svg" { s.logo.clone() } else { s.favicon.clone() }
+        if mine is .Some(_) || own_only { mine } else { s.assets.files.lookup_str("site$path") }
+    })
+    let .Some(f) = move own else { return if own_only { http.Response.empty(204).with_header("Cache-Control", PRIVATE) } else { plain(404, "There is no such file.") } }
+    // An uploaded SVG opened on its own must not run anything.
+    let r = f.reply(req, 200, REVALIDATE).with_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
+    if own_only && path == "/logo.svg" { r.with_header("X-Phos-Look", brand_look(app, "logo")) } else { r }
+}
+
+priv fn feed(app: App, req: http.Request, path: str) -> http.Response {
+    if path == "/robots.txt" {
+        return File.of("text/plain; charset=utf-8", std.bytes.of_str(phos.view.robots(app.config.origin))).reply(req, 200, REVALIDATE)
+    }
+    let map = kept(app, path) { now => File.of("application/xml; charset=utf-8", std.bytes.of_str(phos.view.sitemap(now.site, now.lib, now.ask.origin))) }
+    map.reply(req, 200, REVALIDATE)
+}

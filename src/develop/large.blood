@@ -1,0 +1,463 @@
+namespace phos.develop
+
+// Decodes a JPEG at half size. The image package refuses anything over 67 megapixels even when
+// asked for a reduced picture, and medium-format cameras go past 100. Keeping only the lowest 4 × 4
+// frequencies of each 8 × 8 block gives a true half-size picture from a quarter of the memory:
+// about 260 MB for 100 megapixels, or 400 MB when the file is progressive.
+
+/// One colour plane. Baseline files go straight to `plane`; progressive ones gather `coeffs`, 16
+/// for each block, and remember in `known` which of the 64 are not zero.
+priv struct Channel {
+    id: u64
+    h: u64
+    v: u64
+    quant: u64
+    /// Blocks across and down, rounded up to whole units, and as a scan of this plane alone has them.
+    across: u64 = 0
+    down: u64 = 0
+    own_across: u64 = 0
+    own_down: u64 = 0
+    dc: u64 = 0
+    ac: u64 = 0
+    last: i32 = 0
+    plane: Vec<u8> = []
+    coeffs: Vec<i16> = []
+    known: Vec<u64> = []
+}
+
+/// Which bits of which frequencies a scan carries.
+@derive(Copy)
+priv struct Band { from: u64, to: u64, high: u64, low: u64 }
+
+/// Where each of the 64 stored frequencies lands in the 4 × 4 that is kept, or 16.
+priv fn kept_slots() -> [u8; 64] {
+    let out = [16u8; 64]
+    for k in 0..64u64 {
+        let at = ZIGZAG[k].to_u64()
+        if at / 8 < 4 && at % 8 < 4 { out[k] = (at / 8 * 4 + at % 8).to_u8() }
+    }
+    out
+}
+
+/// Reads a JPEG of up to `most` pixels at half its width and height.
+priv fn decode_half(d: [u8], most: u64) -> image.Image fails { Damaged } {
+    let quants = [[0i32; 64]; 4]
+    let dcs: Vec<Codes> = [Codes {}, Codes {}, Codes {}, Codes {}]
+    let acs: Vec<Codes> = [Codes {}, Codes {}, Codes {}, Codes {}]
+    let parts: Vec<Channel> = []
+    let slots = kept_slots()
+    let (w, h, max_h, max_v) = (0u64, 0u64, 1u64, 1u64)
+    let progressive = false
+    let restart: u64 = 0
+    let adobe: i64 = -1
+    let scans: u64 = 0
+    let seen: u64 = 0
+    let at: u64 = 2
+    loop {
+        // Anything between segments is padding.
+        while at + 1 < d.len() && !(d[at] == 0xff && d[at + 1] != 0 && d[at + 1] != 0xff) { at += 1 }
+        if at + 1 >= d.len() { fail Damaged { at } }
+        let code = d[at + 1].to_u64()
+        if code == 0xd9 { break }
+        if code == 0x01 || (code >= 0xd0 && code <= 0xd8) { at += 2; continue }
+        let size = be16(d, at + 2)
+        if size < 2 || size > d.len() - at - 2 { fail Damaged { at } }
+        let from = at + 4
+        let to = at + 2 + size
+        at = to
+        if code == 0xdb { read_quants(d, from, to, mut quants)?; continue }
+        if code == 0xc4 { read_tables(d, from, to, mut dcs, mut acs)?; continue }
+        if code == 0xdd { restart = be16(d, from); continue }
+        if code == 0xee && has_bytes(d, from, b"Adobe") { adobe = byte_at(d, from + 11).to_i64(); continue }
+        if code == 0xc0 || code == 0xc1 || code == 0xc2 {
+            if w != 0 || size < 8 || byte_at(d, from) != 8 { fail Damaged { at } }
+            progressive = code == 0xc2
+            h = be16(d, from + 1)
+            w = be16(d, from + 3)
+            let n = byte_at(d, from + 5)
+            if w == 0 || h == 0 || w * h > most || (n != 1 && n != 3) || size != 8 + n * 3 { fail Damaged { at } }
+            for i in 0..n {
+                let p = from + 6 + i * 3
+                let c = Channel { id: byte_at(d, p), h: byte_at(d, p + 1) >> 4, v: byte_at(d, p + 1) & 15, quant: byte_at(d, p + 2) }
+                if c.h == 0 || c.h > 4 || c.v == 0 || c.v > 4 || c.quant > 3 { fail Damaged { at } }
+                // One plane alone has nothing to line up with.
+                if n == 1 { c.h = 1; c.v = 1 }
+                max_h = std.num.max<u64>(max_h, c.h)
+                max_v = std.num.max<u64>(max_v, c.v)
+                parts.push(move c)
+            }
+            size_channels(mut parts, w, h, max_h, max_v, progressive)?
+            continue
+        }
+        // Lossless, arithmetic and hierarchical files are too rare to carry code for.
+        if code >= 0xc3 && code <= 0xcf { fail Damaged { at } }
+        if code != 0xda { continue }
+
+        if w == 0 { fail Damaged { at } }
+        scans += 1
+        if scans > 64 { fail Damaged { at } }
+        let n = byte_at(d, from)
+        if n == 0 || n > parts.len() || size != 6 + n * 2 { fail Damaged { at } }
+        let chosen: Vec<u64> = []
+        for i in 0..n {
+            let id = byte_at(d, from + 1 + i * 2)
+            let pair = byte_at(d, from + 2 + i * 2)
+            let found = for k in 0..parts.len() { if parts[k].id == id { break k } } else { 99 }
+            if found == 99 || chosen.contains(found) || (pair >> 4) > 3 || (pair & 15) > 3 { fail Damaged { at } }
+            parts[found].dc = pair >> 4
+            parts[found].ac = pair & 15
+            chosen.push(found)
+            seen |= 1u64 << found
+        }
+        let p = from + 1 + n * 2
+        let band = Band { from: byte_at(d, p), to: byte_at(d, p + 1), high: byte_at(d, p + 2) >> 4, low: byte_at(d, p + 2) & 15 }
+        if !progressive { band = Band { from: 0, to: 63, high: 0, low: 0 } }
+        if band.from > band.to || band.to > 63 || band.low > 13 || band.high > 13 { fail Damaged { at } }
+        if progressive && ((band.from == 0) != (band.to == 0) || (band.from > 0 && n != 1)) { fail Damaged { at } }
+        for k in chosen {
+            if band.from == 0 && band.high == 0 && !dcs[parts[k].dc].ok { fail Damaged { at } }
+            if band.to > 0 && !acs[parts[k].ac].ok { fail Damaged { at } }
+        }
+        at = read_scan(d, to, mut parts, chosen, dcs, acs, quants, band, progressive, restart, slots, w, h, max_h, max_v)?
+    }
+    if scans == 0 || seen != (1u64 << parts.len()) - 1 { fail Damaged { at } }
+    if progressive {
+        for c in mut parts { render_channel(mut c, quants, slots) }
+    }
+    let rgb = adobe == 0 || (adobe < 0 && parts.len() == 3 && parts[0].id == 'R' && parts[1].id == 'G' && parts[2].id == 'B')
+    join_planes(parts, (w + 1) / 2, (h + 1) / 2, max_h, max_v, rgb)
+}
+
+priv fn read_quants(d: [u8], from: u64, to: u64, mut quants: [[i32; 64]; 4]) fails { Damaged } {
+    let p = from
+    while p < to {
+        let id = byte_at(d, p) & 15
+        let wide: u64 = if (byte_at(d, p) >> 4) == 0 { 1 } else { 2 }
+        if id > 3 || p + 1 + 64 * wide > to { fail Damaged { at: p } }
+        for k in 0..64u64 {
+            quants[id][k] = (if wide == 1 { byte_at(d, p + 1 + k) } else { be16(d, p + 1 + k * 2) }).to_i32()
+        }
+        p += 1 + 64 * wide
+    }
+}
+
+priv fn read_tables(d: [u8], from: u64, to: u64, mut dcs: Vec<Codes>, mut acs: Vec<Codes>) fails { Damaged } {
+    let p = from
+    while p < to {
+        if p + 17 > to { fail Damaged { at: p } }
+        let id = byte_at(d, p)
+        let n: u64 = 0
+        for i in 0..16u64 { n += byte_at(d, p + 1 + i) }
+        if (id & 15) > 3 || (id >> 4) > 1 || n > 256 || p + 17 + n > to { fail Damaged { at: p } }
+        let codes = build_codes(d[p + 1..p + 17], d[p + 17..p + 17 + n])?
+        if (id >> 4) == 0 { dcs[id & 15] = move codes } else { acs[id & 15] = move codes }
+        p += 17 + n
+    }
+}
+
+priv fn size_channels(mut parts: Vec<Channel>, w: u64, h: u64, max_h: u64, max_v: u64, progressive: bool) fails { Damaged } {
+    let units_x = (w + max_h * 8 - 1) / (max_h * 8)
+    let units_y = (h + max_v * 8 - 1) / (max_v * 8)
+    let blocks: u64 = 0
+    for c in parts {
+        if max_h % c.h != 0 || max_v % c.v != 0 { fail Damaged {} }
+        blocks += units_x * c.h * units_y * c.v
+    }
+    // 16 bytes a block for the plane, and 40 more for a progressive file's coefficients.
+    if blocks * (if progressive { 56 } else { 16 }) > 700_000_000 { fail Damaged {} }
+    for c in mut parts {
+        c.across = units_x * c.h
+        c.down = units_y * c.v
+        c.own_across = ((w * c.h + max_h - 1) / max_h + 7) / 8
+        c.own_down = ((h * c.v + max_v - 1) / max_v + 7) / 8
+        if progressive {
+            c.coeffs = Vec.filled(c.across * c.down * 16, 0i16)
+            c.known = Vec.filled(c.across * c.down, 0u64)
+        } else {
+            c.plane = Vec.filled(c.across * c.down * 16, 0u8)
+        }
+    }
+}
+
+/// Reads one scan and returns where the next segment starts.
+priv fn read_scan(d: [u8], start: u64, mut parts: Vec<Channel>, chosen: Vec<u64>, dcs: Vec<Codes>, acs: Vec<Codes>,
+    quants: [[i32; 64]; 4], band: Band, progressive: bool, restart: u64, slots: [u8; 64],
+    w: u64, h: u64, max_h: u64, max_v: u64) -> u64 fails { Damaged } {
+    let together = chosen.len() > 1
+    let first = chosen[0]
+    let units_x = if together { (w + max_h * 8 - 1) / (max_h * 8) } else { parts[first].own_across }
+    let units_y = if together { (h + max_v * 8 - 1) / (max_v * 8) } else { parts[first].own_down }
+    let b = Bits { at: start }
+    let ends: u64 = 0
+    let left = restart
+    let mark: u64 = 0
+    for c in mut parts { c.last = 0 }
+    for uy in 0..units_y {
+        for ux in 0..units_x {
+            if restart > 0 && left == 0 {
+                // Each stretch starts afresh, so damage in one cannot spread.
+                b.count = 0
+                b.padding = 0
+                b.buffer = 0
+                if byte_at(d, b.at) != 0xff || byte_at(d, b.at + 1) != 0xd0 + mark { fail Damaged { at: b.at } }
+                b.at += 2
+                mark = (mark + 1) & 7
+                left = restart
+                ends = 0
+                for c in mut parts { c.last = 0 }
+            }
+            if restart > 0 { left -= 1 }
+            for k in chosen {
+                let (nx, ny) = if together { (parts[k].h, parts[k].v) } else { (1u64, 1u64) }
+                for by in 0..ny {
+                    for bx in 0..nx {
+                        let block = (uy * ny + by) * parts[k].across + ux * nx + bx
+                        if !progressive { read_block(d, mut b, mut parts[k], dcs[parts[k].dc], acs[parts[k].ac], quants[parts[k].quant], slots, block)? }
+                        else if band.from == 0 { read_dc(d, mut b, mut parts[k], dcs[parts[k].dc], band, block)? }
+                        else if band.high == 0 { read_ac(d, mut b, mut parts[k], acs[parts[k].ac], band, slots, block, mut ends)? }
+                        else { refine_ac(d, mut b, mut parts[k], acs[parts[k].ac], band, slots, block, mut ends)? }
+                    }
+                }
+            }
+        }
+        // A cut-off file would otherwise be read as grey to the end.
+        if ran_out(b) { fail Damaged { at: b.at } }
+    }
+    b.at
+}
+
+@inline
+priv fn signed(bits: u64, n: u64) -> i32 {
+    if n == 0 { return 0 }
+    let v = bits.to_i32()
+    if bits < (1u64 << (n - 1)) { v - ((1i32 << n.to_i32()) - 1) } else { v }
+}
+
+/// Keeps hostile sums inside the range real files stay well within.
+@inline
+priv fn held(v: i32) -> i32 { if v < -32768 { -32768 } else if v > 32767 { 32767 } else { v } }
+
+priv fn read_block(d: [u8], mut b: Bits, mut c: Channel, dc: view Codes, ac: view Codes, quant: [i32; 64], slots: [u8; 64], block: u64) fails { Damaged } {
+    let n = symbol(d, mut b, dc)?
+    if n > 15 { fail Damaged { at: b.at } }
+    c.last = held(c.last + signed(take(d, mut b, n), n))
+    let f = [0.0f32; 16]
+    f[0] = (c.last * quant[0]).to_f32()
+    let flat = true
+    let k: u64 = 1
+    while k < 64 {
+        let rs = symbol(d, mut b, ac)?
+        let n = rs & 15
+        if n == 0 {
+            if rs != 0xf0 { break }
+            k += 16
+            continue
+        }
+        k += rs >> 4
+        if k > 63 { fail Damaged { at: b.at } }
+        let v = signed(take(d, mut b, n), n)
+        let slot = slots[k].to_u64()
+        if slot < 16 { f[slot] = (v * quant[k]).to_f32(); flat = false }
+        k += 1
+    }
+    put_block(mut c.plane, c.across * 4, block, c.across, f, flat)
+}
+
+priv fn read_dc(d: [u8], mut b: Bits, mut c: Channel, dc: view Codes, band: Band, block: u64) fails { Damaged } {
+    if band.high == 0 {
+        let n = symbol(d, mut b, dc)?
+        if n > 15 { fail Damaged { at: b.at } }
+        c.last = held(c.last + signed(take(d, mut b, n), n))
+        c.coeffs[block * 16] = held(c.last * (1i32 << band.low.to_i32())).to_i16()
+    } else if take(d, mut b, 1) == 1 {
+        c.coeffs[block * 16] = (c.coeffs[block * 16].to_i32() | (1i32 << band.low.to_i32())).to_i16()
+    }
+}
+
+priv fn read_ac(d: [u8], mut b: Bits, mut c: Channel, ac: view Codes, band: Band, slots: [u8; 64], block: u64, mut ends: u64) fails { Damaged } {
+    if ends > 0 { ends -= 1; return }
+    let k = band.from
+    while k <= band.to {
+        let rs = symbol(d, mut b, ac)?
+        let run = rs >> 4
+        let n = rs & 15
+        if n == 0 {
+            if run < 15 { ends = (1u64 << run) + take(d, mut b, run) - 1; break }
+            k += 16
+            continue
+        }
+        k += run
+        if k > 63 { fail Damaged { at: b.at } }
+        let v = held(signed(take(d, mut b, n), n) * (1i32 << band.low.to_i32()))
+        c.known[block] = c.known[block] | (1u64 << k)
+        let slot = slots[k].to_u64()
+        if slot < 16 { c.coeffs[block * 16 + slot] = v.to_i16() }
+        k += 1
+    }
+}
+
+/// Adds one more bit of precision to a value that already has some.
+@inline
+priv fn refine_one(d: [u8], mut b: Bits, mut c: Channel, slots: [u8; 64], block: u64, k: u64, step: i32) {
+    if take(d, mut b, 1) == 0 { return }
+    let slot = slots[k].to_u64()
+    if slot >= 16 { return }
+    let v = c.coeffs[block * 16 + slot].to_i32()
+    c.coeffs[block * 16 + slot] = held(if v < 0 { v - step } else { v + step }).to_i16()
+}
+
+priv fn refine_ac(d: [u8], mut b: Bits, mut c: Channel, ac: view Codes, band: Band, slots: [u8; 64], block: u64, mut ends: u64) fails { Damaged } {
+    let step = 1i32 << band.low.to_i32()
+    let k = band.from
+    if ends == 0 {
+        while k <= band.to {
+            let rs = symbol(d, mut b, ac)?
+            let run = rs >> 4
+            let fresh: i32 = 0
+            if (rs & 15) != 0 {
+                fresh = if take(d, mut b, 1) == 1 { step } else { -step }
+            } else if run < 15 {
+                ends = (1u64 << run) + take(d, mut b, run)
+                break
+            }
+            // Pass over `run` values that are still zero, refining those that are not on the way.
+            while k <= band.to {
+                if (c.known[block] >> k) & 1 == 1 { refine_one(d, mut b, mut c, slots, block, k, step) }
+                else {
+                    if run == 0 { break }
+                    run -= 1
+                }
+                k += 1
+            }
+            if fresh != 0 && k <= band.to {
+                c.known[block] = c.known[block] | (1u64 << k)
+                let slot = slots[k].to_u64()
+                if slot < 16 { c.coeffs[block * 16 + slot] = fresh.to_i16() }
+            }
+            k += 1
+        }
+    }
+    if ends > 0 {
+        while k <= band.to {
+            if (c.known[block] >> k) & 1 == 1 { refine_one(d, mut b, mut c, slots, block, k, step) }
+            k += 1
+        }
+        ends -= 1
+    }
+}
+
+/// Turns a finished progressive plane's coefficients into pixels and lets go of them.
+priv fn render_channel(mut c: Channel, quants: [[i32; 64]; 4], slots: [u8; 64]) {
+    let scale = [0.0f32; 16]
+    for k in 0..64u64 { if slots[k] < 16 { scale[slots[k].to_u64()] = quants[c.quant][k].to_f32() } }
+    c.known = []
+    let plane: Vec<u8> = Vec.filled(c.across * c.down * 16, 0)
+    for block in 0..c.across * c.down {
+        let f = [0.0f32; 16]
+        let flat = true
+        for i in 0..16u64 {
+            let v = c.coeffs[block * 16 + i]
+            if v != 0 { f[i] = v.to_f32() * scale[i]; if i > 0 { flat = false } }
+        }
+        put_block(mut plane, c.across * 4, block, c.across, f, flat)
+    }
+    c.coeffs = []
+    c.plane = move plane
+}
+
+@inline
+priv fn to_byte(v: f32) -> u8 { if v <= 0.0 { 0 } else if v >= 255.0 { 255 } else { (v + 0.5).to_u8() } }
+
+/// The inverse DCT of the 4 lowest frequencies each way, written into the plane.
+priv fn put_block(mut plane: Vec<u8>, stride: u64, block: u64, across: u64, f: [f32; 16], flat: bool) {
+    let at = (block / across) * 4 * stride + (block % across) * 4
+    if flat {
+        let v = to_byte(f[0] * 0.125 + 128.0)
+        for y in 0..4u64 { for x in 0..4u64 { plane[at + y * stride + x] = v } }
+        return
+    }
+    // cos(pi/8) and cos(3 pi/8) over the square root of 2.
+    let (p, q) = (0.6532815f32, 0.2705981f32)
+    let t = [0.0f32; 16]
+    for x in 0..4u64 {
+        let even = (f[x] + f[x + 8]) * 0.5
+        let odd = (f[x] - f[x + 8]) * 0.5
+        let one = f[x + 4] * p + f[x + 12] * q
+        let two = f[x + 4] * q - f[x + 12] * p
+        t[x] = even + one
+        t[x + 4] = odd + two
+        t[x + 8] = odd - two
+        t[x + 12] = even - one
+    }
+    for y in 0..4u64 {
+        let r = y * 4
+        let even = (t[r] + t[r + 2]) * 0.5
+        let odd = (t[r] - t[r + 2]) * 0.5
+        let one = t[r + 1] * p + t[r + 3] * q
+        let two = t[r + 1] * q - t[r + 3] * p
+        let o = at + y * stride
+        // Half the size needs half the scale.
+        plane[o] = to_byte((even + one) * 0.5 + 128.0)
+        plane[o + 1] = to_byte((odd + two) * 0.5 + 128.0)
+        plane[o + 2] = to_byte((odd - two) * 0.5 + 128.0)
+        plane[o + 3] = to_byte((even - one) * 0.5 + 128.0)
+    }
+}
+
+/// One row of a plane, stretched to the picture's width. Between samples it blends 3 to 1, as
+/// cameras expect.
+priv fn stretch_row(c: view Channel, y: u64, w: u64, h: u64, max_h: u64, max_v: u64, mut row: Vec<i32>) {
+    let stride = c.across * 4
+    let (rx, ry) = (max_h / c.h, max_v / c.v)
+    let wide = (w + rx - 1) / rx
+    let high = (h + ry - 1) / ry
+    let near = std.num.min<u64>(y / ry, high - 1)
+    let far = if ry != 2 { near } else if y % 2 == 0 { if near > 0 { near - 1 } else { near } } else { std.num.min<u64>(near + 1, high - 1) }
+    row.clear()
+    if rx == 1 {
+        for x in 0..w { row.push(c.plane[near * stride + x].to_i32() * 12 + c.plane[far * stride + x].to_i32() * 4) }
+        return
+    }
+    for x in 0..w {
+        let i = std.num.min<u64>(x / rx, wide - 1)
+        let j = if rx != 2 { i } else if x % 2 == 0 { if i > 0 { i - 1 } else { i } } else { std.num.min<u64>(i + 1, wide - 1) }
+        let here = c.plane[near * stride + i].to_i32() * 3 + c.plane[far * stride + i].to_i32()
+        let there = c.plane[near * stride + j].to_i32() * 3 + c.plane[far * stride + j].to_i32()
+        row.push(here * 3 + there)
+    }
+}
+
+/// Puts the planes together as RGBA. Rows hold 16 times the sample.
+priv fn join_planes(parts: Vec<Channel>, w: u64, h: u64, max_h: u64, max_v: u64, rgb: bool) -> image.Image {
+    let out: Vec<u8> = Vec.filled(w * h * 4, 255)
+    let one: Vec<i32> = Vec.with_capacity(w)
+    let two: Vec<i32> = Vec.with_capacity(w)
+    let three: Vec<i32> = Vec.with_capacity(w)
+    let colour = parts.len() == 3
+    for y in 0..h {
+        stretch_row(parts[0], y, w, h, max_h, max_v, mut one)
+        if colour {
+            stretch_row(parts[1], y, w, h, max_h, max_v, mut two)
+            stretch_row(parts[2], y, w, h, max_h, max_v, mut three)
+        }
+        for x in 0..w {
+            let at = (y * w + x) * 4
+            let l = one[x]
+            let (r, g, b) = if !colour { (l, l, l) } else if rgb { (l, two[x], three[x]) } else {
+                let u = two[x] - 2048
+                let v = three[x] - 2048
+                (l + ((v * 22970) >> 14), l - ((u * 5638 + v * 11700) >> 14), l + ((u * 29032) >> 14))
+            }
+            out[at] = to_sample(r)
+            out[at + 1] = to_sample(g)
+            out[at + 2] = to_sample(b)
+        }
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move out }
+}
+
+@inline
+priv fn to_sample(v: i32) -> u8 {
+    let x = (v + 8) >> 4
+    if x < 0 { 0 } else if x > 255 { 255 } else { x.to_u8() }
+}

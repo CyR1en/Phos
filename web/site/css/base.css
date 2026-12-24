@@ -1,0 +1,136 @@
+*,::before,::after{box-sizing:border-box}
+*{margin:0}
+html{-webkit-text-size-adjust:none;text-size-adjust:none;background:var(--paper);scrollbar-color:var(--ink-3) transparent;overflow-x:clip}
+body{font:400 var(--step-body)/1.55 var(--font);color:var(--ink);background:var(--paper);min-height:100svh;overflow-x:clip;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;font-optical-sizing:auto;text-rendering:optimizeLegibility;overflow-wrap:anywhere}
+h1,h2,h3,h4{font-weight:400;line-height:1.08;text-wrap:balance}
+p,li,blockquote{text-wrap:pretty}
+ul,ol{padding:0;list-style:none}
+a{color:inherit;text-underline-offset:.22em;text-decoration-thickness:1px;text-decoration-color:var(--ink-3)}
+a:hover{text-decoration-color:currentColor}
+button,input,textarea,select{font:inherit;color:inherit;letter-spacing:inherit}
+button{background:none;border:0;padding:0;cursor:pointer}
+img,svg,canvas,video{display:block;max-width:100%}
+img{height:auto;object-fit:cover;object-position:var(--focus,50% 50%);background-size:cover;background-position:var(--focus,50% 50%);background-color:color-mix(in oklab,var(--tone) 40%,var(--paper))}
+/* Photos fly out of sight past its edges. They must never make the page longer. */
+main{overflow:clip}
+/* A hair of an edge, so that a white photo still ends somewhere on white paper, and a black one on black. */
+main img{outline:1px solid color-mix(in srgb,var(--ink) 9%,transparent);outline-offset:-1px}
+/* photos that grow on screen are nothing but the photo once it is there; photo.js says why */
+img[data-alone]{background:none;outline:0}
+hr{border:0;border-top:1px solid var(--line)}
+::selection{background:color-mix(in oklab,var(--tone) 55%,var(--ink) 20%);color:#fff}
+:focus-visible{outline:2px solid var(--ink);outline-offset:4px;border-radius:2px}
+[id]{scroll-margin-top:2rem}
+[hidden]{display:none!important}
+
+/* Everything that lies on a photograph reads as light on dark. --foot is what helps the words, and --help how much of it:
+   shade, or a little light on a bright photo, where they are dark. The server says in which windows the words end up on
+   something bright, because each cuts its own piece out of the photo. */
+.on-photo{color-scheme:dark;--paper:#000;--ink:#fff;--ink-2:rgb(255 255 255/.82);--ink-3:rgb(255 255 255/.55);--line:rgb(255 255 255/.24);--raise:rgb(255 255 255/.08);color:var(--ink)}
+@media (min-aspect-ratio:1/1){.on-photo[data-bright~=wide]{color-scheme:light;--paper:#fff;--ink:#000;--ink-2:rgb(0 0 0/.76);--ink-3:rgb(0 0 0/.5);--line:rgb(0 0 0/.2);--raise:rgb(0 0 0/.06);--g-lift:1.1;--foot:color-mix(in oklab,var(--tone) 9%,#fff);--help:var(--lift);--reach:.55}}
+@media (max-aspect-ratio:1/1){.on-photo[data-bright~=tall]{color-scheme:light;--paper:#fff;--ink:#000;--ink-2:rgb(0 0 0/.76);--ink-3:rgb(0 0 0/.5);--line:rgb(0 0 0/.2);--raise:rgb(0 0 0/.06);--g-lift:1.1;--foot:color-mix(in oklab,var(--tone) 9%,#fff);--help:var(--lift);--reach:.55}}
+
+.wrap{padding-inline:max(var(--gutter),env(safe-area-inset-left)) max(var(--gutter),env(safe-area-inset-right))}
+.bleed{width:100%}
+.display{font-weight:300;font-variation-settings:"FLAR" var(--flar),"VOLM" var(--volm);letter-spacing:-.038em;line-height:.93;text-wrap:balance}
+.title{--size:var(--step-title);font-size:var(--size);font-weight:300;font-variation-settings:"FLAR" var(--flar),"VOLM" var(--volm);letter-spacing:-.034em;line-height:.98;text-wrap:balance}
+.head{--size:var(--step-head);font-size:var(--size);font-weight:340;font-variation-settings:"FLAR" calc(var(--flar)*.6),"VOLM" var(--volm);letter-spacing:-.022em;line-height:1.08}
+.lede{--size:var(--step-lede);font-size:var(--size);font-weight:360;letter-spacing:-.011em;line-height:1.38}
+/* A word never breaks because the type is too large for it. --word is how wide the longest one runs at a size of 1, from
+   `longest_word` in fit.blood, --room-w how wide its line is, --size how large the heading would like to be. Below 14 points
+   nobody reads it, so there it does break. */
+.whole{font-size:max(14px,min(var(--size),calc(var(--room-w,(100vw - var(--gutter)*2))/var(--word,1))))}
+.mark{font:400 var(--step-mark)/1.3 var(--font);letter-spacing:.005em;font-variant-numeric:tabular-nums}
+.quiet{color:var(--ink-2)}
+.prose{max-width:34em}
+.prose>*+*{margin-top:1.1em}
+.prose h2,.prose h3{font-size:var(--step-lede);font-weight:500;margin-top:2em}
+.prose ul,.prose ol{padding-left:1.2em;list-style:disc}
+.prose ol{list-style:decimal}
+.prose blockquote{padding-left:1.2em;border-left:1px solid var(--line)}
+.prose em,em{font-style:oblique 10deg}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+.skip{position:fixed;z-index:100;left:1rem;top:1rem;padding:.75rem 1.25rem;background:var(--ink);color:var(--paper);border-radius:99px;text-decoration:none;translate:0 -200%}
+.skip:focus{translate:none}
+
+.mast{position:absolute;z-index:20;inset:0 0 auto;padding:var(--mast-top) var(--gutter) 0;pointer-events:none}
+/* a long name is a little smaller on a phone, so that it takes fewer lines; --wide comes with it, see sign.blood */
+.mast__name{pointer-events:auto}
+.mast__name,.hero__mast{padding:.5rem 0;font-size:max(1.25rem,min(clamp(1.75rem,1.2rem + 1.6vw,3rem),(100vw - var(--gutter)*2)/(var(--wide) + .25)));text-decoration:none}
+/* White where the page begins with a photo. */
+:root:has([data-sky],.write__stage,.room) .mast{color:#fff}
+/* On a bright sky the name is black. In between, a veil across the whole top helps, the way a graduated filter would. */
+:root:has([data-sky=bright]) .mast{color:#000}
+[data-sky]{--veil-ink:0 0 0;--sky-veil:linear-gradient(rgb(var(--veil-ink)/calc(var(--veil,0)*1.25)),rgb(var(--veil-ink)/var(--veil,0)) 30%,rgb(var(--veil-ink)/calc(var(--veil,0)*.4)) 66%,transparent)}
+[data-sky=bright]{--veil-ink:255 255 255}
+
+/* The logo and the name. The mark stands on the line the letters stand on, its rays reach the height of the small letters
+   and its light the height of the tall ones. */
+.sign{display:inline-flex;align-items:baseline;gap:.42em;max-width:100%;font-family:var(--name);font-weight:400;line-height:1.05;letter-spacing:-.012em}
+.sign__mark{flex:none;width:auto;height:.78em;max-width:none;overflow:visible;fill:currentColor}
+.sign__mark path{fill:none;stroke:currentColor;stroke-width:3;stroke-linecap:round}
+.sign__mark path+path{stroke-width:1.5;opacity:.5}
+/* small, the rays are a little stronger, as the thin strokes of the letters are */
+.mast__name .sign__mark path{stroke-width:3.5}
+.sign__name{min-width:0;overflow-wrap:anywhere}
+/* The owner's logo in the colour of the text, so that it can be read on any photo. The picture itself keeps the size. */
+.sign__logo{flex:none;align-self:center;display:block}
+.sign__logo img{width:auto;height:1.15em;max-width:min(15rem,60vw);background:none;object-fit:contain;object-position:0 50%}
+.sign--logo .sign__logo img{height:max(2.25rem,1em)}
+.sign__logo--ink{background:currentColor;-webkit-mask:var(--logo) 0 50%/contain no-repeat;mask:var(--logo) 0 50%/contain no-repeat}
+.sign__logo--ink img{opacity:0}
+main:where(:not(:has(>.hero,>[class*=cover]))){padding-top:clamp(7rem,14vh,9rem)}
+
+/* The end of every page: ways on, then the name as large as the window allows, and on the last line whose photographs these
+   are, level with the dock. */
+.foot{position:relative;overflow:clip;padding-top:clamp(5rem,16vh,10rem);view-timeline:--foot block}
+.foot__ways{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2.5rem clamp(2rem,6vw,6rem)}
+.foot__list{display:grid;justify-items:start}
+.foot__way{display:inline-block;max-width:100%;padding-block:.3rem;font-size:var(--step-lede);font-weight:360;letter-spacing:-.011em;line-height:1.3;overflow-wrap:anywhere;text-decoration-color:transparent;transition:text-decoration-color .2s}
+.foot__way:hover{text-decoration-color:currentColor}
+.foot__way[aria-current]{color:var(--ink-2)}
+/* --em is how wide the logo and the name run at a size of 1; `sign_room` in sign.blood adds it up. The light of the mark
+   falls on the letters and fades with the distance. The padding keeps what hangs below the line inside the mask. */
+.foot__sign{--em:var(--wide);display:flex;gap:.2em;max-width:none;padding:.05em 0 .3em;margin:calc(clamp(3rem,11vh,7rem) - .05em) var(--gutter) -.3em;font-size:min((100vw - var(--gutter)*2)/var(--em),67svh);line-height:.8;white-space:nowrap;--spot:.16em;--beam:radial-gradient(circle calc(var(--em)*(.16em + .94em*var(--lamp))) at .21em var(--spot),#000 22%,rgb(0 0 0/.3));-webkit-mask:var(--beam);mask:var(--beam)}
+/* a long name takes a few lines on a phone rather than become tiny; the hair of room at the end is for the last letter */
+@media (max-width:48em){.foot__sign.sign--long{--em:var(--slim);--spot:.24em;margin-right:calc(var(--gutter) - .07em);line-height:.95;white-space:normal;text-wrap:balance}}
+.foot__sign .sign__name{overflow-wrap:normal}
+.foot__sign .sign__logo img{height:.78em;max-width:none}
+.foot__base{position:relative;z-index:1;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.25rem 2rem;min-height:3.375rem;margin-block:clamp(2.5rem,7.5vh,5rem) calc(max(1rem,env(safe-area-inset-bottom)) + .25rem);color:var(--ink-2);font-size:var(--step-small)}
+.foot__mine{min-width:0;overflow-wrap:anywhere}
+.foot__top{padding-block:.6rem;text-decoration-color:transparent}
+.foot__top:hover{text-decoration-color:currentColor}
+/* where the dock leaves no room beside it, the last line stands above it */
+@media (max-width:60em){.foot__base{margin-bottom:var(--dock-room)}}
+/* on a laptop it moves together, so that the last screen holds all of it */
+@media (min-width:60em) and (max-height:56em){.foot__sign{margin-top:calc(6.5vh - .05em)}.foot__base{margin-top:5vh}}
+@media (forced-colors:active){.foot__sign{-webkit-mask:none;mask:none}}
+/* the light comes on while the end of the page comes into view */
+@property --lamp{syntax:"<number>";inherits:false;initial-value:1}
+@supports (animation-timeline:view()){
+  @media screen and (prefers-reduced-motion:no-preference){:root:where([data-motion=full]) .foot__sign{animation:lamp linear both;animation-timeline:--foot;animation-range:entry 30% entry 100%}}
+}
+@keyframes lamp{from{--lamp:0}}
+
+/* Set for a moment by main.js, when a page comes back from the browser's cache. */
+html[data-back] *,html[data-back] ::before,html[data-back] ::after{animation-timeline:auto!important;view-timeline:none!important;scroll-timeline:none!important}
+
+/* Going from page to page is a short dissolve, like one slide after another. */
+@view-transition{navigation:auto}
+::view-transition-group(*){animation-duration:.55s;animation-timing-function:var(--ease-in-out)}
+::view-transition-old(root){animation:.26s var(--ease-in-out) both page-out}
+::view-transition-new(root){animation:.42s .06s var(--ease-out) both page-in}
+@keyframes page-out{to{opacity:0}}
+@keyframes page-in{from{opacity:0}}
+@media (prefers-reduced-motion:reduce){
+  @view-transition{navigation:none}
+  *,::before,::after{animation-duration:1ms!important;animation-iteration-count:1!important;transition-duration:1ms!important;scroll-behavior:auto!important}
+}
+/* On paper: dark words, nothing to press, and the shade under words that lie on a photo, which browsers leave out. All
+   movement is for screens, so everything is in its place. */
+@media print{
+  :root:root{color-scheme:light}
+  .on-photo{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .dock,.skip,.switch,.reel__pull,.next{display:none!important}
+}

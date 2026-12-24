@@ -1,0 +1,323 @@
+namespace phos.api
+
+// Days with Phos: moves, deletions, replacements, words and uploads in any order, while folders go away and come back,
+// the disk fails and the power goes in the middle of a change. Beside it runs a model that knows nothing of names,
+// entries and trash: it only has the pictures, and where the owner thinks they are. After every step Phos has to
+// show exactly those, each of them once and with its words, and the first screen in the order that was chosen.
+
+/// A photo as the owner thinks of it. When it is `taken`, somebody has taken its file out by hand.
+@derive(std.Eq)
+priv struct Mine { picture: str, title: str, folder: str, taken: bool = false }
+
+@derive(std.Eq)
+priv struct World { photos: Vec<Mine>, hero: Vec<str> }
+
+/// One step of the owner's. Photos are meant by their pictures.
+priv enum Act {
+    Move { picture: str, to: str }
+    Delete { pictures: Vec<str> }
+    Swap { picture: str, by: str }
+    Name { picture: str, title: str }
+    Add { picture: str, folder: str }
+    Drop { folder: str }
+}
+
+/// What the world is after it, when all of it happens.
+priv fn World.after(w: World, act: Act) -> World {
+    let next = w.clone()
+    match act {
+        .Move { picture, to } => { for m in mut next.photos { if m.picture == picture { m.folder = to.clone() } } }
+        .Delete { pictures } => {
+            next.photos.retain { m => !pictures.contains(m.picture) }
+            next.hero.retain { p => !pictures.contains(p) }
+        }
+        .Swap { picture, by } => {
+            for m in mut next.photos { if m.picture == picture { m.picture = by.clone() } }
+            for p in mut next.hero { if p == picture { p = by.clone() } }
+        }
+        .Name { picture, title } => { for m in mut next.photos { if m.picture == picture { m.title = title.clone() } } }
+        .Add { picture, folder } => {
+            let back = false
+            for m in mut next.photos {
+                if m.picture == picture {
+                    m.taken = false
+                    back = true
+                }
+            }
+            if !back { next.photos.push(Mine { picture: picture.clone(), title: "", folder: folder.clone() }) }
+        }
+        .Drop { folder } => {
+            let gone: Vec<str> = []
+            for m in w.photos { if m.folder == folder { gone.push(m.picture.clone()) } }
+            next.photos.retain { m => m.folder != folder }
+            next.hero.retain { p => !gone.contains(p) }
+        }
+    }
+    next
+}
+
+priv fn bytes_of(picture: str) -> Vec<u8> {
+    let out: Vec<u8> = if picture.starts_with("png") { b"\x89PNG\r\n\x1a\n".to_vec() } else { b"\xff\xd8\xff\xe0".to_vec() }
+    // Each is as long as no other, because until somebody reads a photo its length has to do.
+    out.append_copy(std.bytes.of_str(" $picture ${"x".repeat((std.num.parse_u64(picture.split(" ")[1]) ?? 0) + 12)}"))
+    out
+}
+
+priv fn picture_at(id: str) -> str needs { std.sys.Fs } {
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read("/photos/$id") ?? [])
+    for kind in ["png ", "jpg "] { if text.contains(kind) { return "$kind${text.split(kind)[1].split(" ")[0]}" } }
+    ""
+}
+
+priv fn id_of(app: phos.server.App, picture: str) -> str needs { std.sys.Fs } {
+    for id in phos.moves.ids_of(library(app).library).items_view() { if picture_at(id) == picture { return id.clone() } }
+    ""
+}
+
+/// What developing would find out.
+priv fn read_all(app: phos.server.App) needs { std.sys.Fs } {
+    Shared.with_mutex(app.state, { mut s => { for c in mut s.library.categories { for p in mut c.photos {
+        let now = if p.print == "" || p.print.starts_with("~") { phos.library.print_now("/photos", p) } else { "" }
+        if now != "" { p.print = move now }
+    } } } })
+}
+
+/// Carries out one step. Returns which pictures a deletion has deleted, when it was one.
+priv fn act_on(app: phos.server.App, act: Act, name: str) -> Vec<str> needs { Machine } fails { phos.Trouble } {
+    match act {
+        .Move { picture, to } => { let _done = move_photo(app, id_of(app, picture), .None, MoveTo { to: to.clone() })? }
+        .Delete { pictures } => {
+            let ids: Vec<str> = [id_of(app, p) for p in pictures]
+            let done = drop_all(app, .None, Picked { photos: ids.clone() })?
+            let out: Vec<str> = []
+            for i in 0..ids.len() { if done.deleted.contains(ids[i]) { out.push(pictures[i].clone()) } }
+            return out
+        }
+        .Swap { picture, by } => swap_in(app, bytes_of(by), id_of(app, picture))?,
+        .Name { picture, title } => { let _done = edit_photo(app, id_of(app, picture), .None, PhotoPatch { title: .Some(title.clone()) })? }
+        .Add { picture, folder } => { let _done = upload(app, folder, .None, name, bytes_of(picture))? }
+        .Drop { folder } => { let _done = drop_all(app, .None, Picked { category: folder.clone() })? }
+    }
+    []
+}
+
+/// What is wrong with what Phos shows, when `w` is how it has to be and the folders `away` are not there.
+priv fn odd(app: phos.server.App, w: World, away: Vec<str>) -> str needs { std.sys.Fs } {
+    let seen: Vec<str> = []
+    let lib = library(app).library
+    for c in lib.categories {
+        for p in c.photos {
+            let picture = picture_at(p.id)
+            if seen.contains(picture) { return "${p.id} is $picture once more" }
+            let known = false
+            for m in w.photos {
+                if m.picture != picture || m.taken { continue }
+                known = true
+                if m.folder != c.slug { return "$picture is in ${c.slug}, not in ${m.folder}" }
+                if m.title != p.title { return "$picture is called ${p.title}, not ${m.title}" }
+            }
+            if !known { return "${p.id} shows $picture, which should not be there" }
+            seen.push(move picture)
+        }
+    }
+    for m in w.photos { if !m.taken && !away.contains(m.folder) && !seen.contains(m.picture) { return "${m.picture} is missing from ${m.folder}" } }
+    let hero = Shared.with_mutex(app.state, { mut s => s.live.home.hero.photos.clone() })
+    if hero.len() != w.hero.len() { return "the first screen has ${hero.len()} photos, not ${w.hero.len()}" }
+    let here = phos.moves.ids_of(lib)
+    for i in 0..hero.len() {
+        let there = here.contains(hero[i])
+        if there && picture_at(hero[i]) != w.hero[i] { return "the first screen shows ${hero[i]} in the place of ${w.hero[i]}" }
+        if !there && seen.contains(w.hero[i]) { return "the first screen misses ${w.hero[i]}" }
+    }
+    ""
+}
+
+/// Another number below `n`.
+priv fn roll(mut dice: u64, n: u64) -> u64 {
+    dice = (dice * 1103515245 + 12345) % 2147483648
+    (dice / 1024) % n
+}
+
+/// Takes a folder away, or brings it back when it is one of those `away`. False when there is none.
+priv fn carry_off(folder: str, mut away: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let back = away.contains(folder)
+    let (from, to) = if back { ("/photos/.away-$folder", "/photos/$folder") } else { ("/photos/$folder", "/photos/.away-$folder") }
+    if !std.sys.Fs.exists(from)? || std.sys.Fs.exists(to)? { return false }
+    std.sys.Fs.rename(from, to)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/photos"))?
+    if back { away.retain { f => f != folder } } else { away.push(folder.clone()) }
+    true
+}
+
+/// Goes on for `steps` steps, and says what went wrong, or nothing.
+priv fn live_through(seed: u64, steps: u64) -> str needs { Machine, std.sim.Disk } fails { std.sys.IoError, phos.Trouble } {
+    let dice = seed * 7919 + 17
+    let folders: Vec<str> = ["cars", "dogs", "wedding"]
+    let world = World { photos: [], hero: [] }
+    let number: u64 = 0
+    std.sys.Fs.make_dir_all("/config")?
+    std.sys.Fs.make_dir_all("/cache")?
+    for folder in folders {
+        std.sys.Fs.make_dir_all("/photos/$folder")?
+        let words = "photos:\n"
+        for file in ["a.jpg", "b.jpg"] {
+            number += 1
+            let picture = "jpg $number"
+            std.sys.Fs.write_durable("/photos/$folder/$file", bytes_of(picture), .Stable)?
+            words.push("  $file:\n    title: Title $number\n")
+            world.photos.push(Mine { picture: picture.clone(), title: "Title $number", folder: folder.clone() })
+            world.hero.push(move picture)
+        }
+        std.sys.Fs.write_durable("/photos/$folder/_meta.yaml", std.bytes.of_str(words), .Stable)?
+    }
+    for dir in ["/", "/photos", "/photos/cars", "/photos/dogs", "/photos/wedding", "/config"] { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))? }
+    let live = phos.store.clean(phos.Site {})
+    live.home.hero.photos = ["cars/a.jpg", "cars/b.jpg", "dogs/a.jpg", "dogs/b.jpg", "wedding/a.jpg", "wedding/b.jpg"]
+    let _version = phos.store.publish("/config", phos.moves.Journal {}, phos.Site {}, mut live)?
+    // After a power cut a change has happened or not, and it can take a while until anybody can see which.
+    let worlds: Vec<World> = [move world]
+    let away: Vec<str> = []
+    let step: u64 = 0
+    let said = ""
+    while step < steps {
+        let app = start()?
+        defer app.release()
+        let first = settle_on(app, mut worlds, away)?
+        if first != "" { return "seed $seed$said\nafter the start: $first" }
+        let on = true
+        while on && step < steps {
+            step += 1
+            let look = true
+            // Folders come and go, whether Phos looks or not.
+            if roll(mut dice, 4) == 0 {
+                let folder = folders[roll(mut dice, folders.len())].clone()
+                if carry_off(folder, mut away)? { said.push("\n$step: $folder ${if away.contains(folder) { "goes" } else { "comes" }}") }
+                look = roll(mut dice, 3) > 0
+                if look { let _lib = rescan(app)? }
+            }
+            if roll(mut dice, 2) == 0 { read_all(app) }
+            let known: Vec<Mine> = []
+            for m in worlds[0].photos { if id_of(app, m.picture) != "" { known.push(m.clone()) } }
+            let to = folders[roll(mut dice, folders.len())].clone()
+            let name = ["a.jpg", "b.jpg", "a.png", "new.jpg"][roll(mut dice, 4)].clone()
+            let which = roll(mut dice, 16)
+            let one = if known.is_empty() { Mine { picture: "", title: "", folder: "" } } else { known[roll(mut dice, known.len())].clone() }
+            let act = if one.picture == "" || which == 0 {
+                number += 1
+                Act.Add { picture: "${if name.ends_with("png") { "png" } else { "jpg" }} $number", folder: to }
+            } else if which < 5 {
+                if one.folder == to { continue }
+                Act.Move { picture: one.picture.clone(), to }
+            } else if which < 7 {
+                let both: Vec<str> = [one.picture.clone()]
+                let other = known[roll(mut dice, known.len())].picture.clone()
+                if other != one.picture { both.push(move other) }
+                Act.Delete { pictures: move both }
+            } else if which < 10 {
+                number += 1
+                Act.Swap { picture: one.picture.clone(), by: "${["png", "jpg"][roll(mut dice, 2)]} $number" }
+            } else if which < 12 {
+                number += 1
+                Act.Name { picture: one.picture.clone(), title: "Title $number" }
+            } else if which == 12 && roll(mut dice, 3) == 0 {
+                Act.Drop { folder: to }
+            } else if which == 13 && one.title != "" {
+                // Somebody takes the file out. Nobody could know it again under another name before it was read.
+                read_all(app)
+                let id = id_of(app, one.picture)
+                std.sys.Fs.remove("/photos/$id")?
+                std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/photos/${id.split("/")[0]}"))?
+                said.push("\n$step: somebody takes ${one.picture}")
+                for w in mut worlds { for m in mut w.photos { if m.picture == one.picture { m.taken = true } } }
+                let _lib = rescan(app)?
+                continue
+            } else {
+                // And sends it again.
+                let lost: Vec<Mine> = []
+                for m in worlds[0].photos { if m.taken && !away.contains(m.folder) { lost.push(m.clone()) } }
+                // Unless it may have arrived already.
+                for w in worlds { for m in w.photos { if !m.taken { lost.retain { l => l.picture != m.picture } } } }
+                if lost.is_empty() { continue }
+                let back = lost[roll(mut dice, lost.len())].clone()
+                Act.Add { picture: back.picture.clone(), folder: back.folder.clone() }
+            }
+            let next = [w.after(act) for w in worlds]
+            let danger = roll(mut dice, 6)
+            let at = roll(mut dice, 40) + 1
+            if danger == 0 { let _ = std.sim.Disk.run(std.sim.SimOp.Cut { at, before: roll(mut dice, 2) == 0 })? }
+            if danger == 1 { std.sim.Disk.faults(match roll(mut dice, 3) { 0 => std.sim.SimFsFaults { eio_at: at, space: 0 }, 1 => std.sim.SimFsFaults { eio_at: 0, space: 0, meta_eio_at: at }, _ => std.sim.SimFsFaults { eio_at: 0, space: 0, read_eio_at: at } }) }
+            let what = match act {
+                .Move { picture, to } => "$picture to $to", .Delete { pictures } => "delete ${std.text.join(pictures, ", ")}", .Swap { picture, by } => "$picture becomes $by"
+                .Name { picture, title } => "$picture is called $title", .Add { picture, folder } => "$picture as $name into $folder", .Drop { folder } => "delete $folder"
+            }
+            let gone: Vec<str> = []
+            let how = try { gone = act_on(app, act, name)?; "" } catch { phos.Trouble { message, .. } => message.clone() }
+            said.push("\n$step: $what${if danger == 0 { " (power goes at $at)" } else if danger == 1 { " (disk fails at $at)" } else { "" }}: ${if how == "" { "done" } else { how }}")
+            if danger == 0 {
+                std.sim.Disk.crash(roll(mut dice, 1000))
+                let _ = std.sim.Disk.run(std.sim.SimOp.Cut { at: 0, before: false })?
+                // Of two photos one can be gone.
+                if act is .Delete { pictures } { for p in pictures { for w in worlds.clone() { next.push(w.after(.Delete { pictures: [p.clone()] })) } } }
+                worlds.append_move(move next)
+                // Somebody can pull a plug before the next start.
+                on = false
+                if roll(mut dice, 2) == 0 {
+                    let folder = folders[roll(mut dice, folders.len())].clone()
+                    if carry_off(folder, mut away)? { said.push("\n$step: $folder ${if away.contains(folder) { "goes" } else { "comes" }} before the start") }
+                }
+                continue
+            }
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            // What was refused has not happened.
+            if how == "" { worlds = if act is .Delete { .. } { [w.after(.Delete { pictures: gone.clone() }) for w in worlds] } else { move next } }
+            let why = settle_on(app, mut worlds, away)?
+            if why != "" { return "seed $seed$said\n$why" }
+            if act is .Drop { folder } && how == "" {
+                folders.retain { f => f != folder }
+                number += 1
+                folders.push(add_category(app, NewCategory { name: "Set $number" })?.category.slug.clone())
+            }
+            if roll(mut dice, 8) == 0 { on = false }
+        }
+    }
+    // In the end everything is back.
+    for folder in away.clone() { let _back = carry_off(folder, mut away)? }
+    let app = start()?
+    defer app.release()
+    let why = settle_on(app, mut worlds, [])?
+    if why != "" { return "seed $seed$said\nin the end: $why" }
+    let left = phos.moves.held(Shared.with_mutex(app.state, { mut s => s.journal.clone() }))
+    if left.is_empty() { "" } else { "seed $seed$said\nleft: ${std.text.join(left, " ")}" }
+}
+
+/// Lets Phos look, and keeps those `worlds` that it shows. Says why when it is none of them.
+priv fn settle_on(app: phos.server.App, mut worlds: Vec<World>, away: Vec<str>) -> str needs { Machine } fails { phos.Trouble } {
+    let _lib = rescan(app)?
+    let out: Vec<World> = []
+    let why = ""
+    for w in worlds {
+        let wrong = odd(app, w, away)
+        if wrong == "" { if !out.contains(w) { out.push(w.clone()) } } else if why == "" { why = move wrong }
+    }
+    if out.is_empty() { return why }
+    worlds = move out
+    // As the server does every few seconds.
+    save_dirty_library(app)
+    ""
+}
+
+priv fn many(from: u64, to: u64) needs { std.sys.Host } fails { std.sys.IoError, phos.Trouble } {
+    for seed in from..to {
+        let why = provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, std.sim.SimDisk, std.sys.SimFs } { live_through(seed, 40) catch { std.sys.IoError { path, .. } => "seed $seed: $path", _ => ? } }
+        if why != "" { std.sys.Stdio.eprintln(why) }
+        assert why == ""
+    }
+}
+
+test "whatever happens to the disk, the owner finds every photo where it was left, part one" {
+    provide { std.sys.Host } { many(0, 300)? }
+}
+
+test "whatever happens to the disk, the owner finds every photo where it was left, part two" {
+    provide { std.sys.Host } { many(300, 600)? }
+}

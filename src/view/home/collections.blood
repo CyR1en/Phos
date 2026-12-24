@@ -1,0 +1,94 @@
+namespace phos.view
+
+/// As many full-screen covers as a visitor is asked to pass when the owner has not chosen any.
+priv const UNASKED: u64 = 6
+
+/// A name longer than this, in the size of the type, can need more than the window on a phone.
+const ENDLESS: f64 = 120.0
+
+/// The most lines about a panel that fit it in every window, in the narrowest column there is, in the size of the type.
+priv const TOLD: u64 = 8
+priv const COLUMN: f64 = 10.2
+
+/// Categories and galleries as full-screen photographs that slide over one another.
+pub fn collections_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library) {
+    let items: Vec<phos.CollectionItem> = []
+    let more = false
+    if site.home.collections.items.is_empty() {
+        for c in lib.categories { if home_cover_of(lib, c).is_some() { items.push(phos.CollectionItem { kind: "category", slug: c.slug.clone() }) } }
+        // One or two more than that are shown rather than hidden behind a link.
+        if items.len() > UNASKED + 2 { items.truncate(UNASKED); more = true }
+    } else {
+        items = site.home.collections.items.clone()
+    }
+    let body = http.HtmlBuf.new()
+    let seen: Set<str> = Set.new<str>()
+    let names: Set<str> = Set.new<str>()
+    let there = index(lib)
+    for one in items {
+        // A category and a gallery can have the same address.
+        let what = "${one.kind} ${one.slug}"
+        if seen.contains(what) { continue }
+        // A name may be used once on a page, or the browser drops the whole transition.
+        let morph = cover_name(one.slug)
+        if names.contains(morph) { morph = "" }
+        if !home_panel(mut body, site, lib, there, one, morph) { continue }
+        let _ = seen.insert(what)
+        let _ = names.insert(morph)
+    }
+    if seen.is_empty() { return }
+    h.raw("<section class=\"stack\"")
+    if site.home.collections.heading != "" {
+        h.raw(" aria-labelledby=\"collections-heading\"><h2 class=\"stack__heading wrap title whole\" id=\"collections-heading\" style=\"${longest_word(site.home.collections.heading)}\">")
+        h.text(site.home.collections.heading)
+        h.raw("</h2>")
+    } else { h.raw(" aria-label=\"Collections\">") }
+    h.raw("<ul class=\"stack__list\">")
+    h.safe((move body).finish())
+    h.raw("</ul>")
+    if more { h.raw("<p class=\"stack__more wrap\"><a class=\"stack__all title\" href=\"/galleries/\">See all galleries</a></p>") }
+    h.raw("</section>\n")
+}
+
+priv fn home_panel(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, there: Index, one: phos.CollectionItem, morph: str) -> bool {
+    if one.kind == "category" {
+        let .Some(c) = category(lib, one.slug) else { return false }
+        let .Some(p) = home_cover_of(lib, c) else { return false }
+        let n: u64 = 0
+        for x in c.photos { if x.key != "" { n += 1 } }
+        let name = if one.title != "" { one.title.clone() } else { c.name.clone() }
+        let text = if one.text != "" { one.text.clone() } else { c.description.clone() }
+        home_cover(mut h, p, album_href(site, c.slug), morph, name, text, n)
+        return true
+    }
+    for g in site.galleries {
+        if g.slug != one.slug || g.unlisted { continue }
+        let n = there.list(g.photos).len()
+        let .Some(p) = there.find(cover_id(there, g)) else { return false }
+        let name = if one.title != "" { one.title.clone() } else { g.name.clone() }
+        let text = if one.text != "" { one.text.clone() } else { g.description.clone() }
+        home_cover(mut h, p, gallery_href(g.slug), morph, name, text, n)
+        return true
+    }
+    false
+}
+
+priv fn home_cover(mut h: http.HtmlBuf, p: phos.Photo, href: str, morph: str, name: str, text: str, n: u64) {
+    // Such a panel grows, so it cannot stand still while the next one slides over it.
+    let endless = run_length(name) > ENDLESS
+    let told = lines_in_room(text, COLUMN) > TOLD
+    let long = if told { " stack__item--long stack__item--told" } else if endless { " stack__item--long" } else { "" }
+    // On a phone the text stands under the name. Four lines have their place there, and more take it from the name.
+    let lines = lines_in_room(text, 14.0)
+    let more = if lines > 4 && !told { ";--more:${lines - 4}" } else { "" }
+    h.raw("<li class=\"stack__item$long\"><a class=\"stack__panel on-photo\" href=\"${esc(href)}\"${bright(p)} style=\"--tone:${p.tone};--shade:${home_shade(p)};--bright:${num(luma_words(p))};--bright-tall:${num(luma_foot(p))};--lift:${num(lift(p))}$more\">")
+    // The gallery page gives its first photo the same name, so the browser carries one into the other.
+    h.raw(if morph == "" { "<span class=\"stack__cover\">" } else { "<span class=\"stack__cover\" style=\"view-transition-name:$morph\">" })
+    img(mut h, p, Img { sizes: covering(p, 45.0), class: "stack__photo", alt: .Some("") })
+    h.raw("</span><canvas class=\"stack__soft\" width=\"1\" height=\"1\" aria-hidden=\"true\"></canvas><span class=\"stack__words\"><span class=\"stack__name${if endless { " stack__name--long" } else { "" }} display\"${fitted_name(name)}>")
+    h.text(name)
+    h.raw("</span><span class=\"stack__about\">")
+    if text != "" { h.elem("span", [("class", "stack__text lede whole"), ("style", longest_word(text))], text) }
+    h.elem("span", [("class", "stack__count")], home_photographs(n))
+    h.raw("</span></span></a></li>")
+}

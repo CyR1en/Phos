@@ -1,0 +1,164 @@
+namespace phos.hero_tests
+
+priv fn photo(id: str, category: str, priority: i64) -> phos.Photo {
+    phos.Photo { id: id.clone(), category: category.clone(), key: id.replace("/", "-"), widths: [480, 1200], width: 3000, height: 2000, priority }
+}
+
+priv fn library() -> phos.Library {
+    phos.Library {
+        categories: [
+            phos.Category { slug: "a", photos: [photo("a/1.jpg", "a", 0), photo("a/2.jpg", "a", 0), photo("a/3.jpg", "a", 0)] },
+            phos.Category { slug: "b", photos: [photo("b/1.jpg", "b", 5), phos.Photo { id: "b/new.jpg", category: "b" }, photo("b/2.jpg", "b", 0)] },
+        ],
+    }
+}
+
+priv fn page(site: phos.Site, lib: phos.Library, logo: str) -> str {
+    phos.view.home(site, lib, phos.view.Ask { path: "/", logo: logo.clone() })
+}
+
+test "the owner's first photo fills the screen, then the highest priority does" {
+    let site = phos.Site {}
+    assert phos.view.hero_photo(site, library()) == "b/1.jpg"
+    site.home.hero.photos = ["gone/x.jpg", "a/2.jpg"]
+    assert phos.view.hero_photo(site, library()) == "a/2.jpg"
+    assert phos.view.hero_photo(phos.Site {}, phos.Library {}) == ""
+}
+
+test "the prints around it: the owner's own, then every category in turn, never one twice" {
+    let site = phos.Site {}
+    site.home.hero.photos = ["a/1.jpg", "b/2.jpg", "b/2.jpg", "b/new.jpg"]
+    let round = phos.view.hero_company(site, library(), "a/1.jpg")
+    assert std.text.join(round, " ") == "b/2.jpg b/1.jpg a/2.jpg a/3.jpg"
+}
+
+test "photos that a scene is about to show come last" {
+    let site = phos.Site {}
+    site.home.scenes = [phos.Scene { id: "s", desktop: [phos.Layer { photo: "a/1.jpg", w: 10.0, h: 10.0 }] }]
+    let round = phos.view.hero_company(site, library(), "b/1.jpg")
+    assert std.text.join(round, " ") == "a/2.jpg a/3.jpg b/2.jpg a/1.jpg"
+}
+
+test "a hero that stays still has no other prints" {
+    let site = phos.Site {}
+    let html = page(site, library(), "")
+    assert html.contains("data-effect=\"step-back\"")
+    assert html.count("class=\"hero__other\"") == 4
+    site.home.hero.effect = "still"
+    assert page(site, library(), "").count("class=\"hero__other\"") == 0
+    site.home.hero.effect = "step-back"
+    site.look.motion = "calm"
+    assert page(site, library(), "").contains("data-effect=\"still\"")
+}
+
+test "without photos there are still words and a way on" {
+    let html = page(phos.Site {}, phos.Library {}, "")
+    assert html.contains("class=\"hero__title\"><span class=\"display\" style=\"--m:")
+    assert html.contains("href=\"/galleries/\"")
+    assert !html.contains("class=\"hero__print\"")
+    assert html.contains("data-effect=\"still\"") && !html.contains("on-photo")
+}
+
+test "the logo and the name stand at the top, or the one of them the owner wants" {
+    let site = phos.Site {}
+    site.identity.name = "Ada & Co"
+    let mark = "<svg class=\"sign__mark\""
+    let own = "<span class=\"sign__logo sign__logo--ink\" style=\"--logo:url(/logo.svg)\"><img src=\"/logo.svg\" alt=\"\"></span>"
+    // The mark of Phos, until the owner has a logo.
+    assert page(site, library(), "").contains("<a class=\"mast__name sign sign--both\" style=\"--wide:")
+    assert page(site, library(), "").contains("\" href=\"/\" aria-current=\"page\">$mark")
+    assert page(site, library(), "").contains("<span class=\"sign__name\">Ada &amp; Co</span></a>")
+    assert page(site, library(), "ink").contains("$own<span class=\"sign__name\">Ada &amp; Co</span></a>")
+    assert !page(site, library(), "ink").contains(mark)
+    // A logo alone still says the name to a screen reader.
+    site.identity.sign = "logo"
+    assert page(site, library(), "ink").contains("$own<span class=\"vh\">Ada &amp; Co</span></a>")
+    assert !page(site, library(), "ink").contains("fonts/name.woff2")
+    site.identity.sign = "name"
+    let html = page(site, library(), "ink")
+    assert html.contains("<span class=\"sign__name\">Ada &amp; Co</span></a>") && html.contains("fonts/name.woff2")
+    assert !html.contains("sign__logo") && !html.contains(mark)
+}
+
+test "a name cannot end or hide the page's structured data" {
+    let site = phos.Site {}
+    site.about.name = "<!--<script></script>"
+    let html = phos.view.about(site, library(), phos.view.Ask { path: "/about/" })
+    assert html.contains("application/ld+json")
+    assert html.contains("\\u003c!--\\u003cscript>") && !html.contains("<!--<script")
+}
+
+/// What the first screen says about words that can need more room than a phone has.
+priv fn room(heading: str, text: str, primary: str, secondary: str) -> str {
+    let site = phos.Site {}
+    site.home.hero.heading = heading.clone()
+    site.home.hero.text = text.clone()
+    site.home.hero.primary = primary.clone()
+    site.home.hero.secondary = secondary.clone()
+    let html = page(site, library(), "")
+    if html.contains(" data-tall=\"all\"") { "all" } else if html.contains(" data-tall=\"low\"") { "low" } else { "" }
+}
+
+test "a first screen that needs more than the window scrolls to its end before the photo steps back" {
+    let long = "Unscripted moments and timeless photographs of people in love, from the mountains to the sea"
+    let text = "Two photographers for weddings, families and quiet days. ".repeat(3)
+    assert room("Light finds you", "Wedding and portrait photography.", "View work", "Contact") == ""
+    // Only a phone on its side is too low for these.
+    assert room(long, text, "View work", "Contact") == "low"
+    assert room("Light finds you", "", "See every photograph of last summer", "Ask about a date in the mountains") == "low"
+    // And no phone is high enough for a word without an end.
+    assert room("W".repeat(500), text, "View work", "Contact") == "all"
+    // Nor for a button with as many words as it may have. A label takes the lines it needs.
+    assert room("Light finds you", "", "Book a wedding ".repeat(33), "") == "all" && room("Light finds you", "", "W".repeat(500), "") == "all"
+    assert room("Memories of home", "Photographs of intimate weddings and elopements, in the mountains of Colorado and wherever the road may lead.",
+        "Book a wedding photography consultation", "Explore the complete portfolio") == "low"
+}
+
+test "the first screen has a stand-in that keeps the menu's place free, and nobody reads it twice" {
+    let site = phos.Site {}
+    site.home.hero.heading = "Memories of home"
+    site.home.hero.text = "Quiet \"weddings\""
+    site.home.hero.primary = "Book & plan"
+    let html = page(site, library(), "")
+    let stand = html.split("<div class=\"hero__stand wrap\" aria-hidden=\"true\"").get_cloned(1) ?? ""
+    stand = stand[0..(stand.find("</div></div></div>") ?? 0)].clone()
+    // The same words in the same order, with nothing to press and no text of its own.
+    assert stand.contains("<i class=\"hero__fold\"></i><span class=\"hero__mast") && stand.contains("data-say=\"Memories of home\"></b><div class=\"hero__foot\"><p class=\"hero__text lede\"")
+    assert stand.contains("data-say=\"Quiet &quot;weddings&quot;\"></p>") && stand.contains("<span class=\"btn\"><span data-say=\"Book &amp; plan\"></span></span>")
+    assert !stand.contains("<a ") && html.count(">Book &amp; plan<") == 1 && html.count(">Memories of home<") == 1
+    // It is as wide and as high as what is seen.
+    assert html.count("hero__text lede\" style=\"--calm:1\"") == 2 && html.count("<span class=\"btn\">") == 2
+}
+
+/// The home page with this title under its first photo.
+priv fn card(title: str) -> str {
+    let lib = library()
+    lib.categories[1].photos[0].title = title.clone()
+    page(phos.Site {}, lib, "")
+}
+
+test "a long title beside the print can also stand below the wall" {
+    let long = "The afternoon we spent with family and friends, the rainstorms and the fleeting light. ".repeat(5).trim()
+    let html = card(long)
+    let high = phos.view.height_in(long, "1.05rem", "1.27rem", 10.0, 60.0).replace("var(--room)", "var(--mw)")
+    // hero.css shows one of the two, whichever has the room.
+    assert html.count(";--card:$high\"") == 2 && html.contains("<p class=\"hero__label\"><b>$long</b>") && html.contains("<p class=\"hero__caption\"><b>$long</b>")
+    assert card("Dawn").contains("hero__label") && !card("Dawn").contains("hero__caption")
+    assert !card("").contains("hero__label") && !card("").contains("--card:")
+}
+
+test "the heading keeps its own room free, in its words and out of sight" {
+    let site = phos.Site {}
+    site.home.hero.heading = "\"Light\" <finds> & you"
+    let html = page(site, library(), "")
+    let shape = phos.view.shape(site.home.hero.heading)
+    assert html.contains("<div class=\"hero__words wrap\" style=\"$shape\">") && html.contains("aria-hidden=\"true\" style=\"$shape\">")
+    assert html.contains("<b class=\"hero__least\" data-say=\"&quot;Light&quot; &lt;finds&gt; &amp; you\"></b>")
+    // Without a heading of its own the page shows the name.
+    site.home.hero.heading = ""
+    site.identity.name = "Ada & Co"
+    assert page(site, library(), "").contains(" data-say=\"Ada &amp; Co\"")
+    // The photo has a place of its own, so it can stay in the window while the words scroll.
+    assert html.contains("<div class=\"hero__sky\"><a class=\"hero__print\"")
+    assert !page(site, phos.Library {}, "").contains("hero__sky")
+}
