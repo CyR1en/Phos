@@ -33,10 +33,10 @@ pub fn Pace.allows(mut p: Pace, client: str, now: i64) -> bool {
 }
 
 /// What the visitor wrote, tidied, or the sentence that says what to change.
-pub fn read_letter(form: Vec<(str, str)>) -> phos.Message fails { phos.Trouble } {
-    let name = one_line(http.Form.get_cloned(form, "name") ?? "")
-    let email = one_line(http.Form.get_cloned(form, "email") ?? "")
-    let text = paragraphs(http.Form.get_cloned(form, "message") ?? "")
+pub fn read_letter(form: web.FormData) -> phos.Message fails { phos.Trouble } {
+    let name = one_line(form.get("name") ?? "")
+    let email = one_line(form.get("email") ?? "")
+    let text = paragraphs(form.get("message") ?? "")
     if name == "" { fail say("Enter your name.") }
     if name.len() > 200 { fail say("That name is too long.") }
     if email == "" { fail say("Enter your email address.") }
@@ -90,19 +90,27 @@ priv struct Sent { sent: bool = true }
 
 /// The answer for a browser without scripts. Its Back button still has the words.
 priv fn sorry(status: u64, message: str) -> http.Response {
-    let h = http.HtmlBuf.new()
-    h.raw("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"dark light\"><title>Not sent</title><style>body{font:1.125rem/1.5 system-ui,sans-serif;max-width:34em;margin:20vh auto;padding:0 1.5rem}</style></head><body><h1>Your message was not sent</h1><p>")
-    h.text(message)
-    h.raw("</p><p>Go back to change it, or <a href=\"/contact/\">start again</a>.</p></body></html>\n")
-    http.Response.text(status.to_u16(), (move h).finish().into_str())
+    let head = web.Head.new("Not sent")
+    head.view_transitions = false
+    head.color_scheme = "dark light"
+    head.style("body{font:1.125rem/1.5 system-ui,sans-serif;max-width:34em;margin:20vh auto;padding:0 1.5rem}")
+    let v = web.View.new<web.NoMsg>()
+    v.h1 { v => v.text("Your message was not sent") }
+    v.p { v => v.text(message) }
+    v.p { v =>
+        v.text("Go back to change it, or ")
+        v.a("/contact/") { v => v.text("start again") }
+        v.text(".")
+    }
+    http.Response.text(status.to_u16(), web.Document.from_view(move head, v).render())
         .with_content_type("text/html; charset=utf-8")
         .with_header("Cache-Control", phos.server.PRIVATE)
 }
 
 priv fn accept(app: phos.server.App, req: http.Request) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { phos.Trouble } {
-    let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
+    let form = web.form_parse(std.text.from_utf8_lossy(req.body_bytes()))
     // Only a robot fills in the field that people cannot see. It gets thanked like everyone else.
-    if (http.Form.get_cloned(form, "website") ?? "").trim() != "" { return }
+    if (form.get("website") ?? "").trim() != "" { return }
     let letter = read_letter(form)?
     let now = phos.server.unix()
     let client = phos.api.client(app, req)

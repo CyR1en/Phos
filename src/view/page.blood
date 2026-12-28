@@ -1,6 +1,6 @@
 namespace phos.view
 
-// The document every page shares, and the one entry point that turns a path into HTML.
+// The document every public page shares.
 // Rendering is pure: it needs no services, so the server, the admin preview, the `phos render`
 // command and the tests all get the same bytes for the same inputs.
 
@@ -50,141 +50,162 @@ pub struct Doc {
     pub noindex: bool = false
 }
 
-pub fn render(site: phos.Site, lib: phos.Library, ask: Ask) -> Rendered {
-    let path = ask.path.trim_matches("/")
-    if path == "" { return Rendered { html: home(site, lib, ask) } }
-    if path == "about" { return Rendered { html: about(site, lib, ask) } }
-    if path == "contact" { return Rendered { html: contact(site, lib, ask) } }
-    if path == "galleries" { return Rendered { html: galleries(site, lib, ask) } }
-    if path == "photos/all" { return Rendered { html: photos(site, lib, ask) } }
-    let slug = path.strip_prefix("galleries/") ?? ""
-    if slug != "" {
-        if gallery(site, lib, ask, slug) is .Some(html) { return Rendered { html } }
+/// The editor and CSS need data attributes on html and body before the first paint.
+/// Build those elements in the view too. web.Document only exposes classes and body_style.
+priv fn document_html(v: web.View<web.NoMsg>) -> str {
+    "<!doctype html>\n${v.render_html(.Static)}\n"
+}
+
+priv fn layout(site: phos.Site, lib: phos.Library, ask: Ask, doc: Doc, content: (mut web.View<web.NoMsg>) -> ()) -> web.View<web.NoMsg> {
+    let v = web.View.new<web.NoMsg>()
+    v.el("html") { v =>
+        v.attr("lang", if site.identity.language == "" { "en" } else { site.identity.language })
+        v.data("mode", site.look.mode)
+        v.data("palette", site.look.palette)
+        v.data("glass", site.look.glass)
+        v.data("letterforms", site.look.letterforms)
+        v.data("motion", site.look.motion)
+        v.bool_attr("data-preview", ask.preview)
+        v.el("head") { v =>
+            head(mut v, site, lib, ask, doc)
+            owner_html(mut v, ask, ask.head_html)
+        }
+        v.el("body") { v =>
+            v.data("page", doc.kind)
+            if doc.tone != "" { v.style_attr("--tone:${doc.tone}") }
+            v.a("#main") { v => v.class("skip"); v.text("Skip to content") }
+            masthead(mut v, site, ask, doc)
+            v.main_el { v =>
+                v.id("main")
+                content(mut v)
+            }
+            footer(mut v, site, lib, ask, doc)
+            dock(mut v, site, doc)
+            owner_html(mut v, ask, ask.body_html)
+        }
     }
-    Rendered { status: 404, html: missing(site, lib, ask) }
+    v
 }
 
-/// Everything up to and including `<main>`.
-pub fn open_page(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask, doc: Doc) {
-    let look = site.look
-    h.raw("<!doctype html>\n")
-    h.raw("<html lang=\"")
-    h.text(if site.identity.language == "" { "en" } else { site.identity.language })
-    h.raw("\" data-mode=\"")
-    h.text(look.mode)
-    h.raw("\" data-palette=\"")
-    h.text(look.palette)
-    h.raw("\" data-glass=\"")
-    h.text(look.glass)
-    h.raw("\" data-letterforms=\"")
-    h.text(look.letterforms)
-    h.raw("\" data-motion=\"")
-    h.text(look.motion)
-    h.raw("\"")
-    if ask.preview { h.raw(" data-preview") }
-    h.raw(">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n")
-    head(mut h, site, lib, ask, doc)
-    h.raw(ask.head_html)
-    h.raw("</head>\n<body data-page=\"")
-    h.text(doc.kind)
-    h.raw("\"")
-    if doc.tone != "" {
-        h.raw(" style=\"--tone:")
-        h.text(doc.tone)
-        h.raw("\"")
-    }
-    h.raw(">\n<a class=\"skip\" href=\"#main\">Skip to content</a>\n")
-    masthead(mut h, site, ask, doc)
-    h.raw("<main id=\"main\">\n")
+/// Only files supplied by the operator can add markup. They may count visits, so skip previews.
+priv fn owner_html(mut v: web.View<web.NoMsg>, ask: Ask, snippet: str) {
+    if !ask.preview && snippet != "" { v.raw_html(web.SafeHtml.raw_trusted(snippet.clone())) }
 }
 
-/// `</main>`, the footer, the dock and the scripts.
-pub fn close_page(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask, doc: Doc) {
-    h.raw("</main>\n")
-    footer(mut h, site, lib, ask, doc)
-    dock(mut h, site, doc)
-    h.raw(ask.body_html)
-    h.raw("</body>\n</html>\n")
-}
-
-priv fn head(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask, doc: Doc) {
+priv fn head(mut v: web.View<web.NoMsg>, site: phos.Site, lib: phos.Library, ask: Ask, doc: Doc) {
     let name = site.identity.name
     let title = if doc.title == "" { name.clone() } else { "${doc.title} – $name" }
-    let about = if doc.description == "" { site.identity.description.clone() } else { doc.description.clone() }
-    h.elem("title", [], title)
-    h.raw("\n")
-    if about != "" { meta(mut h, "name", "description", about) }
-    if doc.noindex || ask.preview { meta(mut h, "name", "robots", "noindex") }
-    meta(mut h, "name", "color-scheme", if site.look.mode == "auto" { "dark light" } else { site.look.mode })
+    let about = if doc.description == "" { site.identity.description } else { doc.description }
+    charset(mut v, "width=device-width, initial-scale=1, viewport-fit=cover")
+    v.el("title") { v => v.text(title) }
+    if about != "" { meta(mut v, "name", "description", about) }
+    if doc.noindex || ask.preview { meta(mut v, "name", "robots", "noindex") }
+    meta(mut v, "name", "color-scheme", if site.look.mode == "auto" { "dark light" } else { site.look.mode })
     if ask.origin != "" {
-        h.raw("<link rel=\"canonical\" href=\"")
-        h.text("${ask.origin}${doc.path}")
-        h.raw("\">\n")
-        meta(mut h, "property", "og:url", "${ask.origin}${doc.path}")
+        link(mut v, "canonical", "${ask.origin}${doc.path}")
+        meta(mut v, "property", "og:url", "${ask.origin}${doc.path}")
     }
-    meta(mut h, "property", "og:type", "website")
-    meta(mut h, "property", "og:site_name", name)
-    meta(mut h, "property", "og:title", title)
-    if about != "" { meta(mut h, "property", "og:description", about) }
-    share_image(mut h, site, lib, ask, doc)
-    h.raw("<link rel=\"icon\" href=\"/favicon.svg\">\n")
-    if site.look.mode == "auto" || doc.kind == "home" { h.raw("<script src=\"${ask.assets}/site/js/early.js\"></script>\n") }
-    h.raw("<link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin href=\"${ask.assets}/fonts/commissioner.woff2\">\n")
-    h.raw("<link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin href=\"${ask.assets}/fonts/name.woff2\">\n")
-    h.raw("<link rel=\"stylesheet\" href=\"${ask.assets}/site.css\">\n")
-    h.raw("<script type=\"module\" src=\"${ask.assets}/site/js/main.js\"></script>\n")
+    meta(mut v, "property", "og:type", "website")
+    meta(mut v, "property", "og:site_name", name)
+    meta(mut v, "property", "og:title", title)
+    if about != "" { meta(mut v, "property", "og:description", about) }
+    share_image(mut v, site, lib, ask, doc)
+    link(mut v, "icon", "/favicon.svg")
+    if site.look.mode == "auto" || doc.kind == "home" {
+        v.el("script") { v => v.src("${ask.assets}/site/js/early.js") }
+    }
+    for font in ["commissioner", "name"] {
+        v.el("link") { v =>
+            v.rel("preload")
+            v.attr("as", "font")
+            v.type_attr("font/woff2")
+            v.bool_attr("crossorigin", true)
+            v.href("${ask.assets}/fonts/$font.woff2")
+        }
+    }
+    link(mut v, "stylesheet", "${ask.assets}/site.css")
+    v.el("script") { v => v.type_attr("module"); v.src("${ask.assets}/site/js/main.js") }
     if doc.json_ld != "" {
-        h.raw("<script type=\"application/ld+json\">")
-        // `<!--<script>` would hide the end of this element from the browser, so no `<` at all.
-        h.raw(doc.json_ld.replace("<", "\\u003c"))
-        h.raw("</script>\n")
+        v.el("script") { v =>
+            v.type_attr("application/ld+json")
+            v.raw_html(web.SafeHtml.raw_trusted(web.escape_script_json(doc.json_ld)))
+        }
     }
 }
 
-priv fn share_image(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask, doc: Doc) {
+priv fn share_image(mut v: web.View<web.NoMsg>, site: phos.Site, lib: phos.Library, ask: Ask, doc: Doc) {
     if ask.origin == "" { return }
-    let id = if doc.photo != "" { doc.photo.clone() } else { site.identity.share_photo.clone() }
+    let id = if doc.photo != "" { doc.photo } else { site.identity.share_photo }
     let .Some(p) = find(lib, id) else { return }
     let w = width_near(p, 1200)
     if w == 0 || p.width == 0 { return }
-    meta(mut h, "property", "og:image", "${ask.origin}${src(p, w)}")
-    meta(mut h, "property", "og:image:width", "$w")
-    meta(mut h, "property", "og:image:height", "${(w.to_u64() * p.height.to_u64()) / p.width.to_u64()}")
-    meta(mut h, "name", "twitter:card", "summary_large_image")
+    meta(mut v, "property", "og:image", "${ask.origin}${src(p, w)}")
+    meta(mut v, "property", "og:image:width", "$w")
+    meta(mut v, "property", "og:image:height", "${(w.to_u64() * p.height.to_u64()) / p.width.to_u64()}")
+    meta(mut v, "name", "twitter:card", "summary_large_image")
 }
 
-priv fn meta(mut h: http.HtmlBuf, key: str, name: str, content: str) {
-    h.raw("<meta $key=\"$name\" content=\"")
-    h.text(content)
-    h.raw("\">\n")
+priv fn charset(mut v: web.View<web.NoMsg>, viewport: str) {
+    v.el("meta") { v => v.attr("charset", "utf-8") }
+    meta(mut v, "name", "viewport", viewport)
 }
 
-priv fn masthead(mut h: http.HtmlBuf, site: phos.Site, ask: Ask, doc: Doc) {
-    h.raw("<header class=\"mast\"><a${sign_attrs(site, ask, "mast__name")} href=\"/\"")
-    if doc.kind == "home" { h.raw(" aria-current=\"page\"") }
-    h.raw(">")
-    sign(mut h, site, ask)
-    h.raw("</a></header>\n")
+priv fn meta(mut v: web.View<web.NoMsg>, key: str, name: str, content: str) {
+    v.el("meta") { v => v.attr(key, name); v.attr("content", content) }
+}
+
+priv fn link(mut v: web.View<web.NoMsg>, rel: str, href: str) {
+    v.el("link") { v => v.rel(rel); v.href(href) }
+}
+
+priv fn masthead(mut v: web.View<web.NoMsg>, site: phos.Site, ask: Ask, doc: Doc) {
+    v.header { v =>
+        v.class("mast")
+        v.el("a") { v =>
+            sign_attrs(mut v, site, ask, "mast__name")
+            v.href("/")
+            if doc.kind == "home" { v.aria("current", "page") }
+            sign(mut v, site, ask)
+        }
+    }
 }
 
 /// The floating glass navigation. It sits last in the document and above everything on screen.
-priv fn dock(mut h: http.HtmlBuf, site: phos.Site, doc: Doc) {
-    h.raw("<nav class=\"dock glass\" aria-label=\"Main\" data-dock><ul class=\"dock__list\">")
-    dock_item(mut h, "/", "Home", doc.kind == "home")
-    dock_item(mut h, "/galleries/", "Galleries", doc.kind == "galleries" || doc.kind == "gallery" || doc.kind == "photos")
-    dock_item(mut h, "/about/", "About", doc.kind == "about")
-    dock_item(mut h, "/contact/", "Contact", doc.kind == "contact")
-    h.raw("</ul>")
-    if site.look.mode == "auto" {
-        h.raw("<button class=\"dock__mode\" type=\"button\" data-mode-toggle aria-label=\"Switch between dark and light\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"8.25\"/><path d=\"M12 3.75a8.25 8.25 0 0 1 0 16.5z\"/></svg></button>")
+priv fn dock(mut v: web.View<web.NoMsg>, site: phos.Site, doc: Doc) {
+    v.nav { v =>
+        v.class("dock glass")
+        v.aria_label("Main")
+        v.bool_attr("data-dock", true)
+        v.ul { v =>
+            v.class("dock__list")
+            nav_item(mut v, "dock__link", "/", "Home", doc.kind == "home")
+            nav_item(mut v, "dock__link", "/galleries/", "Galleries", doc.kind == "galleries" || doc.kind == "gallery" || doc.kind == "photos")
+            nav_item(mut v, "dock__link", "/about/", "About", doc.kind == "about")
+            nav_item(mut v, "dock__link", "/contact/", "Contact", doc.kind == "contact")
+        }
+        if site.look.mode == "auto" {
+            v.button { v =>
+                v.class("dock__mode")
+                v.type_attr("button")
+                v.bool_attr("data-mode-toggle", true)
+                v.aria_label("Switch between dark and light")
+                v.svg("0 0 24 24") { v =>
+                    v.aria_hidden()
+                    v.svg_circle { v => v.attr("cx", "12"); v.attr("cy", "12"); v.attr("r", "8.25") }
+                    v.svg_path("M12 3.75a8.25 8.25 0 0 1 0 16.5z")
+                }
+            }
+        }
     }
-    h.raw("</nav>\n")
 }
 
-priv fn dock_item(mut h: http.HtmlBuf, href: str, label: str, current: bool) {
-    h.raw("<li><a class=\"dock__link\" href=\"$href\"")
-    if current { h.raw(" aria-current=\"page\"") }
-    h.raw(">")
-    h.text(label)
-    h.raw("</a></li>")
+priv fn nav_item(mut v: web.View<web.NoMsg>, class: str, href: str, label: str, current: bool) {
+    v.li { v =>
+        v.el("a") { v =>
+            v.class(class)
+            v.href(href)
+            if current { v.aria("current", "page") }
+            v.text(label)
+        }
+    }
 }

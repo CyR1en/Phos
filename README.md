@@ -17,10 +17,9 @@ the site itself, and publish.
 
 ## Before you start
 
-Phos is written in [Blood](https://blood-lang.org/), an early pre-alpha language that
-promises no compatibility before its version 1.0. The Docker image pins the exact compiler, so a
-build today and a build next year use the same one. If you would rather not depend on something that
-young, Phos is not for you yet.
+Phos is written in [Blood](https://blood-lang.org/) and renders its pages on the server with
+[blood-web](https://github.com/anomalyco/blood-web). Both are experimental. The project pins
+the compiler and the exact revision of blood-web so a rebuild uses the same versions.
 
 ## Quick start
 
@@ -66,14 +65,15 @@ Astro plugins do not.
 
 ## Development
 
-Install Blood 0.0.20 and Clang 16 or newer. The [Blood installer](https://blood-lang.org/install.sh)
-takes `--version 0.0.20`. Then:
+Install Git, Blood 0.0.23 and Clang 16 or newer. The [Blood installer](https://blood-lang.org/install.sh)
+takes `--version 0.0.23`. The first build needs network access to fetch the packages in `package.lock`.
 
 ```sh
+blood pkg fetch                                 # fetch the pinned dependencies, including blood-web
 blood build -o build/phos                       # compile
 PHOS_DEV=1 ADMIN_PASSWORD=phos build/phos       # run on ./photos and ./config, picking up edits in web/
 blood test                                      # test the server
-node --test 'web/**/*.test.mjs'                 # test the admin's scripts
+node --test 'web/**/*.test.mjs'                 # test the browser scripts and styles
 tests/smoke.sh build/phos                       # test the whole thing from outside, or an image
 ```
 

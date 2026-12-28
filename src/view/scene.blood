@@ -10,8 +10,15 @@ namespace phos.view
 // exception is a layer that holds a single picture: it stays as large as its file. So a print is
 // one picture and nothing else, and light and dust are small canvases that `scene.js` paints.
 
+/// The editor and the command line use the same fragment that goes into the home page.
+pub fn scene_html(one: phos.Scene, lib: phos.Library) -> str {
+    let v = web.View.new<web.NoMsg>()
+    scene(mut v, one, lib)
+    v.render_html(.Static)
+}
+
 /// One scroll-driven collage, with the CSS that moves it.
-pub fn scene(mut h: http.HtmlBuf, scene: phos.Scene, lib: phos.Library, _look: phos.Look) {
+priv fn scene(mut v: web.View<web.NoMsg>, scene: phos.Scene, lib: phos.Library) {
     let there = index(lib)
     let phone = scene_stand(scene, there, true)
     let wide = scene_stand(scene, there, false)
@@ -20,30 +27,33 @@ pub fn scene(mut h: http.HtmlBuf, scene: phos.Scene, lib: phos.Library, _look: p
     let run = phos.motion.runway(scene.length, words)
     let scope = scene_ident(scene.id)
 
-    h.raw("<style>\n")
-    scene_keyframes(mut h, phone, scope)
-    scene_keyframes(mut h, wide, scope)
-    if words { scene_line_keyframes(mut h, run, scope, scene_told(scene)) }
-    if scene.atmosphere == "vignette" { scene_vignette_keyframes(mut h, run, scope) }
-    h.raw("</style>\n<section class=\"scene\" id=\"")
-    h.text(scene.id)
-    h.raw("\" data-scene data-atmosphere=\"")
-    h.text(scene.atmosphere)
-    h.raw("\"")
-    if phone.prints.is_empty() { h.raw(" data-no-phone") }
-    if wide.prints.is_empty() { h.raw(" data-no-wide") }
-    if scene_told(scene) { h.raw(" data-told") }
-    if words {
-        h.raw(" aria-labelledby=\"")
-        h.text(scene.id)
-        h.raw("-line\"")
+    // Keyframes are CSS made of numbers and scene_ident's restricted alphabet.
+    let css = "\n"
+    scene_keyframes(mut css, phone, scope)
+    scene_keyframes(mut css, wide, scope)
+    if words { scene_line_keyframes(mut css, run, scope, scene_told(scene)) }
+    if scene.atmosphere == "vignette" { scene_vignette_keyframes(mut css, run, scope) }
+    v.el("style") { v => v.text(css) }
+    v.section { v =>
+        v.class("scene")
+        v.id(scene.id)
+        v.bool_attr("data-scene", true)
+        v.data("atmosphere", scene.atmosphere)
+        v.bool_attr("data-no-phone", phone.prints.is_empty())
+        v.bool_attr("data-no-wide", wide.prints.is_empty())
+        v.bool_attr("data-told", scene_told(scene))
+        if words { v.aria("labelledby", "${scene.id}-line") }
+        v.style_attr("--run:${num(run)}")
+        v.div { v =>
+            v.class("scene__stage")
+            scene_set(mut v, scene, there, phone, scope)
+            scene_set(mut v, scene, there, wide, scope)
+            if scene.atmosphere == "vignette" {
+                v.canvas { v => v.class("scene__vignette"); v.style_attr("--a:$scope-vignette"); v.aria_hidden() }
+            }
+            if words { scene_line(mut v, scene, scope) }
+        }
     }
-    h.raw(" style=\"--run:${num(run)}\">\n<div class=\"scene__stage\">\n")
-    scene_set(mut h, scene, there, phone, scope)
-    scene_set(mut h, scene, there, wide, scope)
-    if scene.atmosphere == "vignette" { h.raw("<canvas class=\"scene__vignette\" style=\"--a:$scope-vignette\" aria-hidden=\"true\"></canvas>\n") }
-    if words { scene_line(mut h, scene, scope) }
-    h.raw("</div>\n</section>\n")
 }
 
 priv fn scene_words(scene: phos.Scene) -> bool { scene.text.trim() != "" || scene.caption.trim() != "" }
@@ -119,7 +129,7 @@ priv fn scene_band_rank(s: SceneStand, b: u64) -> Option<f64> {
 
 // -- Keyframes ---------------------------------------------------------------
 
-priv fn scene_keyframes(mut h: http.HtmlBuf, s: SceneStand, scope: str) {
+priv fn scene_keyframes(mut css: str, s: SceneStand, scope: str) {
     if s.prints.is_empty() { return }
     let run = s.camera.run
     let ys = phos.motion.positions(run)
@@ -137,8 +147,8 @@ priv fn scene_keyframes(mut h: http.HtmlBuf, s: SceneStand, scope: str) {
             if there { last = y; size = seen.scale }
             moves.push(phos.motion.Key { y, a: size, b: seen.drop, c: if there { seen.opacity } else { 0.0 } })
         }
-        scene_travel(mut h, scene_name(s, scope, "$k"), run, move moves)
-        scene_gone(mut h, scene_name(s, scope, "${k}v"), run, last)
+        scene_travel(mut css, scene_name(s, scope, "$k"), run, move moves)
+        scene_gone(mut css, scene_name(s, scope, "${k}v"), run, last)
     }
     for b in 0..3 {
         let .Some(rank) = scene_band_rank(s, b) else { continue }
@@ -149,8 +159,8 @@ priv fn scene_keyframes(mut h: http.HtmlBuf, s: SceneStand, scope: str) {
             if seen.opacity > 0.0 { last = y }
             light.push(phos.motion.Key { y, a: seen.scale, c: seen.opacity })
         }
-        scene_travel(mut h, scene_name(s, scope, "g$b"), run, move light)
-        scene_gone(mut h, scene_name(s, scope, "g${b}v"), run, last)
+        scene_travel(mut css, scene_name(s, scope, "g$b"), run, move light)
+        scene_gone(mut css, scene_name(s, scope, "g${b}v"), run, last)
     }
     if s.dust {
         for b in 0..3 {
@@ -161,90 +171,99 @@ priv fn scene_keyframes(mut h: http.HtmlBuf, s: SceneStand, scope: str) {
                 if seen.opacity > 0.0 { last = y }
                 motes.push(phos.motion.Key { y, a: seen.scale, c: seen.opacity })
             }
-            scene_travel(mut h, scene_name(s, scope, "d$b"), run, move motes)
-            scene_gone(mut h, scene_name(s, scope, "d${b}v"), run, last)
+            scene_travel(mut css, scene_name(s, scope, "d$b"), run, move motes)
+            scene_gone(mut css, scene_name(s, scope, "d${b}v"), run, last)
         }
     }
 }
 
 /// Hides what was last seen at `last`. Out of sight is out of reach, for the pointer and for the Tab key. Light and dust
 /// need it for Safari, which may go on showing a layer that has faded to nothing when the page jumps past it.
-priv fn scene_gone(mut h: http.HtmlBuf, name: str, run: f64, last: f64) {
+priv fn scene_gone(mut css: str, name: str, run: f64, last: f64) {
     let end = phos.motion.percent(run, last + 1.0)
-    h.raw("@keyframes $name{0%,${pct(end)}{visibility:visible}${pct(end + 0.01)},to{visibility:hidden}}\n")
+    css.push("@keyframes $name{0%,${pct(end)}{visibility:visible}${pct(end + 0.01)},to{visibility:hidden}}\n")
 }
 
-priv fn scene_travel(mut h: http.HtmlBuf, name: str, run: f64, move keys: Vec<phos.motion.Key>) {
+priv fn scene_travel(mut css: str, name: str, run: f64, move keys: Vec<phos.motion.Key>) {
     let drops = false
     for k in keys { if k.b != 0.0 { drops = true } }
-    h.raw("@keyframes $name{")
+    css.push("@keyframes $name{")
     for k in phos.motion.thin(keys, phos.motion.Key { y: 0.0, a: 0.004, b: 0.12, c: 0.005 }) {
         let drop = if drops { "translateY(${num(k.b)}lvh) " } else { "" }
-        h.raw("${pct(phos.motion.percent(run, k.y))}{transform:${drop}scale(${num(k.a)});opacity:${num(k.c)}}")
+        css.push("${pct(phos.motion.percent(run, k.y))}{transform:${drop}scale(${num(k.a)});opacity:${num(k.c)}}")
     }
-    h.raw("}\n")
+    css.push("}\n")
 }
 
-priv fn scene_fade(mut h: http.HtmlBuf, name: str, run: f64, move keys: Vec<phos.motion.Key>) {
-    h.raw("@keyframes $name{")
+priv fn scene_fade(mut css: str, name: str, run: f64, move keys: Vec<phos.motion.Key>) {
+    css.push("@keyframes $name{")
     for k in phos.motion.thin(keys, phos.motion.Key { y: 0.0, a: 0.012 }) {
-        h.raw("${pct(phos.motion.percent(run, k.y))}{opacity:${num(k.a)}}")
+        css.push("${pct(phos.motion.percent(run, k.y))}{opacity:${num(k.a)}}")
     }
-    h.raw("}\n")
+    css.push("}\n")
 }
 
-priv fn scene_line_keyframes(mut h: http.HtmlBuf, run: f64, scope: str, told: bool) {
+priv fn scene_line_keyframes(mut css: str, run: f64, scope: str, told: bool) {
     let keys: Vec<phos.motion.Key> = []
     for y in phos.motion.positions(run) {
         let l = phos.motion.line(run, if told { std.f64.min(y, run) } else { y })
         keys.push(phos.motion.Key { y, a: l.scale, c: l.opacity })
     }
-    scene_travel(mut h, "$scope-line", run, move keys)
+    scene_travel(mut css, "$scope-line", run, move keys)
 }
 
-priv fn scene_vignette_keyframes(mut h: http.HtmlBuf, run: f64, scope: str) {
+priv fn scene_vignette_keyframes(mut css: str, run: f64, scope: str) {
     let keys: Vec<phos.motion.Key> = []
     for y in phos.motion.positions(run) { keys.push(phos.motion.Key { y, a: phos.motion.vignette(run, y) }) }
-    scene_fade(mut h, "$scope-vignette", run, move keys)
+    scene_fade(mut css, "$scope-vignette", run, move keys)
 }
 
 // -- Markup ------------------------------------------------------------------
 
-priv fn scene_set(mut h: http.HtmlBuf, scene: phos.Scene, there: Index, s: SceneStand, scope: str) {
+priv fn scene_set(mut v: web.View<web.NoMsg>, scene: phos.Scene, there: Index, s: SceneStand, scope: str) {
     if s.prints.is_empty() { return }
     let layers = if s.phone { scene.mobile } else { scene.desktop }
-    h.raw("<div class=\"scene__set scene__set--${if s.phone { "phone" } else { "wide" }}\" data-view-set=\"")
-    h.text(scene.id)
-    h.raw("\">\n")
-    for b in 0..3 {
-        if scene_band_rank(s, b).is_none() { continue }
-        h.raw("<canvas class=\"scene__glow\" aria-hidden=\"true\" style=\"--a:${scene_name(s, scope, "g$b")};--v:${scene_name(s, scope, "g${b}v")}\" data-light=\"")
-        let first = true
-        for p in s.prints {
-            if scene_band(p.rank) != b { continue }
+    v.div { v =>
+        v.class("scene__set scene__set--${if s.phone { "phone" } else { "wide" }}")
+        v.data("view-set", scene.id)
+        for b in 0..3 {
+            if scene_band_rank(s, b).is_none() { continue }
+            let lights: Vec<str> = []
+            for p in s.prints {
+                if scene_band(p.rank) != b { continue }
+                let .Some(l) = layers.get_view(p.index) else { continue }
+                let .Some(photo) = there.find(l.photo) else { continue }
+                lights.push(scene_spill(p, scene_hex(photo.tone)))
+            }
+            v.canvas { v =>
+                v.class("scene__glow")
+                v.aria_hidden()
+                v.style_attr("--a:${scene_name(s, scope, "g$b")};--v:${scene_name(s, scope, "g${b}v")}")
+                v.data("light", std.text.join(lights, " "))
+            }
+        }
+        if s.dust {
+            for b in 0..3 {
+                v.canvas { v =>
+                    v.class("scene__dust")
+                    v.aria_hidden()
+                    v.style_attr("--a:${scene_name(s, scope, "d$b")};--v:${scene_name(s, scope, "d${b}v")}")
+                    v.data("plane", "$b")
+                }
+            }
+        }
+        for k in 0..s.prints.len() {
+            let .Some(p) = s.prints.get_cloned(k) else { break }
             let .Some(l) = layers.get_view(p.index) else { continue }
             let .Some(photo) = there.find(l.photo) else { continue }
-            if !first { h.raw(" ") }
-            first = false
-            scene_spill(mut h, p, scene_hex(photo.tone))
+            scene_print(mut v, s, p, l, photo, scene_name(s, scope, "${scene_twin(s, k)}"))
         }
-        h.raw("\"></canvas>\n")
     }
-    if s.dust {
-        for b in 0..3 { h.raw("<canvas class=\"scene__dust\" aria-hidden=\"true\" style=\"--a:${scene_name(s, scope, "d$b")};--v:${scene_name(s, scope, "d${b}v")}\" data-plane=\"$b\"></canvas>\n") }
-    }
-    for k in 0..s.prints.len() {
-        let .Some(p) = s.prints.get_cloned(k) else { break }
-        let .Some(l) = layers.get_view(p.index) else { continue }
-        let .Some(photo) = there.find(l.photo) else { continue }
-        scene_print(mut h, s, p, l, photo, scene_name(s, scope, "${scene_twin(s, k)}"))
-    }
-    h.raw("</div>\n")
 }
 
 /// Light around one print: centre and radii in percent of the stage, and its colour.
-priv fn scene_spill(mut h: http.HtmlBuf, p: phos.motion.Placed, tone: str) {
-    h.raw("${num(p.left + p.width / 2.0)},${num(p.top + p.height / 2.0)},${num(12.0 + p.width * 0.85)},${num(14.0 + p.height * 0.95)},$tone")
+priv fn scene_spill(p: phos.motion.Placed, tone: str) -> str {
+    "${num(p.left + p.width / 2.0)},${num(p.top + p.height / 2.0)},${num(12.0 + p.width * 0.85)},${num(14.0 + p.height * 0.95)},$tone"
 }
 
 /// A tone from the library, or grey when it is not a plain `#rrggbb`.
@@ -256,22 +275,34 @@ priv fn scene_hex(tone: str) -> str {
     tone.clone()
 }
 
-priv fn scene_print(mut h: http.HtmlBuf, s: SceneStand, p: phos.motion.Placed, l: phos.Layer, photo: phos.Photo, anim: str) {
+priv fn scene_print(mut v: web.View<web.NoMsg>, s: SceneStand, p: phos.motion.Placed, l: phos.Layer, photo: phos.Photo, anim: str) {
     let crop = phos.motion.crop(l)
     let aspect = photo.width.to_f64() / std.f64.max(photo.height.to_f64(), 1.0)
     // A few percent under the peak, or a print of 1210 px would fetch the file after the 1200 one.
     let wide = std.f64.min(phos.motion.peak_width(s.camera, p, aspect, crop.zoom, s.phone), 130.0) * 0.95
-    h.raw("<a class=\"scene__print\"")
-    h.raw(view_attrs(photo, ""))
-    h.raw(" style=\"--a:$anim;--v:${anim}v;--n:${num(0.35 + 0.65 * p.rank)};left:${pct(p.left)};top:${pct(p.top)};width:${pct(p.width)};height:${pct(p.height)}")
-    h.raw(";transform-origin:${pct(p.origin_x)} ${pct(p.origin_y)};z-index:${num(1.0 + std.f64.round(std.f64.clamp(l.z, 0.0, 100.0)))}")
-    if l.radius > 0.0 { h.raw(";border-radius:${num(l.radius)}px") }
-    h.raw(";--at:${pct(l.crop_x)} ${pct(l.crop_y)}")
-    if crop.zoom > 1.0 { h.raw(";--crop:translate(${pct(crop.x)},${pct(crop.y)}) scale(${num(crop.zoom)})") }
-    h.raw(";--soft:url(${photo.blur})\"><img class=\"scene__photo\" src=\"${src(photo, width_near(photo, 800))}\" srcset=\"${scene_ladder(photo, if s.phone { 1200 } else { 1800 })}\"")
-    h.raw(" sizes=\"${num(std.f64.ceil(wide))}vw\" width=\"${photo.width}\" height=\"${photo.height}\" loading=\"lazy\" decoding=\"async\" alt=\"")
-    h.text(alt(photo))
-    h.raw("\" style=\"--tone:${scene_hex(photo.tone)};--focus:${pct(photo.focus_x)} ${pct(photo.focus_y)}\"></a>\n")
+    let style = "--a:$anim;--v:${anim}v;--n:${num(0.35 + 0.65 * p.rank)};left:${pct(p.left)};top:${pct(p.top)};width:${pct(p.width)};height:${pct(p.height)}"
+    style.push(";transform-origin:${pct(p.origin_x)} ${pct(p.origin_y)};z-index:${num(1.0 + std.f64.round(std.f64.clamp(l.z, 0.0, 100.0)))}")
+    if l.radius > 0.0 { style.push(";border-radius:${num(l.radius)}px") }
+    style.push(";--at:${pct(l.crop_x)} ${pct(l.crop_y)}")
+    if crop.zoom > 1.0 { style.push(";--crop:translate(${pct(crop.x)},${pct(crop.y)}) scale(${num(crop.zoom)})") }
+    style.push(";--soft:url(${photo.blur})")
+    v.el("a") { v =>
+        v.class("scene__print")
+        viewer_link(mut v, photo)
+        v.style_attr(style)
+        v.el("img") { v =>
+            v.class("scene__photo")
+            v.src(src(photo, width_near(photo, 800)))
+            v.attr("srcset", scene_ladder(photo, if s.phone { 1200 } else { 1800 }))
+            v.attr("sizes", "${num(std.f64.ceil(wide))}vw")
+            v.width_attr("${photo.width}")
+            v.height_attr("${photo.height}")
+            v.attr("loading", "lazy")
+            v.attr("decoding", "async")
+            v.alt(alt(photo))
+            v.style_attr("--tone:${scene_hex(photo.tone)};--focus:${pct(photo.focus_x)} ${pct(photo.focus_y)}")
+        }
+    }
 }
 
 /// `srcset` up to a width. A print on the move needs no more than that.
@@ -286,21 +317,23 @@ priv fn scene_ladder(p: phos.Photo, most: u32) -> str {
 }
 
 /// The words, in plain ink.
-priv fn scene_line(mut h: http.HtmlBuf, scene: phos.Scene, scope: str) {
-    h.raw("<div class=\"scene__words\"><div class=\"scene__line\" id=\"")
-    h.text(scene.id)
-    h.raw("-line\" style=\"--a:$scope-line\">")
-    let text = scene.text.trim()
-    if text != "" {
-        let size = if text.len() > 90 { "long" } else { if text.len() > 34 { "medium" } else { "short" } }
-        h.raw("<h2 class=\"scene__text scene__text--$size display whole\" style=\"${longest_word(text)}\">")
-        h.text(text)
-        h.raw("</h2>")
+priv fn scene_line(mut v: web.View<web.NoMsg>, scene: phos.Scene, scope: str) {
+    v.div { v =>
+        v.class("scene__words")
+        v.div { v =>
+            v.class("scene__line")
+            v.id("${scene.id}-line")
+            v.style_attr("--a:$scope-line")
+            let text = scene.text.trim()
+            if text != "" {
+                let size = if text.len() > 90 { "long" } else if text.len() > 34 { "medium" } else { "short" }
+                v.h2 { v =>
+                    v.class("scene__text scene__text--$size display whole")
+                    v.style_attr(longest_word(text))
+                    v.text(text)
+                }
+            }
+            if scene.caption.trim() != "" { v.p { v => v.class("scene__caption"); v.text(scene.caption.trim()) } }
+        }
     }
-    if scene.caption.trim() != "" {
-        h.raw("<p class=\"scene__caption\">")
-        h.text(scene.caption.trim())
-        h.raw("</p>")
-    }
-    h.raw("</div></div>\n")
 }

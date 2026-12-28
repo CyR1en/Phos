@@ -26,13 +26,13 @@ priv const LONG: f64 = 11.0
 priv const MOST_LINES: u64 = 20
 priv const STEPS: u64 = 6
 
-/// The `style` of a headline, starting with a space. The style sheet says how much room there is: `--room-w` by `--room-h`,
+/// The CSS declarations for a headline. The style sheet says how much room there is: `--room-w` by `--room-h`,
 /// with lines `--lh` high. `--fit` is the largest size at which `text` stays inside. `--m` is how wide a line may become, in
 /// the size of the type, so that a short headline keeps its shape and a long one takes about three lines; `--fit` counts on
 /// that and `--free` does not. `--calm` makes a long text smaller before it has to be.
 pub fn fitted(text: str) -> str {
     let pieces = pieces_of(text, .Title)
-    " style=\"${shape(text)};--fit:${best_size(pieces, measure(pieces))};--free:${best_size(pieces, 1.0e9)}\""
+    "${shape(text)};--fit:${best_size(pieces, measure(pieces))};--free:${best_size(pieces, 1.0e9)}"
 }
 
 /// Only `--m` and `--calm`, for the `style` of whatever has to take the same shape.
@@ -41,7 +41,7 @@ pub fn shape(text: str) -> str { "--m:${num(measure(pieces_of(text, .Title)))};-
 priv fn measure(pieces: Vec<Piece>) -> f64 { std.num.max(9.0, least(pieces, 3) * SPARE) }
 
 /// The same for a name that may take as many lines as it needs: only `--free`.
-pub fn fitted_name(text: str) -> str { " style=\"--free:${best_size(pieces_of(text, .Title), 1.0e9)}\"" }
+pub fn fitted_name(text: str) -> str { "--free:${best_size(pieces_of(text, .Title), 1.0e9)}" }
 
 /// The largest size for the room there is, among all numbers of lines that are no wider than `most`.
 priv fn best_size(pieces: Vec<Piece>, most: f64) -> str {

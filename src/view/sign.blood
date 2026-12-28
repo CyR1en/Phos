@@ -3,42 +3,45 @@ namespace phos.view
 // The logo and the name, which stand small at the top of every page and as large as the window at its
 // end, and how much room they need there.
 
-/// The mark of Phos: a point of light over its rays. It takes the colour of the text, and its foot
-/// stands on the line the name is written on.
-priv const MARK: str = "<svg class=\"sign__mark\" viewBox=\"33.5 19 33 61\" aria-hidden=\"true\"><circle cx=\"50\" cy=\"25\" r=\"6\"/><path d=\"M35 40Q50 60 50 80Q50 60 65 40\"/><path d=\"M40 46Q50 60 50 75Q50 60 60 46\"/></svg>"
+/// The mark of Phos. The foot of its rays stands on the line the name is written on.
+priv fn mark(mut v: web.View<web.NoMsg>) {
+    v.svg_el("svg") { v =>
+        v.class("sign__mark")
+        v.attr("viewBox", "33.5 19 33 61")
+        v.aria_hidden()
+        v.svg_circle { v => v.attr("cx", "50"); v.attr("cy", "25"); v.attr("r", "6") }
+        v.svg_path("M35 40Q50 60 50 80Q50 60 65 40")
+        v.svg_path("M40 46Q50 60 50 75Q50 60 60 46")
+    }
+}
 
-/// The logo and the name, or the one of them the owner wants. Without a logo of the owner's own it is
-/// the mark of Phos. Put it inside an element with the attributes from `sign_attrs`.
-pub fn sign(mut h: http.HtmlBuf, site: phos.Site, ask: Ask) {
+/// Put the name and logo inside an element with the attributes from `sign_attrs`.
+priv fn sign(mut v: web.View<web.NoMsg>, site: phos.Site, ask: Ask) {
     let what = site.identity.sign
     if what != "name" {
         if ask.logo == "" {
-            h.raw(MARK)
+            mark(mut v)
         } else {
             let look = if site.identity.logo_look == "original" { "plain" } else { ask.logo.clone() }
-            h.raw("<span class=\"sign__logo sign__logo--$look\" style=\"--logo:url(${ask.logo_src})\"><img src=\"${ask.logo_src}\" alt=\"\"></span>")
+            v.span { v =>
+                v.class("sign__logo sign__logo--$look")
+                v.style_attr("--logo:url(${ask.logo_src})")
+                v.img(ask.logo_src, "") { _v => () }
+            }
         }
     }
-    h.raw(if what == "logo" { "<span class=\"vh\">" } else { "<span class=\"sign__name\">" })
-    h.text(site.identity.name)
-    h.raw("</span>")
+    v.span { v =>
+        v.class(if what == "logo" { "vh" } else { "sign__name" })
+        v.text(site.identity.name)
+    }
 }
 
-/// The attributes of the element around `sign`, starting with a space. `more` is its own class. `--wide`
-/// and `--slim` are the widths from `sign_room`, and `sign--long` says that they differ.
-pub fn sign_attrs(site: phos.Site, ask: Ask, more: str) -> str {
+/// `--wide` and `--slim` are the widths from `sign_room`. `sign--long` says that they differ.
+priv fn sign_attrs(mut v: web.View<web.NoMsg>, site: phos.Site, ask: Ask, more: str) {
     let room = sign_room(site, ask)
     let long = if room.slim < room.wide { " sign--long" } else { "" }
-    " class=\"$more sign sign--${site.identity.sign}$long\" style=\"--wide:${num(room.wide)};--slim:${num(room.slim)}\""
-}
-
-/// The logo and the name on their own, for the door of the admin area.
-pub fn sign_html(site: phos.Site, ask: Ask) -> str {
-    let h = http.HtmlBuf.new()
-    h.raw("<span${sign_attrs(site, ask, "door__sign")}>")
-    sign(mut h, site, ask)
-    h.raw("</span>")
-    (move h).finish().into_str()
+    v.class("$more sign sign--${site.identity.sign}$long")
+    v.style_attr("--wide:${num(room.wide)};--slim:${num(room.slim)}")
 }
 
 /// How wide the logo and the name run, in parts of the size of the type. The style sheet divides the

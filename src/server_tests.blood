@@ -97,10 +97,10 @@ test "only pages that exist are pages" {
     let site = phos.Site { galleries: [phos.Gallery { slug: "best-of" }] }
     let lib = phos.Library { categories: [phos.Category { slug: "cars" }] }
     for yes in ["/", "/about/", "/contact/", "/galleries/", "/photos/all/", "/galleries/best-of/", "/galleries/cars/"] {
-        assert is_page(yes, site, lib)
+        assert phos.view.is_page(yes, site, lib)
     }
     for no in ["", "//", "/about", "/galleries//", "/galleries/best-of//", "/galleries/best-of/x/", "//galleries/best-of/", "/galleries/boats/", "/galleries/../", "/nope/", "//evil.com/"] {
-        assert !is_page(no, site, lib)
+        assert !phos.view.is_page(no, site, lib)
     }
 }
 
@@ -171,6 +171,27 @@ fn a_site() -> App {
     let live = phos.Site { galleries: [phos.Gallery { slug: "best-of", name: "Best of" }] }
     let lib = phos.Library { categories: [phos.Category { slug: "cars", name: "Cars" }] }
     App.new(move config, State { live, library: lib, door: phos.auth.Door.new("light", b"0123") })
+}
+
+test "one folder name survives the gallery route and the category query" {
+    let app = a_site()
+    defer app.release()
+    let folder = "Été + 100%20? #1"
+    let encoded = "%C3%89t%C3%A9%20%2B%20100%2520%3F%20%231"
+    Shared.with_mutex(app.state, { mut s =>
+        s.library.categories.push(phos.Category { slug: folder.clone(), name: "Summer light" })
+    })
+    provide { std.sys.Clock.Live, Front(app) } {
+        let server = http.TestServer.new()?
+        assert phos.view.gallery_href(folder) == "/galleries/$encoded/"
+        assert phos.view.category_href(folder) == "/photos/all/?cat=$encoded"
+        for path in ["/galleries/$encoded/", "/photos/all/?cat=$encoded"] {
+            let r = server.get(path)
+            let html = std.text.from_utf8_lossy(r.body)
+            assert r.status == 200 && html.contains("Summer light")
+            assert html.contains("/galleries/$encoded/")
+        }
+    }
 }
 
 test "every public address answers a visitor" {

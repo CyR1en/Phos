@@ -2,6 +2,12 @@ namespace phos.view
 
 // Small pieces that several pages use.
 
+/// `1 photograph`, `12 photographs`.
+priv fn count_words(n: u64) -> str { if n == 1 { "1 photograph" } else { "$n photographs" } }
+
+/// The photo's own shadow, for the scrim under words.
+priv fn shade(p: phos.Photo) -> str { p.palette.get_cloned(0) ?? "#000000" }
+
 pub fn find(lib: phos.Library, id: str) -> Option<view phos.Photo> from lib {
     if id == "" { return .None }
     for i in 0..lib.categories.len() {
@@ -132,24 +138,26 @@ pub struct Img {
     pub eager: bool = false
     /// Replaces the photo's own description. `.Some("")` marks it as decoration.
     pub alt: Option<str> = .None
-    /// More attributes, already escaped, each starting with a space.
-    pub attrs: str = ""
 }
 
 /// A responsive photo that shows its blurred self until it loads.
-pub fn img(mut h: http.HtmlBuf, p: phos.Photo, how: Img) {
-    let w = width_near(p, 1200)
-    h.raw("<img src=\"${src(p, w)}\" srcset=\"${srcset(p)}\" sizes=\"${how.sizes}\" width=\"${p.width}\" height=\"${p.height}\" alt=\"")
-    match how.alt {
-        .Some(a) => h.text(a),
-        .None => h.text(alt(p)),
+pub fn img(mut v: web.View<web.NoMsg>, p: phos.Photo, how: Img) {
+    v.el("img") { v =>
+        v.src(src(p, width_near(p, 1200)))
+        v.attr("srcset", srcset(p))
+        v.attr("sizes", how.sizes)
+        v.width_attr("${p.width}")
+        v.height_attr("${p.height}")
+        match how.alt {
+            .Some(a) => v.alt(a),
+            .None => v.alt(alt(p)),
+        }
+        if how.class != "" { v.class(how.class) }
+        if how.eager { v.attr("fetchpriority", "high") } else { v.attr("loading", "lazy") }
+        v.attr("decoding", "async")
+        let fit = if extreme(p) { ";--fit:contain" } else { "" }
+        v.style_attr("--tone:${p.tone};--focus:${pct(p.focus_x)} ${pct(p.focus_y)};background-image:url(${p.blur})$fit")
     }
-    h.raw("\"")
-    if how.class != "" { h.raw(" class=\"${how.class}\"") }
-    h.raw(if how.eager { " fetchpriority=\"high\" decoding=\"async\"" } else { " loading=\"lazy\" decoding=\"async\"" })
-    h.raw(" style=\"--tone:${p.tone};--focus:${pct(p.focus_x)} ${pct(p.focus_y)};background-image:url(${p.blur})${if extreme(p) { ";--fit:contain" } else { "" }}\"")
-    h.raw(how.attrs)
-    h.raw(">")
 }
 
 /// `sizes` for a photo that covers the window. A display with two pixels to the point gets a sixth less than it could show,
@@ -171,9 +179,11 @@ pub fn num(x: f64) -> str {
 }
 
 /// A link that looks like a button: a lamp when it is `lit`, for the one thing to do on a screen, and glass otherwise.
-pub fn button(mut h: http.HtmlBuf, href: str, label: str, class: str, lit: bool = false) {
+pub fn button(mut v: web.View<web.NoMsg>, href: str, label: str, class: str, lit: bool = false) {
     if label == "" { return }
-    h.raw("<a class=\"btn ${if lit { "btn--lit" } else { "glass" }} $class\" href=\"$href\"><span>")
-    h.text(label)
-    h.raw("</span></a>")
+    v.el("a") { v =>
+        v.class("btn ${if lit { "btn--lit" } else { "glass" }} $class")
+        v.href(href)
+        v.span { v => v.text(label) }
+    }
 }

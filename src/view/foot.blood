@@ -5,51 +5,67 @@ namespace phos.view
 /// More galleries than this are a list of their own, on the page of all galleries.
 priv const NAMED: u64 = 6
 
-priv fn footer(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask, doc: Doc) {
-    h.raw("<footer class=\"foot\">\n<div class=\"foot__ways wrap\">")
-    let sets = albums(site, lib)
-    if !sets.is_empty() {
-        h.raw("<nav aria-label=\"Galleries\"><ul class=\"foot__list\">")
-        let some = if sets.len() > NAMED { NAMED - 1 } else { sets.len() }
-        for i in 0..some {
-            let .Some(one) = sets.get_view(i) else { break }
-            way(mut h, one.href, one.name, one.href == doc.path)
+priv fn footer(mut v: web.View<web.NoMsg>, site: phos.Site, lib: phos.Library, ask: Ask, doc: Doc) {
+    v.footer { v =>
+        v.class("foot")
+        v.div { v =>
+            v.class("foot__ways wrap")
+            let sets = albums(site, lib)
+            if !sets.is_empty() {
+                v.nav { v =>
+                    v.aria_label("Galleries")
+                    v.ul { v =>
+                        v.class("foot__list")
+                        let some = if sets.len() > NAMED { NAMED - 1 } else { sets.len() }
+                        for i in 0..some {
+                            let .Some(one) = sets.get_view(i) else { break }
+                            nav_item(mut v, "foot__way", one.href, one.name, one.href == doc.path)
+                        }
+                        if some < sets.len() { nav_item(mut v, "foot__way", "/galleries/", "All ${sets.len()} galleries", doc.path == "/galleries/") }
+                        if sets.len() > 1 { nav_item(mut v, "foot__way", "/photos/all/", "All photographs", doc.path == "/photos/all/") }
+                    }
+                }
+            }
+            v.ul { v =>
+                v.class("foot__list foot__list--reach")
+                if doc.kind != "contact" {
+                    let title = if site.contact.heading.trim() == "" { "Contact" } else { site.contact.heading }
+                    nav_item(mut v, "foot__way", "/contact/", title, false)
+                }
+                if is_mail(site.about.email) {
+                    v.li { v => mail_link(mut v, site.about.email, "foot__way") }
+                }
+                for s in site.social {
+                    if s.url == "" || s.platform.trim() == "" { continue }
+                    social_link(mut v, "foot__way", s.url, s.platform)
+                }
+            }
         }
-        if some < sets.len() { way(mut h, "/galleries/", "All ${sets.len()} galleries", doc.path == "/galleries/") }
-        if sets.len() > 1 { way(mut h, "/photos/all/", "All photographs", doc.path == "/photos/all/") }
-        h.raw("</ul></nav>")
+        v.p { v =>
+            sign_attrs(mut v, site, ask, "foot__sign")
+            v.aria_hidden()
+            sign(mut v, site, ask)
+        }
+        v.div { v =>
+            v.class("foot__base wrap")
+            v.p { v =>
+                v.class("foot__mine")
+                v.text("©\u{a0}")
+                if ask.year > 0 { v.text("${ask.year} ") }
+                v.text(site.identity.name)
+            }
+            v.a("#top") { v => v.class("foot__top"); v.text("Back to top") }
+        }
     }
-    let reach = http.HtmlBuf.new()
-    if doc.kind != "contact" { way(mut reach, "/contact/", if site.contact.heading.trim() == "" { "Contact" } else { site.contact.heading }, false) }
-    if is_mail(site.about.email) {
-        reach.raw("<li>")
-        mail_link(mut reach, site.about.email, "foot__way")
-        reach.raw("</li>")
-    }
-    for s in site.social {
-        if s.url == "" || s.platform.trim() == "" { continue }
-        reach.raw("<li><a class=\"foot__way\" rel=\"me noopener\"")
-        let _ok = reach.attr_url("href", s.url)
-        reach.raw(">")
-        reach.text(s.platform)
-        reach.raw("</a></li>")
-    }
-    h.raw("<ul class=\"foot__list foot__list--reach\">")
-    h.safe((move reach).finish())
-    h.raw("</ul></div>\n")
-    // The line below says the name already.
-    h.raw("<p${sign_attrs(site, ask, "foot__sign")} aria-hidden=\"true\">")
-    sign(mut h, site, ask)
-    h.raw("</p>\n<div class=\"foot__base wrap\"><p class=\"foot__mine\">©&nbsp;")
-    if ask.year > 0 { h.raw("${ask.year} ") }
-    h.text(site.identity.name)
-    h.raw("</p><a class=\"foot__top\" href=\"#top\">Back to top</a></div>\n</footer>\n")
 }
 
-priv fn way(mut h: http.HtmlBuf, href: str, label: str, here: bool) {
-    h.raw("<li><a class=\"foot__way\" href=\"${esc(href)}\"")
-    if here { h.raw(" aria-current=\"page\"") }
-    h.raw(">")
-    h.text(label)
-    h.raw("</a></li>")
+priv fn social_link(mut v: web.View<web.NoMsg>, class: str, url: str, label: str) {
+    v.li { v =>
+        v.el("a") { v =>
+            v.class(class)
+            v.rel("me noopener")
+            v.href(url)
+            v.text(label)
+        }
+    }
 }

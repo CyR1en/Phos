@@ -63,9 +63,7 @@ jobs:
       - name: Restore packages and compiled code
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cache/blood
-            .blood
+          path: ~/.cache/blood/v1
           key: build-${{ steps.blood.outputs.version }}-${{ hashFiles('package.lock', 'src/**') }}
           restore-keys: build-${{ steps.blood.outputs.version }}-
 

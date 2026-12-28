@@ -17,7 +17,7 @@ pub fn prepare(move config: phos.config.Config) -> App
     ensure_dir(config.cache, "CACHE_DIR")?
     ensure_dir(config.photos, "PHOTOS_PATH")?
     let assets = load_assets(config.web)
-    if assets.files.lookup_str("admin/index.html") is .None {
+    if !assets.files.contains_str("admin/js/app.js") {
         log("no admin area in \"${config.web}\": check WEB_DIR")
     }
     let opened = phos.store.open(config.dir, config.origin)?

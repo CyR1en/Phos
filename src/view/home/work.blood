@@ -19,7 +19,7 @@ priv const WIDEST: f64 = 3.1
 priv const MIX: str = "wuuwwuuw"
 
 /// Selected photographs on a wall: whole, in lines that all reach the same margins.
-pub fn work_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library) {
+pub fn work_section(mut v: web.View<web.NoMsg>, site: phos.Site, lib: phos.Library) {
     let home = site.home
     let ids = home.work.photos.clone()
     if ids.is_empty() {
@@ -48,46 +48,75 @@ pub fn work_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library) {
     // The words take the first place in these lines, and the photos the others.
     let from: u64 = if above { 0 } else { 1 }
 
-    h.raw("<section class=\"work${if above { " work--told" } else { "" }}\" aria-labelledby=\"work-heading\"><div class=\"work__wall\"><header class=\"work__lead\" style=\"")
-    if !above { h.raw("--r:${num(WORDS)}${home_place(wide, 0, "w")}${home_place(widest, 0, "x")};") }
-    h.raw("--body:${height_in(text, "var(--step-lede)", "var(--step-lede)*1.38", 9.0, 34.0)}\"><h2 class=\"work__heading${if run_length(heading) > ENDLESS { " work__heading--long" } else { "" }} display\" id=\"work-heading\"${fitted_name(heading)}>")
-    h.text(heading)
-    h.raw("</h2>")
-    if text != "" { h.elem("p", [("class", if text.len() > MUCH { "work__text work__text--much lede quiet" } else { "work__text lede quiet" })], text) }
-    h.raw("</header><ul class=\"work__photos\" data-view-set=\"work\">")
-    let i: u64 = 0
-    for p in photos {
-        let r = home_shape(p)
-        let sizes = "(min-aspect-ratio: 19/10) ${home_share(widest, i + from, r)}, (min-aspect-ratio: 1/1) ${home_share(wide, i + from, r)}, ${home_share(tall, i, r)}"
-        h.raw("<li class=\"work__frame\" style=\"--r:${num(r)}${home_place(tall, i, "t")}${home_place(wide, i + from, "w")}${home_place(widest, i + from, "x")}\">")
-        home_print(mut h, p, move sizes)
-        h.raw("</li>")
-        i += 1
+    let lead = if above { "" } else { "--r:${num(WORDS)}${home_place(wide, 0, "w")}${home_place(widest, 0, "x")};" }
+    let height = height_in(text, "var(--step-lede)", "var(--step-lede)*1.38", 9.0, 34.0)
+    v.section { v =>
+        v.class(if above { "work work--told" } else { "work" })
+        v.aria("labelledby", "work-heading")
+        v.div { v =>
+            v.class("work__wall")
+            v.header { v =>
+                v.class("work__lead")
+                v.style_attr("${lead}--body:$height")
+                v.h2 { v =>
+                    v.class("work__heading${if run_length(heading) > ENDLESS { " work__heading--long" } else { "" }} display")
+                    v.id("work-heading")
+                    v.style_attr(fitted_name(heading))
+                    v.text(heading)
+                }
+                if text != "" {
+                    v.p { v =>
+                        v.class(if text.len() > MUCH { "work__text work__text--much lede quiet" } else { "work__text lede quiet" })
+                        v.text(text)
+                    }
+                }
+            }
+            v.ul { v =>
+                v.class("work__photos")
+                v.data("view-set", "work")
+                let i: u64 = 0
+                for p in photos {
+                    let r = home_shape(p)
+                    let sizes = "(min-aspect-ratio: 19/10) ${home_share(widest, i + from, r)}, (min-aspect-ratio: 1/1) ${home_share(wide, i + from, r)}, ${home_share(tall, i, r)}"
+                    v.li { v =>
+                        v.class("work__frame")
+                        v.style_attr("--r:${num(r)}${home_place(tall, i, "t")}${home_place(wide, i + from, "w")}${home_place(widest, i + from, "x")}")
+                        home_print(mut v, p, sizes)
+                    }
+                    i += 1
+                }
+            }
+            if total > photos.len() {
+                v.el("a") { v => v.class("work__all"); v.href("/photos/all/"); v.text("All\u{a0}${count_words(total)}") }
+            }
+        }
     }
-    h.raw("</ul>")
-    if total > i { h.raw("<a class=\"work__all\" href=\"/photos/all/\">All&nbsp;${home_photographs(total)}</a>") }
-    h.raw("</div></section>\n")
 }
 
-priv fn home_print(mut h: http.HtmlBuf, p: phos.Photo, move sizes: str) {
-    h.raw("<figure><a class=\"work__photo\"${view_attrs(p, "")}>")
-    img(mut h, p, Img { sizes, class: "work__img" })
-    h.raw("</a>")
-    let e = p.exposure
-    let engraved = [e.focal.clone(), e.aperture.clone(), e.shutter.clone(), e.iso.clone()]
-    let any = false
-    for part in engraved { if part != "" { any = true } }
-    if any || p.title != "" {
-        h.raw("<figcaption class=\"work__caption\">")
-        if p.title != "" { h.elem("span", [("class", "work__title")], p.title) }
-        if any {
-            h.raw("<span class=\"work__record mark\">")
-            for part in engraved { if part != "" { h.elem("span", [], part); h.raw(" ") } }
-            h.raw("</span>")
+priv fn home_print(mut v: web.View<web.NoMsg>, p: phos.Photo, sizes: str) {
+    v.figure { v =>
+        v.el("a") { v =>
+            v.class("work__photo")
+            viewer_link(mut v, p)
+            img(mut v, p, Img { sizes: sizes.clone(), class: "work__img" })
         }
-        h.raw("</figcaption>")
+        let marks = exposure_marks(p.exposure)
+        if !marks.is_empty() || p.title != "" {
+            v.figcaption { v =>
+                v.class("work__caption")
+                if p.title != "" { v.span { v => v.class("work__title"); v.text(p.title) } }
+                if !marks.is_empty() {
+                    v.span { v =>
+                        v.class("work__record mark")
+                        for part in marks {
+                            v.span { v => v.text(part) }
+                            v.text(" ")
+                        }
+                    }
+                }
+            }
+        }
     }
-    h.raw("</figure>")
 }
 
 /// Where a photo hangs: how wide its whole line is when it is 1 high, how many gaps that has, and whether it takes the room

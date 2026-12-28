@@ -34,9 +34,7 @@ priv fn scene_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
     try {
         let one: Scene = std.json.decode_bytes<Scene>(std.sys.Fs.read(args.get_cloned(1) ?? "")?)?
         let lib: Library = std.json.decode_bytes<Library>(std.sys.Fs.read(args.get_cloned(2) ?? "")?)?
-        let h = http.HtmlBuf.new()
-        phos.view.scene(mut h, one, lib, Look {})
-        std.sys.Stdio.write_out((move h).finish().into_str())?
+        std.sys.Stdio.write_out(phos.view.scene_html(one, lib))?
         0
     } catch {
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("scene: $kind"); 1 },

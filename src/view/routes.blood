@@ -1,0 +1,58 @@
+namespace phos.view
+
+// The server resolves legacy addresses and redirects before handing a page to this router.
+// The CLI, draft previews and the cache all use the same set of routes.
+
+priv const HOME: u32 = 1
+priv const ABOUT: u32 = 2
+priv const CONTACT: u32 = 3
+priv const GALLERIES: u32 = 4
+priv const GALLERY: u32 = 5
+priv const PHOTOS: u32 = 6
+
+priv fn route(path: str) -> Option<web.RouteMatch> {
+    // A missing segment inside the path is significant, even for the CLI and previews.
+    if path.contains("//") && path.trim_matches("/").contains("//") { return .None }
+    // Router matches a request target, but Phos has already decoded this path. A literal
+    // %, ? or # in a folder name must survive splitting the target and decoding the slug.
+    let target = ""
+    std.enc.push_percent(mut target, path, .Path)
+    let routes = web.Router.new()
+    routes.add(HOME, "/")
+    routes.add(ABOUT, "/about/")
+    routes.add(CONTACT, "/contact/")
+    routes.add(GALLERIES, "/galleries/")
+    routes.add(GALLERY, "/galleries/:slug/")
+    routes.add(PHOTOS, "/photos/all/")
+    routes.match_path(target)
+}
+
+/// The cache admits only canonical paths. The router itself accepts omitted and repeated slashes.
+pub fn is_page(path: str, site: phos.Site, lib: phos.Library) -> bool {
+    if !path.starts_with("/") || !path.ends_with("/") || path.contains("//") { return false }
+    let .Some(hit) = route(path) else { return false }
+    if hit.id != GALLERY { return true }
+    let .Some(slug) = hit.params.get("slug") else { return false }
+    for g in site.galleries { if g.slug == slug { return true } }
+    category(lib, slug).is_some()
+}
+
+pub fn render(site: phos.Site, lib: phos.Library, ask: Ask) -> Rendered {
+    let .Some(v) = requested(site, lib, ask) else {
+        return Rendered { status: 404, html: document_html(missing(site, lib, ask)) }
+    }
+    Rendered { html: document_html(v) }
+}
+
+priv fn requested(site: phos.Site, lib: phos.Library, ask: Ask) -> Option<web.View<web.NoMsg>> {
+    let .Some(hit) = route(ask.path) else { return .None }
+    match hit.id {
+        HOME => .Some(home(site, lib, ask)),
+        ABOUT => .Some(about(site, lib, ask)),
+        CONTACT => .Some(contact(site, lib, ask)),
+        GALLERIES => .Some(galleries(site, lib, ask)),
+        GALLERY => gallery(site, lib, ask, hit.params.get("slug") ?? ""),
+        PHOTOS => .Some(photos(site, lib, ask)),
+        _ => .None,
+    }
+}

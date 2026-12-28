@@ -1,46 +1,85 @@
 namespace phos.view
 
 /// What clients said, one at a time, each next to a print.
-pub fn words_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library) {
+pub fn words_section(mut v: web.View<web.NoMsg>, site: phos.Site, lib: phos.Library) {
     let words = site.home.words
     let n: u64 = 0
     for q in words.items { if q.quote.trim() != "" { n += 1 } }
     if n == 0 { return }
-    h.raw("<section class=\"words\"")
-    h.raw(if words.heading == "" { " aria-label=\"What clients say\"" } else { " aria-labelledby=\"words-heading\"" })
-    h.raw(" data-words>")
-    if words.heading != "" { h.raw("<h2 class=\"words__heading wrap head whole\" id=\"words-heading\" style=\"${longest_word(words.heading)}\">"); h.text(words.heading); h.raw("</h2>") }
-    h.raw("<ul class=\"words__list\"${if n > 1 { " tabindex=\"0\"" } else { "" }}>")
-    let shown: Vec<str> = []
-    let there = index(lib)
-    let first = hero_photo(site, lib)
-    for q in words.items {
-        if q.quote.trim() == "" { continue }
-        let size = if q.quote.len() <= 90 { "short" } else if q.quote.len() <= 220 { "middle" } else { "long" }
-        h.raw("<li class=\"words__item\"><figure class=\"words__figure wrap\">")
-        let id = home_beside(q, first, lib, there, shown)
-        if find(lib, id) is .Some(p) {
-            h.raw("<a class=\"words__print\" style=\"--r:${num(ratio(p))}\"${view_attrs(p, "")}>")
-            img(mut h, p, Img { sizes: "(min-width: 60rem) 38vw, 90vw" })
-            h.raw("</a>")
+    v.section { v =>
+        v.class("words")
+        if words.heading == "" { v.aria_label("What clients say") } else { v.aria("labelledby", "words-heading") }
+        v.bool_attr("data-words", true)
+        if words.heading != "" {
+            v.h2 { v =>
+                v.class("words__heading wrap head whole")
+                v.id("words-heading")
+                v.style_attr(longest_word(words.heading))
+                v.text(words.heading)
+            }
         }
-        shown.push(id)
-        h.raw("<blockquote class=\"words__quote words__quote--$size display whole\" style=\"${longest_word(q.quote)}\"><p>")
-        h.text(q.quote.trim())
-        h.raw("</p></blockquote>")
-        if q.author != "" || q.role != "" {
-            h.raw("<figcaption class=\"words__by\">")
-            if q.author != "" { h.elem("span", [("class", "words__author")], q.author) }
-            if q.role != "" { h.elem("span", [("class", "words__role")], q.role) }
-            h.raw("</figcaption>")
+        v.ul { v =>
+            v.class("words__list")
+            if n > 1 { v.tabindex("0") }
+            let shown: Vec<str> = []
+            let there = index(lib)
+            let first = hero_photo(site, lib)
+            for q in words.items {
+                if q.quote.trim() == "" { continue }
+                let id = home_beside(q, first, lib, there, shown)
+                quote(mut v, q, lib, id)
+                shown.push(id)
+            }
         }
-        h.raw("</figure></li>")
+        if n > 1 {
+            v.div { v =>
+                v.class("words__turn wrap")
+                v.hidden(true)
+                turn(mut v, "-1", "Previous quote", "M14.5 5.5 8 12l6.5 6.5")
+                turn(mut v, "1", "Next quote", "M9.5 5.5 16 12l-6.5 6.5")
+            }
+        }
     }
-    h.raw("</ul>")
-    if n > 1 {
-        h.raw("<div class=\"words__turn wrap\" hidden><button class=\"words__button glass\" type=\"button\" data-turn=\"-1\" aria-label=\"Previous quote\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M14.5 5.5 8 12l6.5 6.5\"/></svg></button><button class=\"words__button glass\" type=\"button\" data-turn=\"1\" aria-label=\"Next quote\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9.5 5.5 16 12l-6.5 6.5\"/></svg></button></div>")
+}
+
+priv fn quote(mut v: web.View<web.NoMsg>, q: phos.Quote, lib: phos.Library, id: str) {
+    let size = if q.quote.len() <= 90 { "short" } else if q.quote.len() <= 220 { "middle" } else { "long" }
+    v.li { v =>
+        v.class("words__item")
+        v.figure { v =>
+            v.class("words__figure wrap")
+            if find(lib, id) is .Some(p) {
+                v.el("a") { v =>
+                    v.class("words__print")
+                    v.style_attr("--r:${num(ratio(p))}")
+                    viewer_link(mut v, p)
+                    img(mut v, p, Img { sizes: "(min-width: 60rem) 38vw, 90vw" })
+                }
+            }
+            v.blockquote { v =>
+                v.class("words__quote words__quote--$size display whole")
+                v.style_attr(longest_word(q.quote))
+                v.p { v => v.text(q.quote.trim()) }
+            }
+            if q.author != "" || q.role != "" {
+                v.figcaption { v =>
+                    v.class("words__by")
+                    if q.author != "" { v.span { v => v.class("words__author"); v.text(q.author) } }
+                    if q.role != "" { v.span { v => v.class("words__role"); v.text(q.role) } }
+                }
+            }
+        }
     }
-    h.raw("</section>\n")
+}
+
+priv fn turn(mut v: web.View<web.NoMsg>, by: str, label: str, path: str) {
+    v.button { v =>
+        v.class("words__button glass")
+        v.type_attr("button")
+        v.data("turn", by)
+        v.aria_label(label)
+        v.svg("0 0 24 24") { v => v.aria_hidden(); v.svg_path(path) }
+    }
 }
 
 /// The photo next to a quote: the owner's choice, or one from the category that `role` mentions ("Wedding clients" finds

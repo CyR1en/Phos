@@ -11,9 +11,9 @@ RUN dpkg --add-architecture amd64 \
  && rm -rf /var/lib/apt/lists/*
 
 # Blood has no stable release yet: the version and both checksums change together.
-ARG BLOOD_VERSION=0.0.20
-ARG BLOOD_SHA256_AMD64=84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7
-ARG BLOOD_SHA256_ARM64=0a743a752bc9577bb88f3b4a73ca159025f5397d893754c868adaec1799b280c
+ARG BLOOD_VERSION=0.0.23
+ARG BLOOD_SHA256_AMD64=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+ARG BLOOD_SHA256_ARM64=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e
 ARG BUILDARCH
 RUN set -eu; \
     case "$BUILDARCH" in \
@@ -37,9 +37,8 @@ RUN cp package.lock /tmp/package.lock && blood pkg fetch && cmp package.lock /tm
 
 COPY src src
 ARG TARGETARCH
-# A static musl binary for any x86-64 or arm64 CPU. The cache mounts make a rebuild take seconds.
-RUN --mount=type=cache,target=/root/.cache/blood/objs \
-    --mount=type=cache,target=/src/.blood/store-main \
+# Keep each compiler store on one filesystem. Parallel builds of the two targets use separate stores.
+RUN --mount=type=cache,id=phos-${BLOOD_VERSION}-${TARGETARCH},target=/var/cache/phos,sharing=locked \
     set -eu; \
     case "$TARGETARCH" in \
       amd64) triple=x86_64-unknown-linux-musl ;; \
@@ -47,7 +46,7 @@ RUN --mount=type=cache,target=/root/.cache/blood/objs \
       *) echo "Phos is built for amd64 and arm64, not $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     mkdir -p build; \
-    BLOOD_CPU=generic blood build --release --target "$triple" -o build/phos
+    BLOOD_DB=/var/cache/phos/store BLOOD_CPU=generic blood build --release --target "$triple" -o build/phos
 
 FROM alpine:3.23
 
@@ -57,6 +56,9 @@ RUN apk add --no-cache ca-certificates curl su-exec \
 
 ENV HOST=0.0.0.0 LISTEN_PORT=8080 WEB_DIR=/app/web
 
+# Blood and the pinned blood-web package share Anomaly's MIT notice.
+COPY --from=builder /opt/blood/LICENSE /opt/blood/THIRD-PARTY-NOTICES.md /opt/blood/UNICODE-LICENSE.txt /usr/share/licenses/blood/
+COPY LICENSE /usr/share/licenses/phos/LICENSE
 COPY --chmod=755 docker/entrypoint.sh /entrypoint.sh
 COPY web /app/web
 COPY --from=builder /src/build/phos /app/phos

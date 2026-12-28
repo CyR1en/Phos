@@ -145,9 +145,16 @@ start
 # --- Visitors ----------------------------------------------------------------
 
 echo "Pages"
-for path in / /galleries/ /photos/all/ '/photos/all/?cat=studio' /about/ /contact/ /robots.txt /sitemap.xml /favicon.svg /logo.svg /admin/; do
+for path in / /galleries/ /photos/all/ '/photos/all/?cat=studio' /about/ /contact/ /robots.txt /sitemap.xml /favicon.svg /logo.svg; do
   gets "GET $path" 200 "$url$path"
 done
+gets "GET /admin/" 200 "$url/admin/"
+body_has "the editor can mount" '<div id="app"></div>'
+body_has "the sign-in template is there" '<template id="sign">'
+body_has "search engines skip the admin" 'name="robots" content="noindex"'
+admin_js=$(grep -oE '/assets/[^"]+/admin/js/app\.js' "$tmp/body" | head -n 1)
+gets "the editor's module" 200 "$url$admin_js"
+head_has "it loads as JavaScript" '^content-type: text/javascript'
 gets "HEAD /" 200 -I "$url/"
 gets "there is no logo of the owner's yet" 204 "$url/logo.svg?own=1"
 gets "an unknown page" 404 "$url/no/such/page/"
@@ -257,7 +264,10 @@ ask "$url/?preview=draft"
 body_lacks "nor with the preview address" "Smoke and mirrors"
 ask -b "$tmp/jar" "$url/?preview=draft"
 body_has "the owner does" "Smoke and mirrors"
+body_has "the editor can recognise the preview" "data-preview"
 head_has "and it is not cached" '^cache-control:.*no-store'
+gets "the sign-in page during a draft" 200 "$url/admin/index.html"
+body_lacks "the draft name stays private" "Smoke and mirrors"
 api POST publish
 is "publishing needs to say what" "$status" 428
 api POST publish -H "If-Match: $revision"
@@ -266,6 +276,8 @@ api POST publish -H "If-Match: $saved"
 is "publish" "$status" 200
 ask "$url/"
 body_has "now everyone does" "Smoke and mirrors"
+gets "the sign-in page after publishing" 200 "$url/admin/"
+body_has "the sign has the published name" "Smoke and mirrors"
 gets "the new gallery is there" 200 "$url/galleries/prints/"
 body_has "with its photos" "studio/turned.jpg"
 gets "a category has the same kind of page" 200 "$url/galleries/coast/"
@@ -299,6 +311,10 @@ if [ -n "$(find "$data/photos/.trash" -name turned.jpg)" ] && [ ! -e "$data/phot
 gets "another photo with the same file stays" 200 "$url/p/$key/$width.jpg"
 
 echo "Contact form"
+gets "an incomplete letter" 400 -X POST -d 'name=Ada&email=ada%40example.com' "$url/contact"
+head_has "without scripts the error is a page" '^content-type: text/html'
+body_has "the page explains what to change" "Write a message."
+body_has "a way back to the form" 'href="/contact/"'
 gets "a letter" 303 -X POST -d 'name=Ada&email=ada%40example.com&message=Hello+from+the+smoke+test' "$url/contact"
 is "thanks the sender" "$(header location | sed 's#^http://[^/]*##')" "/contact/?sent=1"
 gets "a letter from a robot" 303 -X POST -d 'name=Bot&email=bot%40example.com&message=Buy+now&website=http://spam' "$url/contact"

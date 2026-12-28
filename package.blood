@@ -10,10 +10,12 @@ Package {
         Dep { name: "md", source: .Blood }
         Dep { name: "svg", source: .Blood }
         Dep { name: "xml", source: .Blood }
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "47e0104b56aa19927089697e9fbae26efca43838", path: "pkg/web" } }
     ]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
+    toolchain: "0.0.23"
 }

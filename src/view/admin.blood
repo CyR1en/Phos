@@ -1,0 +1,42 @@
+namespace phos.view
+
+/// The editor mounts into #app. Its sign uses the public site's identity even while a draft is open.
+pub fn admin(site: phos.Site, ask: Ask) -> str {
+    let v = web.View.new<web.NoMsg>()
+    v.el("html") { v =>
+        v.attr("lang", "en")
+        v.data("mode", "dark")
+        v.data("palette", "phos")
+        v.data("letterforms", "flared")
+        v.el("head") { v =>
+            charset(mut v, "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content")
+            meta(mut v, "name", "robots", "noindex")
+            meta(mut v, "name", "color-scheme", "dark")
+            meta(mut v, "name", "theme-color", "#000000")
+            v.el("title") { v => v.text("Phos admin") }
+            link(mut v, "icon", "/favicon.svg")
+            link(mut v, "stylesheet", "${ask.assets}/site.css")
+            for css in ["ui", "admin", "scene", "library"] {
+                link(mut v, "stylesheet", "${ask.assets}/admin/css/$css.css")
+            }
+            for js in ["dom", "api", "store", "ui"] {
+                link(mut v, "modulepreload", "${ask.assets}/admin/js/lib/$js.js")
+            }
+            v.el("script") { v => v.type_attr("module"); v.src("${ask.assets}/admin/js/app.js") }
+        }
+        v.el("body") { v =>
+            v.div { v => v.id("app") }
+            v.el("template") { v =>
+                v.id("sign")
+                v.span { v =>
+                    sign_attrs(mut v, site, ask, "door__sign")
+                    sign(mut v, site, ask)
+                }
+            }
+            v.el("noscript") { v =>
+                v.p { v => v.style_attr("padding:2rem"); v.text("The admin needs JavaScript. Turn it on for this site and reload.") }
+            }
+        }
+    }
+    document_html(v)
+}

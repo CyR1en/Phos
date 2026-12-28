@@ -33,6 +33,14 @@ test "photos that nobody chose are found where they are shown" {
     assert found(site, "cars/8.jpg") == ""
 }
 
+test "typing a photo address into a heading does not put that photo on the page" {
+    let site = phos.Site { home: phos.Home { sections: sections("collections") } }
+    site.home.hero.heading = "Look at /p/mark-7/480.jpg"
+    assert found(site, "cars/7.jpg") == ""
+    site.home.hero.photos = ["cars/7.jpg"]
+    assert found(site, "cars/7.jpg").split(" ").contains("hero")
+}
+
 test "what the owner chose is told from what Phos chose" {
     let site = phos.Site { home: phos.Home { sections: sections("scene work words invite collections") } }
     site.home.sections[0].id = "s1"

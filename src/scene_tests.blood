@@ -17,7 +17,7 @@ priv fn told(atmosphere: str, text: str, caption: str) -> str {
     let one = phos.Scene { id: "one", atmosphere: atmosphere.clone(), text: text.clone(), caption: caption.clone(), desktop: layers.clone(), mobile: layers }
     let lib = phos.Library { categories: [phos.Category { slug: "a", name: "A", photos: [photo("a/1.jpg"), photo("a/2.jpg"), photo("a/3.jpg"), photo("a/4.jpg")] }] }
     let site = phos.Site { home: phos.Home { scenes: [one], sections: [phos.Section { id: "one", kind: "scene" }] } }
-    phos.view.home(site, lib, phos.view.Ask { path: "/" })
+    phos.view.render(site, lib, phos.view.Ask { path: "/" }).html
 }
 
 /// What follows each `mark`, up to `stop`.
@@ -29,6 +29,16 @@ priv fn after(html: str, mark: str, stop: str) -> Vec<str> {
         first = false
     }
     out
+}
+
+test "the scene editor and the home page render the same fragment" {
+    let lib = phos.Library { categories: [phos.Category { slug: "a", photos: [photo("a/1.jpg")] }] }
+    let one = phos.Scene { id: "one", text: "Sun & snow", desktop: [phos.Layer { photo: "a/1.jpg", w: 30.0, h: 45.0 }] }
+    let preview = phos.view.scene_html(one, lib)
+    assert preview.contains("Sun &amp; snow") && preview.contains("/p/a-1.jpg/")
+    assert !preview.contains("<html")
+    let site = phos.Site { home: phos.Home { scenes: [one], sections: [phos.Section { id: "one", kind: "scene" }] } }
+    assert phos.view.render(site, lib, phos.view.Ask { path: "/" }).html.contains(preview)
 }
 
 test "everything that moves in a scene has its keyframes" {

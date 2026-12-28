@@ -14,7 +14,7 @@ priv fn library() -> phos.Library {
 }
 
 priv fn page(site: phos.Site, lib: phos.Library, logo: str) -> str {
-    phos.view.home(site, lib, phos.view.Ask { path: "/", logo: logo.clone() })
+    phos.view.render(site, lib, phos.view.Ask { path: "/", logo: logo.clone() }).html
 }
 
 test "the owner's first photo fills the screen, then the highest priority does" {
@@ -84,9 +84,9 @@ test "the logo and the name stand at the top, or the one of them the owner wants
 test "a name cannot end or hide the page's structured data" {
     let site = phos.Site {}
     site.about.name = "<!--<script></script>"
-    let html = phos.view.about(site, library(), phos.view.Ask { path: "/about/" })
+    let html = phos.view.render(site, library(), phos.view.Ask { path: "/about/" }).html
     assert html.contains("application/ld+json")
-    assert html.contains("\\u003c!--\\u003cscript>") && !html.contains("<!--<script")
+    assert html.contains("\\u003c!--\\u003cscript\\u003e") && !html.contains("<!--<script")
 }
 
 /// What the first screen says about words that can need more room than a phone has.

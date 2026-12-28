@@ -24,25 +24,14 @@ pub struct Assets {
 }
 
 pub fn mime_of(path: str) -> str {
-    let parts = path.split(".")
-    let ext = (parts.pop() ?? "").lower()
-    match ext {
-        "html" => "text/html; charset=utf-8"
-        "css" => "text/css; charset=utf-8"
-        "js" | "mjs" => "text/javascript; charset=utf-8"
-        "json" | "map" => "application/json"
-        "webmanifest" => "application/manifest+json"
-        "svg" => "image/svg+xml"
-        "png" => "image/png"
-        "jpg" | "jpeg" => "image/jpeg"
-        "webp" => "image/webp"
-        "avif" => "image/avif"
-        "ico" => "image/x-icon"
-        "woff2" => "font/woff2"
-        "txt" | "glsl" | "vert" | "frag" | "md" => "text/plain; charset=utf-8"
-        "xml" => "application/xml; charset=utf-8"
-        _ => "application/octet-stream"
+    let name = path.lower()
+    // Preserve the types of the editor's data files and shader sources.
+    if name.ends_with(".json") || name.ends_with(".map") { return "application/json" }
+    if name.ends_with(".webmanifest") { return "application/manifest+json" }
+    if name.ends_with(".glsl") || name.ends_with(".vert") || name.ends_with(".frag") || name.ends_with(".md") {
+        return "text/plain; charset=utf-8"
     }
+    web.mime_type(name)
 }
 
 priv fn is_text(mime: str) -> bool {

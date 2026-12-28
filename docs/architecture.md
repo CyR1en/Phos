@@ -1,7 +1,8 @@
 # Architecture
 
-Phos is one program written in Blood and a folder of hand-written CSS and JavaScript. There is no
-bundler, no framework and no package manager for the web files.
+Phos is one Blood program and a folder of CSS, JavaScript and fonts.
+[blood-web](https://github.com/anomalyco/blood-web) renders HTML on the server.
+The browser loads the styles and ES modules directly. Building and running Phos requires no Node toolchain.
 
 ```
 photos/    originals, one folder per category      ┐
@@ -16,7 +17,7 @@ web/       styles, scripts, fonts, admin           ┘
 | --- | --- |
 | `src/model.blood` | The documents: `Site`, `Library`, `Settings`. The JSON on disk and in the API is exactly these |
 | `src/config.blood` | Environment variables |
-| `src/server/` | Routes, assets, the page cache, the owner's logo and background work |
+| `src/server/` | HTTP, redirects, assets, the page cache, the owner's logo and background work |
 | `src/api.blood`, `auth.blood` | The admin API and signing in |
 | `src/repeat.blood` | Answers to requests that come a second time |
 | `src/contact.blood` | The contact form and mail, through `curl` |
@@ -26,7 +27,7 @@ web/       styles, scripts, fonts, admin           ┘
 | `src/moves.blood` | Where photos went, and how documents follow them |
 | `src/uses.blood` | Where photos are shown, also where nobody chose them |
 | `src/develop.blood` | Decoding, resizing and measuring photos |
-| `src/view/` | Pages as pure functions from documents to HTML |
+| `src/view/` | Public page routes, blood-web views and the admin sign-in page |
 | `src/motion.blood` | Where the photos of a scene are at every moment of the scroll |
 | `src/wall.blood` | How the photos of a scene hang when nobody has arranged them |
 
@@ -138,13 +139,26 @@ behind another one that is only held for a moment, so visitors never wait for th
 In Blood, a mistake such as an index out of bounds ends the whole process. Code that handles requests or
 files avoids the operations that can trap, and Docker starts the container again if one is missed.
 
-## The web files
+## Pages and browser code
 
-`web/site/js/main.js` is the only entry on public pages. It loads a feature's script only when the
-feature is on the page. Pages are complete without JavaScript.
+Blood's `http` package handles connections, cookies, uploads and responses. After redirects,
+the `web.Router` in `src/view/routes.blood` matches public pages, including `/galleries/:slug/`.
+The page cache, draft previews and `phos render` use the same routes. Query strings and the
+contact form use `web.form_parse`.
 
-`web/admin/` is the admin area: plain ES modules with a small signal library in `js/lib/dom.js`. It puts the
-real page in a frame with `/?preview=draft`, which only answers with the draft to a signed-in owner.
+Page components build a `web.View<web.NoMsg>` that renders to static HTML. The shared layout in
+`src/view/page.blood` sets the theme and preview attributes on the root elements and loads
+`early.js` before the stylesheet. Ordinary text and attributes are escaped by the view.
+The only places that accept preformatted HTML are rendered Markdown, script-escaped structured data
+and the owner's HTML snippets. Previews omit the snippets.
+
+`src/view/admin.blood` renders the editor's shell and sign-in template from the published identity.
+The editor shows the actual draft in a frame at `/?preview=draft`, available to the signed-in owner.
+The scene editor and `phos scene` render the same fragment as the home page.
+
+Public pages work without JavaScript. `web/site/js/main.js` loads the viewer, scroll effects and other
+features as needed. The admin uses ES modules and the signals in `web/admin/js/lib/dom.js`.
+Neither needs the blood-web browser runtime or WebAssembly.
 
 ## The API
 
@@ -223,12 +237,14 @@ end in a space or a dot. `photoPath` in `web/admin/js/lib/api.js` does that.
 ## The image
 
 The Dockerfile compiles a static binary for amd64 and arm64 and copies it onto Alpine with `web/`, `curl`,
-CA certificates and `su-exec`. It comes to about 11 MB. The compiler's version and checksum are pinned at
-the top of the [Dockerfile](../Dockerfile), and the workflow reads them from there.
+CA certificates and `su-exec`. Each target has its own compiler cache. The workflow reads the compiler
+version and checksums from the [Dockerfile](../Dockerfile).
 
-To move to another version of Blood, change the version and both checksums, which are in `SHA256SUMS.txt` of
-its [release](https://github.com/anomalyco/blood/releases), then run every test. Blood may change its
-language and packages in any release before 1.0.
+The `toolchain` in `package.blood` pins Blood. The `web` dependency pins the Git revision of
+`pkg/web` from blood-web. When upgrading Blood, update the toolchain, the Dockerfile version and
+both checksums from the [release](https://github.com/anomalyco/blood/releases). Check that the
+framework revision works with that compiler. Refresh `package.lock` and run the tests. Both CI and
+Docker check that `blood pkg fetch` leaves the lock file unchanged.
 
 ## Tests
 

@@ -62,9 +62,42 @@ test "every page stands with nothing in it" {
     for path in ["/about/", "/contact/", "/nowhere/"] {
         let html = page(site, phos.Library {}, path)
         assert html.count("<h1") == 1
-        assert !html.contains("<main id=\"main\">\n</main>")
+        assert !html.contains("<main id=\"main\"></main>")
         assert !html.contains("/p/")
     }
+}
+
+test "a preview has the same page and assets without the owner's snippets" {
+    let site = phos.Site {}
+    site.identity.name = "Lewis & Clark"
+    site.identity.language = "fr-CA"
+    let ask = Ask {
+        path: "/about/",
+        assets: "/assets/revision",
+        head_html: "<meta name=\"visitor\" content=\"yes\">",
+        body_html: "<div id=\"counter\"></div>",
+    }
+    let lib = a_library()
+    let live = render(site, lib, ask).html
+    assert live.contains("${ask.head_html}</head>") && live.contains("${ask.body_html}</body>")
+    ask.preview = true
+    let preview = render(site, lib, ask).html
+    assert preview.contains("data-preview") && preview.contains("name=\"robots\" content=\"noindex\"")
+    assert !preview.contains(ask.head_html) && !preview.contains(ask.body_html)
+    for html in [live, preview] {
+        assert html.starts_with("<!doctype html>") && html.contains("<html lang=\"fr-CA\"")
+        assert html.contains("Lewis &amp; Clark") && html.contains("data-page=\"about\"")
+        assert html.contains("/assets/revision/site.css") && html.contains("/assets/revision/site/js/main.js")
+    }
+}
+
+test "missing interior path segments cannot select another page in a preview" {
+    let site = phos.Site {}
+    let lib = a_library()
+    for path in ["/galleries//a/", "/photos//all/"] {
+        assert render(site, lib, Ask { path: path.clone(), preview: true }).status == 404
+    }
+    assert render(site, lib, Ask { path: "galleries/a" }).status == 200
 }
 
 test "contact has a labelled form that works without scripts" {
@@ -111,7 +144,7 @@ test "every page ends with ways on, the name and whose photographs these are" {
     assert end.contains("mailto:ada@example.com")
     assert end.contains("href=\"https://example.org/a\">Good &lt;b&gt;</a>") && !end.contains("example.org/b") && !end.contains("javascript:")
     assert end.contains("aria-hidden=\"true\"><svg class=\"sign__mark\"") && end.contains("<span class=\"sign__name\">Ada &amp; Co</span></p>")
-    assert end.contains("©&nbsp;2031 Ada &amp; Co</p>")
+    assert end.contains("©\u{a0}2031 Ada &amp; Co</p>")
     // No page leads to itself.
     assert !foot_of(page(site, lib, "/contact/")).contains("Write to me")
     assert foot_of(page(site, lib, "/galleries/a/")).contains("href=\"/galleries/a/\" aria-current=\"page\"")
@@ -135,11 +168,11 @@ priv fn room(name: str) -> Room {
 test "the owner can keep the colours of the logo" {
     let site = phos.Site {}
     let ask = Ask { path: "/", logo: "ink", logo_src: "/logo.svg?v=1" }
-    assert sign_html(site, ask).contains("sign__logo--ink")
+    assert admin(site, ask).contains("sign__logo--ink")
     site.identity.logo_look = "original"
-    assert sign_html(site, ask).contains("sign__logo--plain") && !sign_html(site, ask).contains("sign__logo--ink")
+    assert admin(site, ask).contains("sign__logo--plain") && !admin(site, ask).contains("sign__logo--ink")
     // Without a logo of the owner's own there is nothing to keep.
-    assert sign_html(site, Ask { path: "/" }).contains("sign__mark")
+    assert admin(site, Ask { path: "/" }).contains("sign__mark")
 }
 
 test "the name at the end is measured by its letters" {

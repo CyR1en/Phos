@@ -13,21 +13,11 @@ pub struct Wish {
 
 priv const MISSING: str = "/404/"
 
-/// Whether `path` is a page of the live site. Galleries and categories share one address space, and a
-/// gallery comes first.
-pub fn is_page(path: str, site: phos.Site, lib: phos.Library) -> bool {
-    if path == "/" || path == "/about/" || path == "/contact/" || path == "/galleries/" || path == "/photos/all/" { return true }
-    let slug = (path.strip_prefix("/galleries/") ?? "").trim_matches("/")
-    if slug == "" || path != "/galleries/$slug/" { return false }
-    for g in site.galleries { if g.slug == slug { return true } }
-    phos.view.category(lib, slug).is_some()
-}
-
 /// The page for `wish`, from the cache when it is there. Rendering happens outside the lock.
 pub fn page(app: App, wish: Wish) -> (u16, File) {
     if wish.preview { return preview(app, wish) }
     let (known, cat): (bool, str) = Shared.with_mutex(app.state, { mut s =>
-        (is_page(wish.path, s.live, s.library), known_category(s.library, wish.cat))
+        (phos.view.is_page(wish.path, s.live, s.library), known_category(s.library, wish.cat))
     })
     let path = if known { wish.path.clone() } else { MISSING }
     let key = if path == "/photos/all/" && cat != "" { "$path?$cat" } else if path == "/contact/" && wish.sent { "$path!" } else { path.clone() }

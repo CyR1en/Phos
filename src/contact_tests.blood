@@ -1,11 +1,15 @@
 namespace phos.contact
 
-priv fn form(name: str, email: str, message: str) -> Vec<(str, str)> {
-    [("name".clone(), name.clone()), ("email".clone(), email.clone()), ("message".clone(), message.clone())]
+priv fn form(name: str, email: str, message: str) -> web.FormData {
+    let fields = web.FormData.new()
+    fields.push("name", name)
+    fields.push("email", email)
+    fields.push("message", message)
+    fields
 }
 
-priv fn verdict(name: str, email: str, message: str) -> str {
-    try { let _m = read_letter(form(name, email, message))?; "fine" } catch { phos.Trouble { message, .. } => message }
+priv fn verdict(name: str, email: str, text: str) -> str {
+    try { let _m = read_letter(form(name, email, text))?; "fine" } catch { phos.Trouble { message, .. } => message }
 }
 
 priv fn server() -> phos.Smtp {
@@ -20,6 +24,13 @@ test "a letter needs a name, an address and words" {
     assert verdict("Ana", "a@b@c.de", "Hello").starts_with("Check the address")
     assert verdict("Ana", "ana@example.com", "\r\n \t") == "Write a message."
     assert verdict("Ana", "ana@example.com", std.text.repeat("x", 20001)).starts_with("That message is too long")
+}
+
+test "a contact form keeps literal plus signs and decodes values once" {
+    let letter = read_letter(web.form_parse("name=Zo%C3%AB+L.&email=zoe%2Bphoto%40example.com&message=Light+%26+shade%0D%0A50%25+%3D+%2520"))?
+    assert letter.name == "Zoë L."
+    assert letter.email == "zoe+photo@example.com"
+    assert letter.text == "Light & shade\n50% = %20"
 }
 
 test "line breaks cannot leave their field" {

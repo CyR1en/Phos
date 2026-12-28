@@ -1,6 +1,7 @@
 # Only what the image is made of.
 *
 !docker/entrypoint.sh
+!LICENSE
 !package.blood
 !package.lock
 !src

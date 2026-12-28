@@ -46,7 +46,7 @@ test "Chinese and Japanese break between characters, but no line starts with a f
 
 test "a headline takes the shape of its text" {
     let short = fitted("Light finds you")
-    assert short.starts_with(" style=\"--m:9;--calm:1;--fit:max(min(var(--room-w)/")
+    assert short.starts_with("--m:9;--calm:1;--fit:max(min(var(--room-w)/")
     let long = fitted("Unscripted moments and timeless photographs of people in love, from the mountains to the sea")
     assert !long.contains("--calm:1;")
     // What fits one line can also fit two: every number of lines is on offer, and --fit keeps to lines no longer than --m.
@@ -56,7 +56,7 @@ test "a headline takes the shape of its text" {
 
 test "a name may take as many lines as it needs" {
     let name = fitted_name("Seoul to Busan, by the slow train along the east coast")
-    assert name.starts_with(" style=\"--free:max(min(var(--room-w)/") && name.count("var(--room-h)/") > 6
+    assert name.starts_with("--free:max(min(var(--room-w)/") && name.count("var(--room-h)/") > 6
     // One word has one line, and nothing to choose from.
     assert fitted_name("Portraits").count("var(--room-h)/") == 1
     assert fitted_name("").contains("--free:max(min(var(--room-w)/0.5,var(--room-h)/1/var(--lh)))")
@@ -122,5 +122,5 @@ test "a longer text or a narrower room never takes fewer lines" {
 
 test "the unseen heading has the shape of the one that is seen" {
     let text = "Unscripted moments and timeless photographs of people in love"
-    assert fitted(text).starts_with(" style=\"${shape(text)};--fit:")
+    assert fitted(text).starts_with("${shape(text)};--fit:")
 }

@@ -43,11 +43,7 @@ pub fn gallery_href(slug: str) -> str { "/galleries/${url_part(slug)}/" }
 pub fn category_href(slug: str) -> str { "/photos/all/?cat=${url_part(slug)}" }
 
 /// Text made safe for one path segment or one query value.
-pub fn url_part(text: str) -> str {
-    let out = ""
-    std.enc.push_percent(mut out, text, .Component)
-    out
-}
+pub fn url_part(text: str) -> str { web.percent_encode(text) }
 
 /// A search engine takes at most this many images for one page.
 priv const MOST_IMAGES: u64 = 1000

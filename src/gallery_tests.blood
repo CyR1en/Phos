@@ -93,6 +93,25 @@ test "a wall breaks into lines of much the same height, the last one included" {
     assert lines([1.5, 1.5, 6.0, 1.5, 1.5], 3.0).len() == 2
 }
 
+test "the photo wall renders every row break and limits blurred placeholders" {
+    let photos: Vec<phos.Photo> = []
+    for i in 0..56 {
+        let p = shot("set/$i.jpg", if i % 2 == 0 { 300 } else { 200 }, 200, 0)
+        p.blur = "data:image/jpeg;base64,AAAA"
+        photos.push(move p)
+    }
+    let ratios = [ratio(p) for p in photos]
+    let lib = phos.Library { categories: [phos.Category { slug: "set", photos }] }
+    let html = render(phos.Site {}, lib, Ask { path: "/photos/all/" }).html
+    assert html.count("class=\"frame\"") == 56
+    assert html.count("url(data:image/jpeg;base64,AAAA)") == 48
+    assert html.count("url(data:,)") == 8
+    let sizes: [(str, f64); 3] = [("l", 3.4), ("m", 2.1), ("s", 1.35)]
+    for (size, wanted) in sizes {
+        assert html.count("class=\"cut cut--$size\"") == lines(ratios, wanted).len()
+    }
+}
+
 priv fn some_albums() -> (phos.Site, phos.Library) {
     let site = phos.Site { galleries: [
         phos.Gallery { slug: "prints", name: "Prints & more", photos: ["set/gone.jpg", "set/a.jpg"] },
@@ -114,7 +133,7 @@ test "galleries and categories stand side by side, and what is private or empty 
     for one in albums(site, lib) { said.push("${one.name} ${one.href} ${one.cover}\n") }
     // A gallery with the name of a category has the address first.
     assert said == "Prints & more /galleries/prints/ set/a.jpg\nMy cars /galleries/cars/ set/a.jpg\nThe set /galleries/set/ set/b.jpg\ncars /photos/all/?cat=cars cars/a.jpg\n"
-    let html = galleries(site, lib, Ask { path: "/galleries/" })
+    let html = render(site, lib, Ask { path: "/galleries/" }).html
     assert html.count("<article class=\"show") == 4
     assert html.count("class=\"show__link\"") == 4
     // They hang at the left and at the right by turns, and one with a single photo has the words beside it.
@@ -143,10 +162,16 @@ test "a category has a page like a gallery, and one leads to the next" {
     assert render(site, lib, Ask { path: "/galleries/nope/" }).status == 404
 }
 
+priv fn viewer_anchor(p: phos.Photo) -> str {
+    let v = web.View.new<web.NoMsg>()
+    v.el("a") { v => viewer_link(mut v, p) }
+    v.render_html(.Static)
+}
+
 test "view attributes escape what the owner typed" {
     let p = shot("set/a \"b\".jpg", 300, 200, 0)
     p.title = "<b>\"Hi\" & bye"
-    let a = view_attrs(p, "")
+    let a = viewer_anchor(p)
     assert a.contains("data-title=\"&lt;b&gt;&quot;Hi&quot; &amp; bye\"")
     assert a.contains("href=\"/photos/all/?cat=set#photo=set/a%20%22b%22.jpg\"")
 }
@@ -156,7 +181,7 @@ test "a link means the same photo whatever its folder and file are called" {
         let p = shot(id, 300, 200, 0)
         p.category = id[0..(id.find("/") ?? 0)].clone()
         let folder = want[0..(want.find("/") ?? 0)].clone()
-        assert view_attrs(p, "").contains("href=\"/photos/all/?cat=$folder#photo=$want\"")
+        assert viewer_anchor(p).contains("href=\"/photos/all/?cat=$folder#photo=$want\"")
     }
 }
 
@@ -181,7 +206,7 @@ test "a gallery without a name goes by its address" {
     let (_site, lib) = some_albums()
     let site = phos.Site { galleries: [phos.Gallery { slug: "prints", name: " ", photos: ["set/a.jpg"] }] }
     lib.categories[0].name = " "
-    let html = galleries(site, lib, Ask { path: "/galleries/" })
+    let html = render(site, lib, Ask { path: "/galleries/" }).html
     assert html.contains("href=\"/galleries/prints/\">prints</a></h2>") && html.contains("href=\"/galleries/set/\">set</a></h2>")
     let one = render(site, lib, Ask { path: "/galleries/prints/" }).html
     assert one.contains(">prints</h1>") && one.contains("<title>prints")
@@ -193,13 +218,13 @@ test "a cover asks for a file as large as it hangs" {
     let lib = phos.Library { categories: [phos.Category { slug: "set", name: "The set", photos }] }
     let site = phos.Site { galleries: [phos.Gallery { slug: "g0", name: "One", photos: ["set/0.jpg"] }] }
     // An upright photo alone hangs beside its words, and is no higher than most of the window.
-    let alone = galleries(site, lib, Ask { path: "/galleries/" })
+    let alone = render(site, lib, Ask { path: "/galleries/" }).html
     assert alone.contains("sizes=\"(min-width: 44rem) min(59vw, 52vh), min(95vw, 48vh)\"")
     // Three uprights side by side: each has a third of a spread that is twice as wide as high.
     assert alone.contains("sizes=\"auto, (min-width: 44rem) min(")
     // With more than five galleries there are two columns.
     for i in 1..6 { site.galleries.push(phos.Gallery { slug: "g$i", name: "Next", photos: ["set/1.jpg"] }) }
-    assert galleries(site, lib, Ask { path: "/galleries/" }).contains("sizes=\"(min-width: 60rem) min(23vw, ")
+    assert render(site, lib, Ask { path: "/galleries/" }).html.contains("sizes=\"(min-width: 60rem) min(23vw, ")
 }
 
 test "the photos of a list come in its order, once each, and only those that can be seen" {
@@ -369,8 +394,8 @@ test "robots names the sitemap only when the address is known" {
 
 test "an empty library says so and tells the owner what to do" {
     let lib = phos.Library {}
-    let visitor = photos(phos.Site {}, lib, Ask { path: "/photos/all/" })
-    let owner = galleries(phos.Site {}, lib, Ask { path: "/galleries/", preview: true })
+    let visitor = render(phos.Site {}, lib, Ask { path: "/photos/all/" }).html
+    let owner = render(phos.Site {}, lib, Ask { path: "/galleries/", preview: true }).html
     assert visitor.contains("There are no photographs here yet.")
     assert !visitor.contains("in the library")
     assert owner.contains("in the library")
@@ -402,9 +427,9 @@ test "words are dark where they stand on something bright, and a dark foot asks 
     let snowdrift = phos.Photo { width: 3000, height: 2000, luma: 0.3, luma_bottom: 0.9 }
     assert phos.view.bright(night) == ""
     // A phone shows the black dress under the white wall.
-    assert phos.view.bright(wall) == " data-bright=\"wide\""
-    assert phos.view.bright(wheat) == " data-bright=\"wide tall\""
-    assert phos.view.bright(snowdrift) == " data-bright=\"wide tall\""
+    assert phos.view.bright(wall) == "wide"
+    assert phos.view.bright(wheat) == "wide tall"
+    assert phos.view.bright(snowdrift) == "wide tall"
     assert phos.view.lift(wall) > phos.view.lift(wheat) && phos.view.lift(wheat) >= 0.6 && phos.view.lift(wall) <= 0.95
 }
 

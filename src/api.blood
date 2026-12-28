@@ -644,13 +644,12 @@ priv fn restore(app: phos.server.App, seen: str, id: str, by: str = "") -> State
 }
 
 priv fn scene(app: phos.server.App, one: phos.Scene) -> http.Response {
-    let (site, lib) = Shared.with_mutex(app.state, { mut s => (s.desk_site(), s.library.clone()) })
+    let lib = Shared.with_mutex(app.state, { mut s => s.library.clone() })
     // `clean` works on whole sites, so the scene travels in one.
     let carrier = phos.Site { home: phos.Home { scenes: [one.clone()] } }
     let neat = phos.store.clean(move carrier)
-    let h = http.HtmlBuf.new()
-    if neat.home.scenes.get_view(0) is .Some(s) { phos.view.scene(mut h, s, lib, site.look) }
-    http.Response.text(200, (move h).finish().into_str()).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", phos.server.PRIVATE)
+    let html = if neat.home.scenes.get_view(0) is .Some(s) { phos.view.scene_html(s, lib) } else { "" }
+    http.Response.text(200, move html).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", phos.server.PRIVATE)
 }
 
 // -- Names -------------------------------------------------------------------

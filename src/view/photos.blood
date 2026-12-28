@@ -1,0 +1,191 @@
+namespace phos.view
+
+// The wall of photographs at /photos/all/.
+
+/// Every photograph, or one category with `?cat=`.
+pub fn photos(site: phos.Site, lib: phos.Library, ask: Ask) -> web.View<web.NoMsg> {
+    let one = category(lib, ask.cat)
+    let heading = "All photographs"
+    let text = ""
+    let known = ask.cat == ""
+    let list: Vec<phos.Photo> = []
+    let page = "/photos/all/"
+    if ask.cat == "" {
+        for c in lib.categories { add_category(mut list, c) }
+    }
+    if one is .Some(c) {
+        known = true
+        heading = category_label(c)
+        text = c.description.clone()
+        add_category(mut list, c)
+        page = category_href(c.slug)
+    }
+    let doc = Doc {
+        kind: "photos",
+        title: if known { heading.clone() } else { "Category not found" },
+        description: text.clone(),
+        // A category has a page of its own. This view of it is a second one of the same photos.
+        path: if one is .Some(c) { album_href(site, c.slug) } else { page.clone() },
+        noindex: !known,
+    }
+    if list.get_view(0) is .Some(p) {
+        doc.photo = p.id.clone()
+        doc.tone = p.tone.clone()
+    }
+    layout(site, lib, ask, doc) { v =>
+        v.div { v =>
+            v.class("wall")
+            v.data("gallery", "wall")
+            v.header { v =>
+                v.class("wall__head wrap")
+                let title = if known { heading.clone() } else { "There is no category at this address." }
+                v.h1 { v => v.class("display wall__title whole"); v.style_attr(longest_word(title)); v.text(title) }
+                if text != "" { v.p { v => v.class("lede wall__text"); v.text(text) } }
+                if !list.is_empty() && ask.cat != "" {
+                    v.p { v => v.class("wall__count quiet"); v.text(count_words(list.len())) }
+                }
+            }
+            switcher(mut v, lib, ask.cat)
+            if !list.is_empty() {
+                let morph = if one is .Some(c) { cover_name(c.slug) } else { "" }
+                wall_rows(mut v, list, page, ask.cat, morph)
+            } else if lib_is_empty(lib) {
+                v.div { v => v.class("wrap"); nothing_yet(mut v, site, ask) }
+            } else {
+                v.div { v =>
+                    v.class("wrap bare")
+                    if known {
+                        v.p { v => v.class("head"); v.text("There are no photographs in this category yet.") }
+                        if ask.preview { v.p { v => v.class("quiet"); v.text("Drop some on it in the library and they appear here.") } }
+                    }
+                    v.p { v =>
+                        v.el("a") { v => v.class("bare__link"); v.href("/photos/all/"); v.text("See all photographs") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn add_category(mut list: Vec<phos.Photo>, c: phos.Category) {
+    category_photos(c) { p =>
+        let copy = p.clone()
+        if list.len() >= BLURRED { copy.blur = TONE_ONLY }
+        list.push(move copy)
+    }
+}
+
+priv fn wall_rows(mut v: web.View<web.NoMsg>, list: Vec<phos.Photo>, page: str, cat: str, morph: str) {
+    let ratios = [ratio(p) for p in list]
+    let large = if list.len() < 16 { 2.9 } else if list.len() < 60 { 3.4 } else { 4.2 }
+    let walls = [wall_of(ratios, "l", large), wall_of(ratios, "m", 2.1), wall_of(ratios, "s", 1.35)]
+    v.div { v =>
+        v.class("wall__rows wrap")
+        v.data("view-set", if cat == "" { "all" } else { cat })
+        let n: u64 = 0
+        for p in list {
+            for w in mut walls {
+                if w.cuts.get_cloned(w.next) is .Some(at) && at == n {
+                    let class = "cut cut--${w.name}"
+                    v.el("i") { v => v.class(class) }
+                    w.next += 1
+                }
+            }
+            let sizes = "(max-width: 700px) ${narrow_share(p)}vw, ${num(std.num.min(92.0, ratio(p) * 32.0))}vw"
+            // Only the first print can carry the transition name of a category cover.
+            frame(mut v, p, page, sizes, n == 0, if n == 0 { morph } else { "" })
+            n += 1
+        }
+        for w in walls {
+            if w.room > 0.0 { v.el("i") { v => v.class("cut--${w.name}"); v.style_attr("--r:${num(w.room)}") } }
+        }
+    }
+}
+
+/// How the photos break into lines in a window of one size: `l`, `m` or `s`.
+priv struct Wall {
+    name: str
+    /// The photos that begin a new line, by index.
+    cuts: Vec<u64>
+    /// Walk the ordered cuts once as the view adds photos.
+    next: u64 = 0
+    /// Room to leave beside the last photo, as the width / height of a photo that is not there.
+    room: f64
+}
+
+priv fn wall_of(ratios: Vec<f64>, name: str, wanted: f64) -> Wall {
+    let cuts = lines(ratios, wanted)
+    let last: f64 = 0.0
+    for i in (cuts.get_cloned(cuts.len().saturating_sub(1)) ?? 0)..ratios.len() { last += ratios.get_cloned(i) ?? 1.5 }
+    // One or two photos alone would fill the whole width and be taller than the window.
+    Wall { name: name.clone(), cuts, room: if last < wanted * 0.6 { wanted * 0.8 - last } else { 0.0 } }
+}
+
+/// Breaks photos into lines of nearly the same height without changing their order, the last line
+/// included, so that a wall ends in a straight edge. `wanted` is how wide a line should be, measured in
+/// its own height. Returns the index of the first photo of every line but the first.
+pub fn lines(ratios: Vec<f64>, wanted: f64) -> Vec<u64> {
+    let n = ratios.len()
+    // The least that the lines before photo `i` can cost, and where the last of them begins.
+    let cost: Vec<f64> = [0.0]
+    let from: Vec<u64> = [0]
+    for end in 1..n + 1 {
+        let best: f64 = 1.0e18
+        let at: u64 = end - 1
+        let sum: f64 = 0.0
+        let start = end
+        while start > 0 {
+            start -= 1
+            sum += ratios.get_cloned(start) ?? 1.5
+            // A line twice as high as it should be is as bad as one half as high.
+            let off = if sum > wanted { sum / wanted } else { wanted / sum }
+            let all = (cost.get_cloned(start) ?? 0.0) + (off - 1.0) * (off - 1.0)
+            if all < best { best = all; at = start }
+            if sum > wanted * 2.5 { break }
+        }
+        cost.push(best)
+        from.push(at)
+    }
+    let back: Vec<u64> = []
+    let i = n
+    while i > 0 {
+        i = from.get_cloned(i) ?? 0
+        if i > 0 { back.push(i) }
+    }
+    back.reverse()
+    back
+}
+
+/// How many photos of a page carry a blurred placeholder. Past the first screens the tone alone holds a photo's place: the
+/// blurred versions of hundreds of photos would outweigh the rest of the page.
+priv const BLURRED: u64 = 48
+priv const TONE_ONLY: str = "data:,"
+
+priv fn lib_is_empty(lib: phos.Library) -> bool {
+    for c in lib.categories { if has_photos(c) { return false } }
+    true
+}
+
+priv fn has_photos(c: phos.Category) -> bool {
+    for p in c.photos { if p.key != "" { return true } }
+    false
+}
+
+/// The floating pane of category names. Plain links; `gallery.js` swaps the wall in place.
+priv fn switcher(mut v: web.View<web.NoMsg>, lib: phos.Library, now: str) {
+    let n: u64 = 0
+    for c in lib.categories { if has_photos(c) || c.slug == now { n += 1 } }
+    if n < 2 && now == "" { return }
+    v.nav { v =>
+        v.class("switch switch--rest glass")
+        v.aria_label("Categories")
+        v.ul { v =>
+            v.class("switch__list")
+            nav_item(mut v, "switch__link", "/photos/all/", "All", now == "")
+            for c in lib.categories {
+                if !has_photos(c) && c.slug != now { continue }
+                nav_item(mut v, "switch__link", category_href(c.slug), category_label(c), c.slug == now)
+            }
+        }
+    }
+}
