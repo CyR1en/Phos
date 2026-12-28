@@ -1,6 +1,7 @@
 // The only entry. Everything here enhances a page that already works.
 import glass from './glass.js'
 import dock from './dock.js'
+import air from './air.js'
 
 const features = [
   ['[data-hero]', () => import('./hero.js')],
@@ -14,6 +15,7 @@ const report = e => console.error(e)
 export function start() {
   glass(document)
   dock(document)
+  air(document)
   for (const [hook, load] of features) {
     const found = document.querySelectorAll(hook)
     if (found.length) load().then(m => found.forEach(el => m.default(el))).catch(report)

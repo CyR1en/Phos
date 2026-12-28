@@ -65,6 +65,14 @@ export default function dock(root) {
       document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches ? document.startViewTransition(apply) : apply()
     })
     show()
+    // A page from the browser's cache is as it was left, and another one may have changed the light since.
+    addEventListener('pageshow', e => {
+      if (!e.persisted) return
+      let kept
+      try { kept = localStorage.getItem('phos-mode') } catch {}
+      if (kept === 'dark' || kept === 'light') html.dataset.mode = kept
+      show()
+    })
   }
 
   measure(); list.prepend(drop); watch()

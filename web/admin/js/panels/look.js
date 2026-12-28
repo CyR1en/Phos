@@ -38,7 +38,7 @@ export default {
       })),
       group(null, choices({
         label: 'Letterforms', name: 'letterforms', class: 'choices--three', options: [['flared', 'Flared'], ['plain', 'Plain'], ['volume', 'Volume']],
-        hint: 'Seen best in large headings. Flared strokes widen towards their ends, volume also swells the curves.',
+        hint: 'For the text, best seen where it is large. Headings are set like the name of the site. Flared strokes widen towards their ends, volume also swells the curves.',
         draw: l => h('span', { class: 'sample sample--type', 'data-letterforms': l, 'aria-hidden': 'true' }, h('span', { class: 'display' }, 'Gk')),
       })),
       group(null, choices({

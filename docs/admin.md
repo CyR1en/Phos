@@ -94,7 +94,7 @@ says so and keeps your words until you have copied them or let them go. You can 
 - **Light:** dark, light, or whatever the visitor's device uses.
 - **Paper and ink:** the background and the text. All other colour comes from your photos.
 - **Glass:** clear, frosted or solid. Solid is the easiest to read.
-- **Letterforms:** three voices of the one typeface.
+- **Letterforms:** three voices of the typeface for text. Headings, names and quotes are set like the name of the site.
 - **Motion:** full, calm or still. Visitors who ask their device for less motion always get the still
   version.
 

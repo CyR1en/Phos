@@ -1,77 +1,77 @@
 namespace phos.view
 
-/// A text with more letters than this is set in two columns where it stands above the photos.
-priv const MUCH: u64 = 320
+/// A text with more letters than this stands above the photos, in two columns where the window is wide.
+priv const MUCH: u64 = 240
 
-/// Selected photographs hung from one line, like prints drying in a darkroom. In a narrow window they
-/// are a strip of one height.
-pub fn work_section(mut h: http.HtmlBuf, home: phos.Home, lib: phos.Library) {
-    let ids = if home.work.photos.is_empty() { home_mixed(lib, home.hero.photos, 8) } else { home.work.photos.clone() }
-    let total: u64 = 0
-    let shown: u64 = 0
-    // Lengths are in hundredths of the viewport height. A 16:10 window stands in for the parts
-    // that depend on its width, which only sets how far a photo drifts inside its frame.
-    let lead = 62.0
-    let gap = 9.0
-    let sum = 0.0
-    let run = lead
-    let photos = photos_in(lib, ids)
-    for p in photos {
-        let w = home_hang(p, shown) * home_ratio(p)
-        sum = sum + w
-        run = run + w + gap
-        shown += 1
+/// The words hang in the first line of a window that is not tall, as if they were a photo of this shape. They stand above
+/// all photos when a word of the heading is longer than `BROAD`, in the size of its type, or the first photo wider than `ROOMY`.
+priv const WORDS: f64 = 0.8
+priv const BROAD: f64 = 7.5
+priv const ROOMY: f64 = 2.4
+
+/// How wide the photos of a line are together, when it is 1 high: in a tall window, a wide one, and a very wide one.
+priv const TALL: f64 = 1.15
+priv const WIDE: f64 = 2.35
+priv const WIDEST: f64 = 3.1
+
+/// The shapes of a mix, `u` for an upright photo. Its lines are a wide photo and a pair of upright ones by turns on a phone,
+/// and in a wide window every line has the wide one on the other side than the line before.
+priv const MIX: str = "wuuwwuuw"
+
+/// Selected photographs on a wall: whole, in lines that all reach the same margins.
+pub fn work_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library) {
+    let home = site.home
+    let ids = home.work.photos.clone()
+    if ids.is_empty() {
+        // The visitor has just seen the prints of the first screen.
+        let seen = hero_photo(site, lib)
+        let used = hero_company(site, lib, seen)
+        used.push(seen)
+        ids = home_mixed(lib, used, MIX)
     }
+    let photos = photos_in(lib, ids)
+    let ratios: Vec<f64> = []
+    for p in photos { ratios.push(home_shape(p)) }
+    let first = ratios.get_cloned(0) ?? 0.0
+    if first == 0.0 { return }
+    let total: u64 = 0
     for c in lib.categories { for p in c.photos { if p.key != "" { total += 1 } } }
-    if shown == 0 { return }
-    run = run + 60.0
 
+    let text = home.work.text
     let heading = if home.work.heading == "" { "Selected work" } else { home.work.heading.clone() }
-    // How high the words stand, with the heading at the least size that still looks like one. home.css weighs that against the
-    // room beside the photos, and puts the words above them when it is not enough.
-    let head = height_in(heading, "2.25rem", "2.07rem", 11.5, 34.0)
-    let body = height_in(home.work.text, "var(--step-lede)", "var(--step-lede)*1.38", 17.0, 24.0)
-    h.raw("<section class=\"work\" aria-labelledby=\"work-heading\" style=\"--sum:${num(sum)};--count:$shown;--head:$head;--body:$body\"><div class=\"work__stage\"><div class=\"work__scroller\" tabindex=\"0\" role=\"group\" aria-labelledby=\"work-heading\"><div class=\"work__strip\">")
-    // About how high the text stands: what is left is for the heading.
-    let lines = home.work.text.len() / 58 + 1
-    let say = if home.work.text == "" { "" } else { " style=\"--say:${num(lines.to_f64() * 2.15 + 1.25)}rem\"" }
-    h.raw("<div class=\"work__lead\"$say><h2 class=\"work__heading${if run_length(heading) > ENDLESS { " work__heading--long" } else { "" }} display\" id=\"work-heading\"${fitted_name(heading)}>")
+    let above = text.len() > MUCH || first > ROOMY || word_length(heading) > BROAD || run_length(heading) > ENDLESS
+    let tall = home_lines(ratios, TALL, false)
+    let hung: Vec<f64> = if above { [] } else { [WORDS] }
+    for r in ratios { hung.push(r) }
+    let wide = home_lines(hung, WIDE, !above)
+    let widest = home_lines(hung, WIDEST, !above)
+    // The words take the first place in these lines, and the photos the others.
+    let from: u64 = if above { 0 } else { 1 }
+
+    h.raw("<section class=\"work${if above { " work--told" } else { "" }}\" aria-labelledby=\"work-heading\"><div class=\"work__wall\"><header class=\"work__lead\" style=\"")
+    if !above { h.raw("--r:${num(WORDS)}${home_place(wide, 0, "w")}${home_place(widest, 0, "x")};") }
+    h.raw("--body:${height_in(text, "var(--step-lede)", "var(--step-lede)*1.38", 9.0, 34.0)}\"><h2 class=\"work__heading${if run_length(heading) > ENDLESS { " work__heading--long" } else { "" }} display\" id=\"work-heading\"${fitted_name(heading)}>")
     h.text(heading)
     h.raw("</h2>")
-    if home.work.text != "" { h.elem("p", [("class", if home.work.text.len() > MUCH { "work__text work__text--much lede quiet" } else { "work__text lede quiet" })], home.work.text) }
-    h.raw("</div><ul class=\"work__frames\" data-view-set=\"work\">")
-    let at = lead
+    if text != "" { h.elem("p", [("class", if text.len() > MUCH { "work__text work__text--much lede quiet" } else { "work__text lede quiet" })], text) }
+    h.raw("</header><ul class=\"work__photos\" data-view-set=\"work\">")
     let i: u64 = 0
     for p in photos {
-        let tall = home_hang(p, i)
-        let w = tall * home_ratio(p)
-        let middle = (at + w / 2.0) * 100.0 / run
-        at = at + w + gap
-        home_frame(mut h, p, tall, middle)
+        let r = home_shape(p)
+        let sizes = "(min-aspect-ratio: 19/10) ${home_share(widest, i + from, r)}, (min-aspect-ratio: 1/1) ${home_share(wide, i + from, r)}, ${home_share(tall, i, r)}"
+        h.raw("<li class=\"work__frame\" style=\"--r:${num(r)}${home_place(tall, i, "t")}${home_place(wide, i + from, "w")}${home_place(widest, i + from, "x")}\">")
+        home_print(mut h, p, move sizes)
+        h.raw("</li>")
         i += 1
     }
     h.raw("</ul>")
-    if total > shown {
-        h.raw("<a class=\"work__all\" href=\"/photos/all/\">All&nbsp;${home_photographs(total)}</a>")
-    }
-    h.raw("</div></div></div></section>\n")
+    if total > i { h.raw("<a class=\"work__all\" href=\"/photos/all/\">All&nbsp;${home_photographs(total)}</a>") }
+    h.raw("</div></section>\n")
 }
 
-priv fn home_frame(mut h: http.HtmlBuf, p: phos.Photo, tall: f64, middle: f64) {
-    let r = home_ratio(p)
-    // The strip of a narrow window shows also the longest panorama whole.
-    let own = ratio(p)
-    let shape = if own == r { "" } else { ";--own:${num(own)}" }
-    // How high the caption stands under the photo, in windows between 300 and 1600 points high. home.css puts it beside the
-    // photo where that is more than there is.
-    let record = ""
-    for part in [p.exposure.focal.clone(), p.exposure.aperture.clone(), p.exposure.shutter.clone(), p.exposure.iso.clone()] {
-        if part != "" { record.push("${part.replace(" ", "\u{a0}")}\u{a0}\u{a0} ") }
-    }
-    let wide = tall * r
-    let cap = "calc(${height_in(p.title, "1rem", "1.22rem", wide * 0.18, wide)} + ${height_in(record, "1rem", "1.14rem", wide * 0.18, wide)})"
-    h.raw("<li class=\"work__frame\" style=\"--h:${num(tall)};--r:${num(r)}$shape;--at:${pct(middle)};--cap:$cap;--run:${num(run_length(p.title))}\"><figure><a class=\"work__photo\"${view_attrs(p, "")}>")
-    img(mut h, p, Img { sizes: "(min-width: 60rem) ${num(tall * r * 1.12)}vh, ${num(54.0 * own)}vh", class: "work__img" })
+priv fn home_print(mut h: http.HtmlBuf, p: phos.Photo, move sizes: str) {
+    h.raw("<figure><a class=\"work__photo\"${view_attrs(p, "")}>")
+    img(mut h, p, Img { sizes, class: "work__img" })
     h.raw("</a>")
     let e = p.exposure
     let engraved = [e.focal.clone(), e.aperture.clone(), e.shutter.clone(), e.iso.clone()]
@@ -87,47 +87,83 @@ priv fn home_frame(mut h: http.HtmlBuf, p: phos.Photo, tall: f64, middle: f64) {
         }
         h.raw("</figcaption>")
     }
-    h.raw("</figure></li>")
+    h.raw("</figure>")
 }
 
+/// Where a photo hangs: how wide its whole line is when it is 1 high, how many gaps that has, and whether it takes the room
+/// that is left in it. The last photo of a line does, because the next one has to begin below, but not the very last.
+@derive(Copy)
+pub struct Hung {
+    pub sum: f64
+    pub gaps: u64
+    pub ends: bool
+}
+
+/// Breaks photos of these shapes into lines. The first of them can be the `words`.
+pub fn home_lines(ratios: Vec<f64>, wanted: f64, words: bool) -> Vec<Hung> {
+    let cuts = lines(ratios, wanted)
+    cuts.push(ratios.len())
+    let out: Vec<Hung> = []
+    let from: u64 = 0
+    for to in cuts {
+        let sum: f64 = 0.0
+        for i in from..to { sum += ratios.get_cloned(i) ?? 1.0 }
+        // The words fill up the line that they are in.
+        let filled = words && from == 0
+        for i in from..to { out.push(Hung { sum, gaps: to - from - 1, ends: if filled { i == 0 } else { i + 1 == to && to < ratios.len() } }) }
+        from = to
+    }
+    out
+}
+
+/// The place as home.css reads it: `--w` for the line, `--wg` for its gaps, `--we` at its end. What is 0 is left out.
+priv fn home_place(places: Vec<Hung>, i: u64, name: str) -> str {
+    let .Some(at) = places.get_cloned(i) else { return "" }
+    let gaps = if at.gaps > 0 { ";--${name}g:${at.gaps}" } else { "" }
+    ";--$name:${num(at.sum)}$gaps${if at.ends { ";--${name}e:1" } else { "" }}"
+}
+
+/// How much of the window's width a photo takes there.
+priv fn home_share(places: Vec<Hung>, i: u64, r: f64) -> str {
+    let .Some(at) = places.get_cloned(i) else { return "100vw" }
+    "${num(r / at.sum * 95.0)}vw"
+}
+
+/// How wide a photo is for its height, as exactly as the page says it. A line adds these up, so its photos fit in it.
+priv fn home_shape(p: phos.Photo) -> f64 { (ratio(p) * 1000.0).round() / 1000.0 }
+
+/// The same, as far as a frame of a fixed place can follow it.
 priv fn home_ratio(p: phos.Photo) -> f64 {
     if p.width == 0 || p.height == 0 { return 1.0 }
-    let r = p.width.to_f64() / p.height.to_f64()
-    if r < 0.4 { 0.4 } else if r > 3.0 { 3.0 } else { r }
+    std.num.clamp(p.width.to_f64() / p.height.to_f64(), 0.4, 3.0)
 }
 
-/// How far a photo hangs down, in hundredths of the viewport height. Neighbours differ.
-priv fn home_hang(p: phos.Photo, i: u64) -> f64 {
-    let r = home_ratio(p)
-    let step = i % 4
-    if r < 0.95 { return if step == 0 { 66.0 } else if step == 1 { 53.0 } else if step == 2 { 62.0 } else { 47.0 } }
-    let tall = if step == 0 { 58.0 } else if step == 1 { 47.0 } else if step == 2 { 61.0 } else { 52.0 }
-    if tall * r > 88.0 { 88.0 / r } else { tall }
-}
-
-/// Up to `want` photo ids taken from the categories in turn, upright and wide by turns, leaving
-/// out the ones the hero already shows as long as there are others.
-pub fn home_mixed(lib: phos.Library, used: Vec<str>, want: u64) -> Vec<str> {
+/// Photo ids for the wanted `shapes`, one for each letter, `u` for an upright photo and anything else for a wide one. The
+/// categories take turns. One that has no photo of that shape lets the next one go first. Those that are `used` are left out
+/// as long as there are others.
+pub fn home_mixed(lib: phos.Library, used: Vec<str>, shapes: str) -> Vec<str> {
     let out: Vec<str> = []
-    for pass in 0..2 {
-        loop {
-            let before = out.len()
-            for c in lib.categories {
-                if out.len() >= want { return out }
-                let upright = out.len() % 2 == 0
-                let pick = ""
-                let second = ""
+    let n = lib.categories.len()
+    let turn: u64 = 0
+    for shape in shapes.chars() {
+        let upright = shape == 'u'
+        let pick = ""
+        // First what is new and has the shape, then what is new, then the same with what has been seen.
+        for way in 0..4 {
+            for k in 0..n {
+                let .Some(c) = lib.categories.get_view((turn + k) % n) else { continue }
                 for p in c.photos {
-                    if p.key == "" || out.contains(p.id) { continue }
-                    if pass == 0 && used.contains(p.id) { continue }
-                    if (p.height > p.width) == upright { if pick == "" { pick = p.id.clone() } }
-                    else if second == "" { second = p.id.clone() }
+                    if p.key == "" || out.contains(p.id) || (way < 2 && used.contains(p.id)) { continue }
+                    if way % 2 == 0 && (p.height > p.width) != upright { continue }
+                    pick = p.id.clone()
+                    break
                 }
-                if pick == "" { pick = second }
-                if pick != "" { out.push(pick) }
+                if pick != "" { turn = turn + k + 1; break }
             }
-            if out.len() == before { break }
+            if pick != "" { break }
         }
+        if pick == "" { break }
+        out.push(pick)
     }
     out
 }

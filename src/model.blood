@@ -55,7 +55,7 @@ pub struct Look {
     pub palette: str = "phos"
     /// `clear`, `frosted` or `solid`.
     pub glass: str = "clear"
-    /// `flared`, `plain` or `volume`: three voices of the one typeface.
+    /// `flared`, `plain` or `volume`: three voices of the typeface for reading. Headings have the one of the name.
     pub letterforms: str = "flared"
     /// `full`, `calm` or `still`.
     pub motion: str = "full"

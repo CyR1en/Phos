@@ -25,11 +25,11 @@ pub fn about(site: phos.Site, lib: phos.Library, ask: Ask) -> str {
     if find(lib, id) is .Some(p) { shape = if p.width > p.height { "wide" } else { "tall" } }
     h.raw("<article class=\"about about--$shape\" data-pages=\"about\"")
     if find(lib, id) is .Some(p) {
-        h.raw(" style=\"--ratio:${num(ratio_of(p))};${glow(p)}\"")
+        h.raw(" style=\"--ratio:${num(ratio_of(p))}\"")
     }
     h.raw(">\n")
     if find(lib, id) is .Some(p) {
-        h.raw("<div class=\"about__light\" aria-hidden=\"true\"></div>\n<figure class=\"about__photo\">")
+        h.raw("<figure class=\"about__photo\">")
         // A portrait without words of its own is still a portrait of someone.
         let says: Option<str> = if own && alt(p) == "" { .Some(name.clone()) } else { .None }
         img(mut h, p, Img {
@@ -59,16 +59,29 @@ pub fn about(site: phos.Site, lib: phos.Library, ask: Ask) -> str {
     gear(mut h, a)
 
     if a.invite_heading.trim() != "" || a.invite_button.trim() != "" {
-        h.raw("<section class=\"about__invite wrap\"")
+        // It leads to the page to write on, and shows its photo already, unless that is the one at the top.
+        let ahead = calmest(site, lib)
+        if ahead == id { ahead = "" }
+        h.raw("<section class=\"about__invite")
+        if find(lib, ahead) is .Some(p) {
+            h.raw(" about__invite--lit on-photo\"${bright(p)} style=\"--tone:${p.tone};--shade:${num(cover_shade(luma_words(p)))};--shade-tall:${num(cover_shade(luma_foot(p)))};--lift:${num(lift(p))}")
+        }
+        h.raw("\"")
         if a.invite_heading.trim() != "" { h.raw(" aria-labelledby=\"invite\"") }
         h.raw(">")
+        if find(lib, ahead) is .Some(p) {
+            h.raw("<div class=\"about__ahead gal__shade\">")
+            img(mut h, p, Img { sizes: covering(p, 45.0), alt: .Some("") })
+            h.raw("</div>")
+        }
+        h.raw("<div class=\"about__call wrap\">")
         if a.invite_heading.trim() != "" {
             h.raw("<h2 class=\"about__ask display whole\" id=\"invite\" style=\"${longest_word(a.invite_heading)}\">")
             h.text(a.invite_heading.trim())
             h.raw("</h2>")
         }
-        button(mut h, "/contact/", a.invite_button.trim(), "about__go")
-        h.raw("</section>\n")
+        button(mut h, "/contact/", a.invite_button.trim(), "about__go", true)
+        h.raw("</div></section>\n")
     }
     close_page(mut h, site, lib, ask, doc)
     (move h).finish().into_str()
@@ -88,7 +101,7 @@ priv fn gear(mut h: http.HtmlBuf, a: phos.About) {
         h.text(a.gear_heading.trim())
         h.raw("</h2>\n")
     }
-    h.raw("<ul class=\"gear__list whole\" style=\"${longest_word(std.text.join(a.gear, " "))}\">\n")
+    h.raw("<ul class=\"gear__list whole\" style=\"${longest_word(std.text.join(a.gear, " "), .Text)}\">\n")
     for g in a.gear {
         if g.trim() == "" { continue }
         h.raw("<li>")
@@ -251,7 +264,7 @@ pub fn missing(site: phos.Site, lib: phos.Library, ask: Ask) -> str {
         h.text(n.text.trim())
         h.raw("</p>\n")
     }
-    button(mut h, "/galleries/", if n.button.trim() != "" { n.button.trim() } else { "View galleries" }, "room__out")
+    button(mut h, "/galleries/", if n.button.trim() != "" { n.button.trim() } else { "View galleries" }, "room__out", true)
     h.raw("</div>\n</div>\n")
     close_page(mut h, site, lib, ask, doc)
     (move h).finish().into_str()
@@ -282,12 +295,14 @@ priv fn stand_in(site: phos.Site, lib: phos.Library) -> str {
 priv fn calmest(site: phos.Site, lib: phos.Library) -> str {
     let best = ""
     let least = 1000.0
+    let seen: Set<str> = Set.new<str>()
+    for id in site.home.hero.photos { let _ = seen.insert(id.clone()) }
     for c in lib.categories {
         for p in c.photos {
             if p.key == "" { continue }
             let score = p.luma_bottom
             if p.height > p.width { score = score + 0.2 }
-            for id in site.home.hero.photos { if id == p.id { score = score + 0.15 } }
+            if seen.contains(p.id) { score = score + 0.15 }
             if score < least {
                 least = score
                 best = p.id.clone()
@@ -333,12 +348,6 @@ priv fn dim(p: phos.Photo) -> f64 {
 
 priv fn ratio_of(p: phos.Photo) -> f64 {
     if p.width == 0 || p.height == 0 { 0.75 } else { ratio(p) }
-}
-
-/// The light a photo throws on the page: its overall tone, and its brightest colour.
-priv fn glow(p: phos.Photo) -> str {
-    let bright = p.palette.get_cloned(p.palette.len().saturating_sub(1)) ?? p.tone
-    "--tone:${p.tone};--bright:$bright"
 }
 
 // -- Words -------------------------------------------------------------------

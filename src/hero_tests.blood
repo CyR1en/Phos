@@ -73,7 +73,8 @@ test "the logo and the name stand at the top, or the one of them the owner wants
     // A logo alone still says the name to a screen reader.
     site.identity.sign = "logo"
     assert page(site, library(), "ink").contains("$own<span class=\"vh\">Ada &amp; Co</span></a>")
-    assert !page(site, library(), "ink").contains("fonts/name.woff2")
+    // Headings are set in it too.
+    assert page(site, library(), "ink").contains("fonts/name.woff2")
     site.identity.sign = "name"
     let html = page(site, library(), "ink")
     assert html.contains("<span class=\"sign__name\">Ada &amp; Co</span></a>") && html.contains("fonts/name.woff2")

@@ -6,9 +6,22 @@ everything around it is quiet.
 ## Light
 
 The interface has no colour of its own. Paper and ink are near white and near black, and the palettes
-change only those two. Every other hue comes from the photo on the screen. While developing a photo,
-Phos measures the colour of its light, and on a dark page the photo throws that light on the wall around
-it. On white paper it would look like a stain, so there it does not.
+change only those two. Every other hue comes from the photos on the screen.
+
+On a dark page every photo lights the wall it hangs on, with the colours it has at each of its edges. A
+sunset leaves red on its right and blue above it, and two photos light the gap between them together. On
+white paper nobody would see light, so there a photo has the soft shadow of a print, tinted with its colours.
+A photo that fills the window has no wall around it and lights only what follows it. Point at one photo of a
+wall, and it shines while the others step back a little.
+
+All of that is one small canvas behind the page (`web/site/js/air.js`). It is 132 points wide and drawn from
+the blurred versions of 20 pixels that every page brings along, so it asks for no other file. A page of very many
+photos brings them for the first 48, and the others are made small once they have loaded. Without JavaScript the
+wall is plain.
+
+Somebody who comes from another site begins in the dark. The light comes on in the mark of the name and
+crosses the first photo. That takes two seconds, once, and not for somebody who moves around on the site,
+asks for less motion or comes back.
 
 Phos also measures how bright a photo is where words sit. On most photos the words are white, and the photo
 gets just dark enough behind them. On a bright one they are black and it gets a little lighter, so that snow
@@ -36,10 +49,28 @@ hero.css).
 
 The title of the photo stands under it once it hangs on the wall. A long one stands below the wall and scrolls by.
 
+## Selected work
+
+The selected work is a wall of whole photos in lines that all reach the same margins. Nothing is cropped, nothing has to be
+pushed sideways, and the heading hangs in the first line as if it were one of the photos. Where a line ends depends on the
+shape of the window. The server breaks the lines for a tall window, a wide one and a very wide one
+(`src/view/home/work.blood`), and home.css takes the one that fits. On a phone a wide photo has a line to itself and two
+upright ones share one.
+
+The order is the owner's. Without a choice Phos mixes eight photos from all categories, in an order of wide and upright ones
+that makes good lines, and leaves out what hangs on the first screen as long as there are others.
+
+Photos that hang side by side come up at slightly different speeds. They are level by the time their line is in the window.
+
 ## Galleries
 
-On the galleries page each gallery is a strip of its photos: whole, all of one height, running off the edge
-of the window like a contact sheet. A gallery opens on its cover, full screen, and goes on in lines of photos
+On the galleries page each gallery is a spread, as in a photo book: the cover large, up to six more photos beside
+it in one to three lines, and its name below. The cover hangs on the left in one spread and on the right in the next.
+Nothing is cropped and nothing has to be pushed sideways. The server works out the lines so that both sides end at
+the same height (`spread` in `src/view/gallery.blood`). A gallery with a single photo has its name beside it, a site
+with more than five galleries shows them in two columns, and a phone shows the cover with one line under it.
+
+A gallery opens on its cover, full screen, and goes on in lines of photos
 that all reach the same margins. No photo is cropped there, and a tall one is not left alone at the end. The
 page closes with the cover of the next gallery. A category gets the same page as a gallery you put together,
 because a visitor cannot tell one from the other.
@@ -49,13 +80,18 @@ because a visitor cannot tell one from the other.
 Every page ends with the logo and the name, as wide as the window allows. The point of light in the mark
 shines on the letters and fades with the distance; it comes on as the end of the page scrolls into view.
 
+Before that, the home page and the page about you close with an invitation on a photo that fills the window.
+
 ## Glass
 
 Things you operate are made of clear glass: the dock, buttons, the category switcher, the panels of the
 admin area. The glass is thin, with a hair of light on its edge. If you notice it before you notice the
 photo, there is too much of it.
 
-Type is never glass. Photos are not either: they keep their corners and have no frame and no shadow,
+One button of a section is not glass but a lamp: plain ink, with the words cut out of it. It is the one that
+most visitors are there for, and it shines when somebody points at it.
+
+Type is never glass. Photos are not either: they keep their corners and have no frame,
 except where you round a corner in a scene. That is how you tell a picture from a control.
 
 It blurs what lies behind it and makes it a little darker or lighter. It does not bend the photo or give
@@ -64,7 +100,10 @@ it coloured edges.
 ## Motion
 
 Scrolling drives the motion, and Phos never takes over the scroll wheel. Nothing plays by itself, apart
-from the first photo, which settles once when the page opens.
+from the first photo, which settles once when the page opens, and the light that comes on in front of it.
+
+From one page to the next, light sweeps across the window from left to right and the new page is behind it. A
+photo that is on both pages travels from its place on one to its place on the other.
 
 In a scene each photo hangs at a distance you choose. Close ones pass quickly and grow large, far ones
 move little, as they would from a moving camera. A photo that comes too close to look at fades away.
@@ -100,21 +139,22 @@ page with every section and the 16 sample photos, in a window of 1440 by 900 poi
 
 | | Home page | Same files, no design | Photos as wide as the window, no design |
 | --- | --- | --- | --- |
-| Right after scrolling through all of it in ten seconds | 330 MB | 220 MB | 440 to 500 MB |
-| Ten seconds later, untouched | 165 MB | 215 MB | 420 to 480 MB |
-| Back at the top, after ten more seconds | 165 MB | 185 MB | 390 to 460 MB |
+| Right after scrolling through all of it in ten seconds | 295 MB | 180 MB | 415 MB |
+| Ten seconds later, untouched | 140 MB | 165 MB | 400 MB |
+| Back at the top, after ten more seconds | 145 MB | 140 MB | 365 MB |
 
-So the design costs something while you scroll: half as much again as the same files on a plain page. That is also
-the most it takes on the way. About half of the 330 MB are tiles that Chromium no longer shows and keeps for some
-seconds to paint on again. Once the page rests they are gone, and it takes a little less than the plain one.
+So the design costs something while you scroll: two thirds more than the same files on a plain page. That is also
+the most it takes on the way. About half of the 295 MB are tiles that Chromium no longer shows and keeps for some
+seconds to paint on again. Once the page rests they are gone, and it takes about as much as the plain one.
 
 Chromium's task manager shows more, because it adds the browser's own work. Compare a page there with another
 page full of photos. The device emulation in the developer tools enlarges the picture but not the memory.
 
 ## Type
 
-Commissioner is the typeface of everything there is to read, and Look offers three forms of it. The name of the
-site is set in Playfair Display, beside the logo, and nothing else is. Type is always plain ink.
+There are two typefaces. Playfair Display writes the name of the site beside the logo, and headings, the names of
+galleries and services, and the quotes are set like it. Commissioner is for everything to read and to press, and Look
+offers three forms of it. The admin area stays with Commissioner. Type is always plain ink.
 
 The names in Collections and the heading over the selected work fill the room they have, like the headline of the
 first screen. Other headings are never larger than what keeps their longest word on one line, so
@@ -124,12 +164,10 @@ There is a least size for everything: headings are never smaller than the text a
 than 14 px. A word may only break when it is longer than 15 times the size of its letters, which no ordinary word is.
 Then it takes the lines it needs, and its section grows.
 
-Words that do not fit a pinned section leave it. The words of the selected work stand beside the first photo. When
-they are too long for that place they stand above the photos instead and scroll by, and the photos start to travel
-once they have passed. A long caption stands beside its photo instead of under it. A name without an end in
-Collections, or more than about eight lines on a panel, makes it taller, and that one scrolls by too, over a photo that
-stays. A scene with a lot to say shows its first lines while it stands still and the rest as it moves on. No words are
-ever shortened.
+Words that do not fit a pinned section leave it. A name without an end in Collections, or more than about eight lines on
+a panel, makes it taller, and that one scrolls by, over a photo that stays. A scene with a lot to say shows its first
+lines while it stands still and the rest as it moves on. The words of the selected work stand beside the first photo, and
+above all of them when they are too long for that place. No words are ever shortened.
 
 The buttons under the quotes stand close to the quote that is shown, however long the others are. The space changes
 while one quote gives way to the next, and what a visitor reads further down does not move. Without JavaScript there
@@ -141,11 +179,13 @@ are no buttons, and the longest quote sets the height.
 | --- | --- |
 | The visitor's device is set to dark or light | The site follows, unless you fixed one in Look |
 | The window is narrower than 768 px | A scene uses its phone arrangement |
-| The window is narrower than 960 px | The selected work is a strip to push along, whole photos of one height, with a line that shows how far along it is. The services are an index: a row for each, with its photo at the end. Names with a very long word stand above the photos |
+| The window is taller than it is wide | The words of the selected work stand above its photos, which hang in shorter lines |
+| The window is narrower than 960 px | The services are an index: a row for each, with its photo at the end. Names with a very long word stand above the photos |
 | The device asks for less motion, or Look is set to still | Everything stands still as a composed page, without long empty stretches |
 | Look is set to calm | Gentle fades stay. Travel and pinned sections go |
 | The device asks for less transparency, or glass is set to solid | Glass becomes an opaque surface |
-| The browser has no scroll-driven animations | A small script moves the first screen and the scenes. Other sections stand still, and the strip of the selected work has no line under it |
-| Words do not fit the window | The first screen gets taller, the words of the selected work stand above its photos, and a long caption stands beside its photo |
-| JavaScript is off | All photos, words and links are there |
+| The browser has no scroll-driven animations | A small script moves the first screen and the scenes. Other sections stand still |
+| Words do not fit the window | The first screen gets taller, and the words of the selected work stand above its photos |
+| JavaScript is off | All photos, words and links are there. The wall around the photos is plain |
+| The page is printed, or the device replaces all colours | The wall is plain |
 | A photo is not loaded yet | Its blurred version and colour hold the place |

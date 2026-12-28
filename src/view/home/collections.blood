@@ -56,7 +56,7 @@ priv fn home_panel(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ther
         let .Some(p) = home_cover_of(lib, c) else { return false }
         let n: u64 = 0
         for x in c.photos { if x.key != "" { n += 1 } }
-        let name = if one.title != "" { one.title.clone() } else { c.name.clone() }
+        let name = if one.title != "" { one.title.clone() } else { category_label(c) }
         let text = if one.text != "" { one.text.clone() } else { c.description.clone() }
         home_cover(mut h, p, album_href(site, c.slug), morph, name, text, n)
         return true
@@ -65,7 +65,7 @@ priv fn home_panel(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ther
         if g.slug != one.slug || g.unlisted { continue }
         let n = there.list(g.photos).len()
         let .Some(p) = there.find(cover_id(there, g)) else { return false }
-        let name = if one.title != "" { one.title.clone() } else { g.name.clone() }
+        let name = if one.title != "" { one.title.clone() } else { gallery_label(g) }
         let text = if one.text != "" { one.text.clone() } else { g.description.clone() }
         home_cover(mut h, p, gallery_href(g.slug), morph, name, text, n)
         return true
@@ -88,7 +88,7 @@ priv fn home_cover(mut h: http.HtmlBuf, p: phos.Photo, href: str, morph: str, na
     h.raw("</span><canvas class=\"stack__soft\" width=\"1\" height=\"1\" aria-hidden=\"true\"></canvas><span class=\"stack__words\"><span class=\"stack__name${if endless { " stack__name--long" } else { "" }} display\"${fitted_name(name)}>")
     h.text(name)
     h.raw("</span><span class=\"stack__about\">")
-    if text != "" { h.elem("span", [("class", "stack__text lede whole"), ("style", longest_word(text))], text) }
+    if text != "" { h.elem("span", [("class", "stack__text lede whole"), ("style", longest_word(text, .Text))], text) }
     h.elem("span", [("class", "stack__count")], home_photographs(n))
     h.raw("</span></span></a></li>")
 }

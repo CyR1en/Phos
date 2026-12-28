@@ -1,39 +1,20 @@
-// The parts of the home page that need a hand: the print behind the services, turning the quotes,
-// and keyboard focus inside sections that are pinned. Everything here is an addition. The page is
-// complete without it.
+// The parts of the home page that need a hand: the print behind the services, and turning the
+// quotes. Everything here is an addition. The page is complete without it.
 
 import photos, { brush, faraway } from './photo.js'
+import air, { relight } from './air.js'
 
 const still = () => document.documentElement.dataset.motion !== 'full' || matchMedia('(prefers-reduced-motion: reduce)').matches
 
 export default function init(root) {
-  const work = root.querySelector('.work'), offer = root.querySelector('[data-offer]'), words = root.querySelector('[data-words]'), lit = root.querySelector('.invite--lit')
+  const offer = root.querySelector('[data-offer]'), words = root.querySelector('[data-words]'), lit = root.querySelector('.invite--lit')
   if (!still()) {
-    root.querySelectorAll('.work, .stack, .invite').forEach(photos)
+    root.querySelectorAll('.stack, .invite').forEach(photos)
     root.querySelectorAll('.stack__item:not(:last-child) .stack__soft').forEach(far => faraway(far, far.parentNode.querySelector('.stack__photo')))
   }
   if (lit) rake(lit)
-  if (work) followFocus(work)
   if (offer) print(offer)
   if (words) turn(words)
-}
-
-// A pinned strip cannot scroll itself, so a photo that gets keyboard focus is brought into view by
-// moving the page to the place where the strip shows it.
-function followFocus(work) {
-  const stage = work.querySelector('.work__stage'), strip = work.querySelector('.work__strip')
-  work.addEventListener('focusin', e => {
-    if (!e.target.matches(':focus-visible') || !strip.contains(e.target)) return
-    // Where the strip scrolls by itself, snapping would pull it back to the photo before.
-    if (getComputedStyle(stage).position !== 'sticky') return e.target.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'instant' })
-    const at = e.target.getBoundingClientRect(), along = at.left + at.width / 2 - strip.getBoundingClientRect().left
-    // Words that stand above the photos have to pass first.
-    const over = Math.max(0, stage.offsetHeight - innerHeight)
-    const travel = strip.offsetWidth - innerWidth, runway = work.offsetHeight - innerHeight - over
-    if (travel <= 0) return
-    const part = Math.min(1, Math.max(0, (along - innerWidth / 2) / travel))
-    scrollTo({ top: work.getBoundingClientRect().top + scrollY + over + part * runway, behavior: 'smooth' })
-  })
 }
 
 // One tall print behind the list of services. It shows the photo of the name you point at or focus,
@@ -69,6 +50,7 @@ function print(offer) {
     twins = [...copy.querySelectorAll('.offer__item')]
     sheet.append(far, copy)
     offer.append(sheet)
+    air(sheet)
     active = -1
     show(0)
     measure()
@@ -86,6 +68,8 @@ function print(offer) {
     // The names stay white on the print, so a bright photo gets more shade.
     sheet.style.setProperty('--bright', items[i].querySelector('.offer__link').style.getPropertyValue('--bright') || 0)
     ;[items, twins].forEach(list => list.forEach((n, k) => n.classList.toggle('is-on', k === i)))
+    shots.forEach((s, k) => s.classList.toggle('is-off', k !== i)) // only the one on top lights the wall
+    relight()
     shots[i].style.zIndex = Math.min(++top, 8)
     if (top > 8) { shots.forEach((s, k) => { s.style.zIndex = k === i ? 2 : 1 }); top = 2 }
     if (!first && !still()) shots[i].animate([{ opacity: 0, filter: 'blur(26px)' }, { opacity: 1, filter: 'blur(12px)', offset: .4 }, { opacity: 1, filter: 'blur(0)' }], { duration: 620, easing: 'cubic-bezier(.16,1,.3,1)' })
@@ -102,6 +86,7 @@ function print(offer) {
   }
   const draw = () => {
     sheet.style.transform = `translate3d(${x}px, ${y + held}px, 0)`
+    relight()
     copy.style.transform = `translate3d(${-left - x}px, ${-above - y - held}px, 0)`
     far.style.transform = `translate3d(${x * .7}px, ${y * .5}px, 0)`
   }
@@ -156,6 +141,7 @@ const FLARE = [[84, 0], [122, .46], [150, 0], [218, 0], [238, .62], [243, 0]]
 function rake(lit) {
   const paint = (canvas, stops, colour, under) => {
     const w = 3.5 * innerWidth, h = lit.firstElementChild.offsetHeight, g = brush(canvas)
+    if (!g) return
     canvas.width = 1400; canvas.height = 100
     g.setTransform(1400 / w, 0, 0, 100 / h, 0, 0)
     // As CSS lays out `linear-gradient(98deg)`.

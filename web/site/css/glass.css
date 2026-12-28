@@ -31,6 +31,10 @@
 .btn{display:inline-flex;max-width:100%;align-items:center;justify-content:center;gap:.6em;min-height:3.25rem;padding:.7rem 1.75rem;border-radius:999px;font-size:1.0625rem;font-weight:460;letter-spacing:-.008em;line-height:1.2;text-align:center;text-decoration:none;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:scale .5s var(--spring)}
 .btn:active{scale:.965}
 .btn>span{position:relative;z-index:2}
+/* The one thing to do on a screen is a lamp. It shines when somebody reaches for it. */
+.btn--lit{background:var(--ink);color:var(--paper);font-weight:500;box-shadow:0 0 0 0 transparent;transition:scale .5s var(--spring),box-shadow .6s var(--ease-out)}
+.btn--lit:focus-visible{box-shadow:0 0 3.5rem .25rem color-mix(in srgb,var(--ink) 50%,transparent)}
+@media (hover:hover){.btn--lit:hover{box-shadow:0 0 3.5rem .25rem color-mix(in srgb,var(--ink) 50%,transparent)}}
 /* light gathers in the glass under a pointer */
 .btn.glass::after{content:"";position:absolute;inset:0;border-radius:inherit;opacity:0;pointer-events:none;background:radial-gradient(circle at var(--mx,50%) var(--my,50%),rgb(255 255 255/.16),transparent 70%);transition:opacity .35s}
 @media (hover:hover){.btn.glass:hover::after{opacity:1}}

@@ -38,19 +38,6 @@
   text-underline-offset: .25em;
 }
 
-/* The light of the photo, thrown on a dark page. On white paper it would only look like a stain. */
-.about__light {
-  --fall: light-dark(transparent, var(--tone, #888));
-  position: absolute;
-  z-index: -1;
-  pointer-events: none;
-  background:
-    radial-gradient(38% 34% at 58% 36%, light-dark(transparent, color-mix(in srgb, var(--bright, #888) 40%, transparent)), transparent),
-    radial-gradient(closest-side, color-mix(in srgb, var(--fall) 58%, transparent), color-mix(in srgb, var(--fall) 30%, transparent) 42%, color-mix(in srgb, var(--fall) 9%, transparent) 74%, transparent);
-  opacity: .62;
-}
-.about__light { inset: 20% -30% -10%; }
-
 @media (min-width: 60em) {
   /* The print hangs from the top right corner of the window, as tall as the window, uncropped. */
   [data-page="about"] > main:has(> .about--tall, > .about--wide) { padding-top: 0; }
@@ -68,7 +55,6 @@
     padding-block: 9rem clamp(5rem, 14svh, 8rem);
     padding-right: clamp(2rem, 5vw, 6rem);
   }
-  .about--tall .about__light { inset: -30% -5% -10% -5%; }
 
   .about--wide .about__photo { justify-self: end; width: min(100% - 14rem, calc(64svh * var(--ratio))); }
   .about--wide .about__words {
@@ -80,24 +66,8 @@
   }
   .about--wide .about__name { --room-w: calc((100cqi - clamp(2rem, 6vw, 7rem)) * 7 / 12); grid-row: 1 / span 4; }
   .about--wide .about__intro { margin-top: .6rem; }
-  .about--wide .about__light { inset: 0 -20% 0 -20%; }
 }
 .about--none .about__words { padding-top: clamp(8rem, 24svh, 16rem); }
-
-/* The light crosses from the photo to the words as the page scrolls. */
-@supports (animation-timeline: scroll()) {
-  @media screen and (prefers-reduced-motion: no-preference) {
-    :root:not([data-motion="still"], [data-motion="calm"]) .about__light {
-      animation: about-light linear both;
-      animation-timeline: scroll(root);
-      animation-range: 0 100svh;
-    }
-  }
-}
-@keyframes about-light {
-  from { transform: translateX(9%) scale(.86); }
-  to { transform: translateX(-9%) scale(1.1); }
-}
 
 /* Gear: a plain list, set large. */
 .gear { display: grid; gap: 1.25rem clamp(2rem, 6vw, 6rem); padding-block: clamp(3rem, 9vh, 7rem); }
@@ -106,10 +76,9 @@
 @media (min-width: 60em) { .gear { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); column-gap: clamp(2rem, 6vw, 7rem); align-items: baseline; }
   .gear__list { --room-w: calc((100vw - 2 * var(--gutter) - clamp(2rem, 6vw, 7rem)) * 5 / 12); } }
 
-.about__invite {
+.about__call {
   position: relative;
-  isolation: isolate;
-  overflow: clip;
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: end;
@@ -117,7 +86,12 @@
   gap: 2rem clamp(2rem, 6vw, 6rem);
   padding-block: var(--section, 8rem);
 }
-.about__ask { --size: var(--step-title); flex: 1 1 8em; min-width: min(100%, var(--word, 1) * 1em); max-width: max(11em, var(--word, 1) * 1em); margin: 0; text-wrap: balance; }
+/* With a photo it is as tall as the window, like the end of the home page. */
+.about__invite--lit { position: relative; display: grid; min-height: max(100svh, 26rem); overflow: clip; background: #000; }
+.about__invite--lit .about__call { align-self: end; padding-block-end: calc(var(--dock-room) + 1.5rem); }
+.about__ahead { position: absolute; inset: 0; }
+.about__ahead img { width: 100%; height: 100%; }
+.about__ask { --size: min(clamp(3rem, 1.15rem + 6vw, 10.5rem), 16svh); flex: 1 1 8em; min-width: min(100%, var(--word, 1) * 1em); max-width: max(11em, var(--word, 1) * 1em); margin: 0; text-wrap: balance; }
 
 /* -- Contact ------------------------------------------------------------- */
 

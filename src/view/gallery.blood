@@ -62,7 +62,17 @@ pub fn esc(text: str) -> str {
 /// be divided by zero, so there is a limit either way.
 pub fn ratio(p: phos.Photo) -> f64 {
     if p.width == 0 || p.height == 0 { return 1.5 }
-    std.num.clamp(p.width.to_f64() / p.height.to_f64(), 0.05, 20.0)
+    std.num.clamp(p.width.to_f64() / p.height.to_f64(), TALLEST, BROADEST)
+}
+
+priv const TALLEST: f64 = 0.05
+priv const BROADEST: f64 = 20.0
+
+/// A photo beyond these limits hangs in a frame of the last shape within them, and is all there, with some wall beside it.
+pub fn extreme(p: phos.Photo) -> bool {
+    if p.width == 0 || p.height == 0 { return false }
+    let r = p.width.to_f64() / p.height.to_f64()
+    r < TALLEST || r > BROADEST
 }
 
 /// The photos of a gallery that exist and are developed, once each, in the owner's order.
@@ -105,7 +115,7 @@ pub fn albums(site: phos.Site, lib: phos.Library) -> Vec<Album> {
         if g.unlisted || g.slug == "" { continue }
         let cover = cover_id(there, g)
         if cover == "" { continue }
-        out.push(Album { slug: g.slug.clone(), href: gallery_href(g.slug), name: g.name.clone(), text: g.description.clone(), cover, picked: true })
+        out.push(Album { slug: g.slug.clone(), href: gallery_href(g.slug), name: gallery_label(g), text: g.description.clone(), cover, picked: true })
     }
     for i in 0..lib.categories.len() {
         let .Some(c) = lib.categories.get_view(i) else { break }
@@ -162,7 +172,11 @@ priv fn strip_of(site: phos.Site, lib: phos.Library, there: Index, one: Album) -
     (out, all.len())
 }
 
-pub fn category_label(c: phos.Category) -> str { if c.name == "" { c.slug.clone() } else { c.name.clone() } }
+pub fn category_label(c: phos.Category) -> str { if c.name.trim() == "" { c.slug.clone() } else { c.name.clone() } }
+
+/// Its address stands in for a name that is missing. The name is the link to the gallery, and without one a keyboard and a
+/// screen reader would find nothing.
+pub fn gallery_label(g: phos.Gallery) -> str { if g.name.trim() == "" { g.slug.clone() } else { g.name.clone() } }
 
 // ---------------------------------------------------------------------------
 // /galleries/
@@ -190,23 +204,25 @@ pub fn galleries(site: phos.Site, lib: phos.Library, ask: Ask) -> str {
     }
     let h = http.HtmlBuf.with_capacity(65536)
     open_page(mut h, site, lib, ask, doc)
-    // The more there are, the lower they lie, so that a few always fit on a screen.
-    let many = if all.len() > 12 { " reels--most" } else if all.len() > 5 { " reels--many" } else { "" }
-    h.raw("<div class=\"reels$many\" data-gallery=\"reels\">\n<header class=\"reels__head wrap\">")
-    h.elem("h1", [("class", "display reels__title whole"), ("style", longest_word(heading))], heading)
-    if page.text != "" { h.elem("p", [("class", "lede quiet reels__text")], page.text) }
+    // Many of them hang two by two, so that a few always fit on a screen.
+    let many = all.len() > 5
+    h.raw("<div class=\"shows${if many { " shows--many" } else { "" }}\">\n<header class=\"shows__head wrap\">")
+    h.elem("h1", [("class", "display shows__title whole"), ("style", longest_word(heading))], heading)
+    if page.text != "" { h.elem("p", [("class", "lede quiet shows__text")], page.text) }
     h.raw("</header>\n")
     let names: Set<str> = Set.new<str>()
     let there = index(lib)
-    let first = true
+    h.raw("<div class=\"shows__list wrap\">\n")
+    let at: u64 = 0
     for one in all {
         // A name may be used once on a page, or the browser drops the whole transition.
         let morph = cover_name(one.slug)
         if !names.insert(morph.clone()) { morph = "" }
         let (photos, count) = strip_of(site, lib, there, one)
-        reel(mut h, one, photos, count, morph, first)
-        first = false
+        show(mut h, one, photos, count, morph, at, many)
+        at += 1
     }
+    h.raw("</div>\n")
     if all.is_empty() {
         h.raw("<div class=\"wrap\">")
         nothing_yet(mut h, site, ask)
@@ -217,37 +233,118 @@ pub fn galleries(site: phos.Site, lib: phos.Library, ask: Ask) -> str {
     (move h).finish().into_str()
 }
 
-/// How many photos of an album lie in its strip. The rest wait on its own page.
-priv const FRAMES: u64 = 9
+/// How many photos of an album its spread can show. The rest wait on its own page.
+priv const FRAMES: u64 = 7
+/// How wide a spread should be for its height, so that it reaches both margins and its photos can be seen together.
+priv const SPREAD: f64 = 2.3
 
-/// One album: its photos side by side in a strip, all of one height and none of them cropped, and its
-/// name underneath. The strip runs off the edge of the window and can be pulled along.
-priv fn reel(mut h: http.HtmlBuf, one: Album, photos: Vec<phos.Photo>, count: u64, morph: str, first: bool) {
-    let .Some(cover) = photos.get_view(0) else { return }
-    let shown = photos.len()
-    let sum: f64 = 0.0
-    for i in 0..shown { if photos.get_view(i) is .Some(p) { sum += ratio(p) } }
-    h.raw("<article class=\"reel")
-    if sum < 1.8 { h.raw(" reel--short") }
-    h.raw("\" style=\"--r:${num(ratio(cover))};--sum:${num(sum)};--n:$shown\">\n<div class=\"reel__view\"><div class=\"reel__roll\" tabindex=\"-1\">\n")
-    for i in 0..shown {
-        let .Some(p) = photos.get_view(i) else { break }
-        let r = ratio(p)
-        // The name below is the one link a keyboard and a screen reader meet.
-        h.raw("<a class=\"reel__print\" href=\"${esc(one.href)}\" tabindex=\"-1\" aria-hidden=\"true\" style=\"--r:${num(r)}")
-        if i == 0 && morph != "" { h.raw(";view-transition-name:$morph") }
-        h.raw("\">")
-        let sizes = "(max-width: 700px) ${num(std.num.min(88.0, r * 110.0))}vw, ${num(r * 57.0)}vh"
-        let eager = first && i == 0
-        img(mut h, p, Img { sizes: if eager { sizes } else { "auto, $sizes" }, eager, alt: .Some("") })
-        h.raw("</a>\n")
+/// The photos beside the cover, in lines. Each number says how many there are in one.
+pub struct Spread {
+    pub lines: Vec<u64>
+    /// How high the lines are together for their width, and how much of that the gaps in them take away: `--q` and `--k`.
+    pub q: f64
+    pub k: f64
+}
+
+/// Hangs the photos after the first one beside it, in up to three lines that end with it at the top, at the bottom and at the
+/// margin. Nothing is cropped, so the shapes decide how many there are and where a line ends: whatever comes closest to
+/// `SPREAD` with lines of about the same height.
+pub fn spread(ratios: Vec<f64>) -> Spread {
+    let best = Spread { lines: [], q: 0.0, k: 0.0 }
+    let least: f64 = 1.0e18
+    let cover = ratios.get_cloned(0) ?? 1.5
+    let rest = ratios.len().saturating_sub(1)
+    for a in 1..rest + 1 {
+        for b in 0..rest - a + 1 {
+            for c in 0..rest - a - b + 1 {
+                if b == 0 && c > 0 { break }
+                let lines: Vec<u64> = [a]
+                if b > 0 { lines.push(b) }
+                if c > 0 { lines.push(c) }
+                let q: f64 = 0.0
+                let k = 1.0 - lines.len().to_f64()
+                let from: u64 = 1
+                let low: f64 = 1.0e18
+                let high: f64 = 0.0
+                for n in lines {
+                    let sum: f64 = 0.0
+                    for i in from..from + n { sum += ratios.get_cloned(i) ?? 1.5 }
+                    from += n
+                    q += 1.0 / sum
+                    k += (n - 1).to_f64() / sum
+                    low = std.num.min(low, 1.0 / sum)
+                    high = std.num.max(high, 1.0 / sum)
+                }
+                let whole = cover + 1.0 / q
+                let off = if whole > SPREAD { whole / SPREAD } else { SPREAD / whole }
+                // Lines that differ in height are fine, and a few more photos are better than a few less.
+                let bad = (off - 1.0) * 6.0 + std.num.max(0.0, high / low - 1.4) * 0.5 - (a + b + c).to_f64() * 0.06
+                if bad < least { least = bad; best = Spread { lines, q, k } }
+            }
+        }
     }
-    h.raw("</div></div>\n<div class=\"reel__words\"><h2 class=\"reel__name whole\" style=\"${longest_word(one.name)}\"><a class=\"reel__link\" href=\"${esc(one.href)}\">")
+    best
+}
+
+/// `sizes` for a photo that takes `part` of the width of a spread. The spread is `across` times as wide as it is high, and
+/// gallery.css never makes it higher than 78 % of the window. `phone` is how wide the photo hangs there.
+priv fn show_sizes(part: f64, across: f64, many: bool, phone: str) -> str {
+    let high = num(part * across * 78.0)
+    let two = if many { "(min-width: 60rem) min(${num(part * 46.0)}vw, ${high}vh), " } else { "" }
+    "${two}(min-width: 44rem) min(${num(part * 95.0)}vw, ${high}vh), $phone"
+}
+
+/// The same for a photo that hangs alone, beside its words.
+priv fn alone_sizes(r: f64, many: bool, phone: str) -> str {
+    let high = num(r * 78.0)
+    if many { "(min-width: 60rem) min(23vw, ${num(r * 20.0)}vw, ${high}vh), (min-width: 44rem) min(48vw, ${num(r * 42.0)}vw, ${high}vh), $phone" } else { "(min-width: 44rem) min(59vw, ${high}vh), $phone" }
+}
+
+/// One album: its cover, large, with the next photos beside it, and its name underneath, on the side of the cover. That is the
+/// left one and the right one by turns.
+priv fn show(mut h: http.HtmlBuf, one: Album, photos: Vec<phos.Photo>, count: u64, morph: str, at: u64, many: bool) {
+    let .Some(cover) = photos.get_view(0) else { return }
+    let ratios: Vec<f64> = []
+    for p in photos { ratios.push(ratio(p)) }
+    let r = ratio(cover)
+    let hung = spread(ratios)
+    let alone = hung.lines.is_empty()
+    let across = if alone { r } else { r + 1.0 / hung.q }
+    h.raw("<article class=\"show${if alone { " show--alone" } else { "" }}${if at % 2 == 1 { " show--turned" } else { "" }}\" style=\"--r:${num(r)};--q:${num(hung.q)};--k:${num(hung.k)};--a:${num(across)}\">\n<div class=\"show__hang\"><div class=\"show__photos\">")
+    let share = r / across
+    let phone = "min(95vw, ${num(r * 72.0)}vh)"
+    show_print(mut h, one, cover, "show__cover", morph, if alone { alone_sizes(r, many, phone) } else { show_sizes(share, across, many, phone) }, at == 0)
+    if !alone {
+        h.raw("<div class=\"show__side\">")
+        let from: u64 = 1
+        for n in hung.lines {
+            let sum: f64 = 0.0
+            for i in from..from + n { sum += ratios.get_cloned(i) ?? 1.5 }
+            h.raw("<div class=\"show__line\" style=\"--s:${num(sum)}\">")
+            for i in from..from + n {
+                let .Some(p) = photos.get_view(i) else { break }
+                show_print(mut h, one, p, "", "", show_sizes((1.0 - share) * ratio(p) / sum, across, many, "min(${num(95.0 * ratio(p) / sum)}vw, ${num(ratio(p) * 72.0)}vh)"), false)
+            }
+            h.raw("</div>")
+            from += n
+        }
+        h.raw("</div>")
+    }
+    h.raw("</div>\n<div class=\"show__words\"><h2 class=\"show__name display whole\" style=\"${longest_word(one.name)}\"><a class=\"show__link\" href=\"${esc(one.href)}\">")
     h.text(one.name)
     h.raw("</a></h2>")
-    if one.text != "" { h.elem("p", [("class", "reel__text quiet")], one.text) }
-    if count > 0 { h.raw("<p class=\"reel__count quiet\">${count_words(count)}</p>") }
-    h.raw("</div>\n</article>\n")
+    if one.text != "" { h.elem("p", [("class", "show__text quiet")], one.text) }
+    if count > 0 { h.raw("<p class=\"show__count quiet\">${count_words(count)}</p>") }
+    h.raw("</div></div>\n</article>\n")
+}
+
+/// A photo of a spread leads to the album. The name below is the one link a keyboard and a screen reader meet.
+priv fn show_print(mut h: http.HtmlBuf, one: Album, p: phos.Photo, class: str, morph: str, sizes: str, eager: bool) {
+    h.raw("<a class=\"${if class == "" { "show__print" } else { "show__print $class" }}\" href=\"${esc(one.href)}\" tabindex=\"-1\" aria-hidden=\"true\" style=\"--r:${num(ratio(p))}")
+    if morph != "" { h.raw(";view-transition-name:$morph") }
+    h.raw("\">")
+    img(mut h, p, Img { sizes: if eager { sizes.clone() } else { "auto, $sizes" }, eager, alt: .Some("") })
+    h.raw("</a>")
 }
 
 /// The whole library is empty. The owner gets a next step, a visitor gets a way to write.
@@ -364,7 +461,7 @@ priv fn one_gallery(site: phos.Site, lib: phos.Library, ask: Ask, g: phos.Galler
     if find(lib, first) is .Some(p) { tone = p.tone.clone() }
     let doc = Doc {
         kind: "gallery",
-        title: g.name.clone(),
+        title: gallery_label(g),
         description: g.description.clone(),
         photo: first.clone(),
         path: path.clone(),
@@ -381,7 +478,7 @@ priv fn one_gallery(site: phos.Site, lib: phos.Library, ask: Ask, g: phos.Galler
         gallery_cover(mut h, g, cover, photos.len(), if opens { path.clone() } else { "" })
     } else {
         h.raw("<header class=\"gal__plain wrap\">")
-        gallery_name(mut h, "h1", "", g.name)
+        gallery_name(mut h, "h1", "", gallery_label(g))
         if g.description != "" { h.elem("p", [("class", "lede quiet")], g.description) }
         h.raw("<p class=\"gal__none\">There are no photographs in this gallery yet.</p></header>\n")
     }
@@ -427,7 +524,7 @@ priv fn gallery_cover(mut h: http.HtmlBuf, g: phos.Gallery, cover: phos.Photo, c
         h.raw("</a>")
     }
     h.raw("<div class=\"gal__words wrap\">")
-    gallery_name(mut h, "h1", "", g.name)
+    gallery_name(mut h, "h1", "", gallery_label(g))
     if g.description != "" { h.elem("p", [("class", "lede gal__text")], g.description) }
     if count > 0 { h.raw("<p class=\"gal__count\">${count_words(count)}</p>") }
     h.raw("</div></header>\n")

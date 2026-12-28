@@ -25,7 +25,7 @@ pub fn home_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, s: 
         "scene" => {
             for one in site.home.scenes { if one.id == s.id { scene(mut h, one, lib, site.look) } }
         },
-        "work" => work_section(mut h, site.home, lib),
+        "work" => work_section(mut h, site, lib),
         "collections" => collections_section(mut h, site, lib),
         "services" => services_section(mut h, site, lib),
         "words" => words_section(mut h, site, lib),

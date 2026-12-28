@@ -55,13 +55,36 @@ test "the owner's words are escaped" {
 }
 
 test "work picks a mix, skips photos that are not developed, and avoids the hero" {
-    let picked = phos.view.home_mixed(library(), ["wedding/a.jpg"], 2)
-    assert picked.len() == 2
-    assert picked.contains("wedding/b.jpg") && picked.contains("cars/a.jpg")
-    // With nothing else left the hero's photo is better than a short strip.
-    let all = phos.view.home_mixed(library(), ["wedding/a.jpg"], 8)
-    assert all.len() == 3
-    assert !all.contains("cars/new.jpg")
+    let picked = phos.view.home_mixed(library(), ["wedding/a.jpg"], "uw")
+    assert picked == ["wedding/b.jpg", "cars/a.jpg"]
+    // With nothing else left the hero's photo is better than a short wall.
+    let all = phos.view.home_mixed(library(), ["wedding/a.jpg"], "wuuwwuuw")
+    assert all.len() == 3 && !all.contains("cars/new.jpg")
+}
+
+test "the mix keeps to the shapes, and the categories take turns" {
+    let lib = phos.Library {}
+    for c in ["a", "b", "c"] {
+        let own = phos.Category { slug: c.clone(), name: c.clone() }
+        for i in 0..4 { own.photos.push(if i % 2 == 0 { photo("$c/$i.jpg", c, 3000, 2000) } else { photo("$c/$i.jpg", c, 2000, 3000) }) }
+        lib.categories.push(own)
+    }
+    assert phos.view.home_mixed(lib, [], "wuuwwuuw") == ["a/0.jpg", "b/1.jpg", "c/1.jpg", "a/2.jpg", "b/0.jpg", "c/3.jpg", "a/1.jpg", "b/2.jpg"]
+    // A category without the wanted shape lets the next one go first.
+    lib.categories[0].photos = [photo("a/1.jpg", "a", 2000, 3000)]
+    assert phos.view.home_mixed(lib, [], "wu") == ["b/0.jpg", "c/1.jpg"]
+    assert phos.view.home_mixed(lib, [], "") == []
+}
+
+test "selected work does not repeat the prints of the first screen" {
+    let lib = phos.Library { categories: [phos.Category { slug: "a", name: "A" }] }
+    for i in 0..14 { lib.categories[0].photos.push(photo("a/$i.jpg", "a", 3000, 2000)) }
+    let site = phos.Site { home: phos.Home { sections: only("work") } }
+    let first = phos.view.hero_photo(site, lib)
+    let html = phos.view.home(site, lib, phos.view.Ask { path: "/" })
+    let wall = html.split("<section class=\"work").get_cloned(1) ?? ""
+    assert wall.count("<li class=\"work__frame\"") == 8 && !wall.contains("data-view=\"$first\"")
+    for id in phos.view.hero_company(site, lib, first) { assert !wall.contains("data-view=\"$id\"") }
 }
 
 test "collections link to their pages and skip empty categories" {
@@ -137,15 +160,79 @@ priv fn work(heading: str, text: str) -> str {
     page(phos.Home { work: phos.Work { heading: heading.clone(), text: text.clone() }, sections: only("work") })
 }
 
-test "selected work tells the style sheet how high its words stand" {
-    let html = work("", "")
-    // The words stand beside the photos when both together are lower than the place there.
-    assert html.contains(";--head:min(2.07rem*") && html.contains(";--body:0rem\"")
-    let text = "Photographs from the last two years. ".repeat(12)
-    let long = work("Everything we saw between the first snow and the last", text)
-    assert long.contains(";--head:${phos.view.height_in("Everything we saw between the first snow and the last", "2.25rem", "2.07rem", 11.5, 34.0)};--body:min(max(var(--step-lede)*1.38*")
-    // Much text is set in two columns once it stands above them.
-    assert long.contains("work__text work__text--much lede quiet") && !work("", "Short.").contains("work__text--much")
+test "the words of the selected work hang beside its first photo, or above all of them" {
+    let html = work("", "Short.")
+    assert html.contains("<section class=\"work\"") && html.contains("class=\"work__lead\" style=\"--r:0.8;--w:")
+    assert html.contains(";--body:${phos.view.height_in("Short.", "var(--step-lede)", "var(--step-lede)*1.38", 9.0, 34.0)}\"")
+    // Much text, a word that has no room there, a name without an end: none of them is squeezed.
+    for (heading, text) in [("", "Photographs from the last two years. ".repeat(12)), ("Unternehmenskommunikation", ""), ("W".repeat(500), "")] {
+        let above = work(heading, text)
+        assert above.contains("<section class=\"work work--told\"") && above.contains("class=\"work__lead\" style=\"--body:")
+    }
+    assert !work("Everything we saw between the first snow and the last", "").contains("work--told")
+    // Only much text is set in two columns.
+    assert work("", "Photographs from the last two years. ".repeat(12)).contains("work__text work__text--much lede quiet")
+    assert !work("Unternehmenskommunikation", "Short.").contains("work__text--much")
+}
+
+/// The style of every photo in the selected work, when the photos have these sizes.
+priv fn hung(sizes: Vec<(u32, u32)>) -> Vec<str> {
+    let lib = phos.Library { categories: [phos.Category { slug: "a", name: "A" }] }
+    let ids: Vec<str> = []
+    for (w, h) in sizes {
+        let id = "a/${ids.len()}.jpg"
+        lib.categories[0].photos.push(photo(id, "a", w, h))
+        ids.push(id.clone())
+    }
+    let html = phos.view.home(phos.Site { home: phos.Home { work: phos.Work { photos: ids }, sections: only("work") } }, lib, phos.view.Ask { path: "/" })
+    let out: Vec<str> = []
+    let before = true
+    for part in html.split("<li class=\"work__frame\" style=\"") {
+        if !before { out.push(part[0..(part.find("\"") ?? 0)].clone()) }
+        before = false
+    }
+    out
+}
+
+test "selected work hangs in lines, on a phone in others than in a wide window" {
+    let all = hung([(3000, 2000), (2000, 3000), (2000, 3000), (3000, 2000), (3000, 2000), (2000, 3000), (2000, 3000), (3000, 2000)])
+    assert all.len() == 8
+    // On a phone a wide photo has its line to itself and two upright ones share one. The last photo ends nothing.
+    assert all[0].starts_with("--r:1.5;--t:1.5;--te:1;--w:2.3;--wg:1;--x:")
+    assert all[1].starts_with("--r:0.667;--t:1.334;--tg:1;--w:2.834;--wg:2;")
+    assert all[2].starts_with("--r:0.667;--t:1.334;--tg:1;--te:1;--w:2.834;--wg:2;")
+    assert all[3].starts_with("--r:1.5;--t:1.5;--te:1;--w:2.834;--wg:2;--we:1;")
+    assert all[7].starts_with("--r:1.5;--t:1.5;--w:2.167;--wg:1;--x:") && !all[7].contains("e:1")
+}
+
+test "a line of photos is as wide as its photos together" {
+    // Rounded one by one and then added up, or two of them would be a hair too wide for their line.
+    let shapes: Vec<f64> = [0.667, 0.667, 1.499, 0.75, 1.0, 3.2, 0.563, 0.667, 1.778]
+    for wanted in [1.15f64, 2.35, 3.1] {
+        for words in [false, true] {
+            let lines = phos.view.home_lines(shapes, wanted, words)
+            assert lines.len() == shapes.len()
+            let i: u64 = 0
+            while i < lines.len() {
+                let line = lines[i]
+                let sum: f64 = 0.0
+                for k in i..i + line.gaps + 1 {
+                    sum += shapes[k]
+                    assert lines[k].sum == line.sum && lines[k].gaps == line.gaps
+                    // The words fill up their line, and in any other but the last one the photo at its end does.
+                    let last = k == i + line.gaps && k + 1 < shapes.len()
+                    assert lines[k].ends == if words && i == 0 { k == 0 } else { last }
+                }
+                assert std.f64.abs(sum - line.sum) < 0.0000001
+                i += line.gaps + 1
+            }
+        }
+    }
+}
+
+test "selected work never crops a photo, whatever its shape" {
+    let all = hung([(8000, 1000), (500, 2000), (3000, 2000)])
+    assert all[0].starts_with("--r:8;") && all[1].starts_with("--r:0.25;") && all[2].starts_with("--r:1.5;")
 }
 
 priv fn offers(lib: phos.Library) -> str {
@@ -162,16 +249,6 @@ test "the services say how long the longest word of all their names is" {
     assert offers(lib).contains("<ul class=\"offer__list offer__list--long\" style=\"--most:${phos.view.num(phos.view.word_length("Unternehmenskommunikation"))}\">")
 }
 
-test "a photo of an extreme shape keeps it in the strip of a narrow window" {
-    let lib = library()
-    lib.categories[0].photos[1].width = 8000
-    lib.categories[0].photos[1].height = 2000
-    let html = phos.view.home(phos.Site { home: phos.Home { work: phos.Work { photos: ["wedding/b.jpg"] }, sections: only("work") } }, lib, phos.view.Ask { path: "/" })
-    // On the line of a wide one it takes no more than three times its height.
-    assert html.contains(";--r:3;--own:4;") && html.contains("vh, 216vh\"")
-    assert !frame("Dawn").contains("--own")
-}
-
 test "words without an end are marked, and ordinary long ones are not" {
     assert work("W".repeat(500), "").contains("work__heading--long")
     assert !work("Unternehmenskommunikation und Hochzeitsfotografie", "").contains("work__heading--long")
@@ -181,27 +258,6 @@ test "words without an end are marked, and ordinary long ones are not" {
     // Only the panel that grows stops standing still.
     assert html.count("stack__item--long") == 1
     assert !page(phos.Home { sections: only("collections") }).contains("stack__item--long")
-}
-
-/// Selected work with one photo that has this title, and the frame that it hangs in.
-priv fn frame(title: str) -> str {
-    let lib = library()
-    lib.categories[0].photos[1].title = title.clone()
-    let home = phos.Home { work: phos.Work { photos: ["wedding/b.jpg"] }, sections: only("work") }
-    let html = phos.view.home(phos.Site { home }, lib, phos.view.Ask { path: "/" })
-    let rest = html.split("<li class=\"work__frame\" ").get_cloned(1) ?? ""
-    rest[0..(rest.find(">") ?? 0)].clone()
-}
-
-test "a caption tells the style sheet how high it stands under its photo" {
-    // The photo hangs 66 hundredths of the window down, and is two thirds as wide.
-    let long = "The afternoon we spent with family and friends, the rainstorms and the fleeting light. ".repeat(5).trim()
-    assert long.len() == 434
-    assert frame(long).contains(";--cap:calc(${phos.view.height_in(long, "1rem", "1.22rem", 44.0 * 0.18, 44.0)} + 0rem);--run:${phos.view.num(phos.view.run_length(long))}\"")
-    // The reported caption: 13 lines or more where the photo is 283 points wide, and there is room for five.
-    assert phos.view.lines_in_room(long, 283.0 / 16.0) >= 12
-    // One short line is one line in any window, and a photo without words needs no room.
-    assert frame("Dawn").contains(";--cap:calc(min(1.22rem*1) + 0rem)") && frame("").contains(";--cap:calc(0rem + 0rem)")
 }
 
 /// The panel of one category with this text about it.

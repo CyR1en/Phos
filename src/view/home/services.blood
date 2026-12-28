@@ -17,14 +17,14 @@ pub fn services_section(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library)
     h.raw("</h2>")
     if words.text != "" { h.elem("p", [("class", "offer__text")], words.text) }
     let names: Vec<str> = []
-    for c in lib.categories { if c.offer_service && home_cover_of(lib, c).is_some() { names.push(c.name.clone()) } }
+    for c in lib.categories { if c.offer_service && home_cover_of(lib, c).is_some() { names.push(category_label(c)) } }
     let most = word_length(std.text.join(names, " "))
     h.raw("</header><ul class=\"offer__list${if most > BESIDE { " offer__list--long" } else { "" }}\" style=\"--most:${num(most)}\">")
     for c in lib.categories {
         if !c.offer_service { continue }
         let .Some(p) = home_cover_of(lib, c) else { continue }
-        h.raw("<li class=\"offer__item\"><a class=\"offer__link\" href=\"${esc(album_href(site, c.slug))}\" style=\"${longest_word(c.name)};--run:${num(run_length(c.name))};--bright:${num(p.luma)}\"><span class=\"offer__name display whole\">")
-        h.text(c.name)
+        h.raw("<li class=\"offer__item\"><a class=\"offer__link\" href=\"${esc(album_href(site, c.slug))}\" style=\"${longest_word(category_label(c))};--run:${num(run_length(category_label(c)))};--bright:${num(p.luma)}\"><span class=\"offer__name display whole\">")
+        h.text(category_label(c))
         h.raw("</span>")
         if c.description != "" { h.elem("span", [("class", "offer__about")], c.description) }
         img(mut h, p, Img { sizes: "(min-width: 60rem) 100vw, ${num(36.0 * std.num.max(1.0, home_ratio(p) / 0.8))}vw", class: "offer__photo", alt: .Some("") })

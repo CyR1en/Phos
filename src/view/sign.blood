@@ -62,7 +62,7 @@ pub fn sign_room(site: phos.Site, ask: Ask) -> Room {
     let word: f64 = 0.0
     for c in site.identity.name.chars() {
         let code = c.to_u64()
-        word += letter(code)
+        word += letter(code) - 0.012
         if code == 32 || code == 45 {
             words.push(word)
             word = 0.0
@@ -109,15 +109,23 @@ priv fn lines_in(words: Vec<f64>, room: f64) -> u64 {
     lines
 }
 
-/// How wide a letter runs in the type of the name, at a size of 1. Close enough for the ones that come
-/// from another typeface.
+/// How wide a letter runs in the typeface of the name and of all headings, at a size of 1 and without
+/// any spacing. Close enough for the ones that come from another typeface.
 priv fn letter(code: u64) -> f64 {
     let run = if code >= 0x20 && code <= 0x7e { LATIN[code - 0x20] }
         else if code >= 0xc0 && code <= 0xff { ACCENTED[code - 0xc0] }
+        else if code >= 0x100 && code <= 0x17f { EXTENDED[code - 0x100] }
+        else if code >= 0x386 && code <= 0x3a9 { if code < 0x391 { 860 } else { GREEK[code - 0x391] } }
+        else if code >= 0x400 && code <= 0x40f { CYRILLIC_MORE[code - 0x400] }
         else if code >= 0x410 && code <= 0x44f { CYRILLIC[code - 0x410] }
+        else if code >= 0x450 && code <= 0x45f { CYRILLIC_MORE[code - 0x450 + 16] }
+        // Vietnamese: a capital, then its small letter.
+        else if code >= 0x1ea0 && code <= 0x1eff { if code % 2 == 0 { 700 } else { 560 } }
+        // Other scripts come from whatever the device has, and most of them run wider.
+        else if code >= 0x530 && code < 0x1e00 { 700 }
         else if code < 0x2e80 { 600 }
         else { 1000 }
-    run.to_f64() / 1000.0 - 0.012
+    run.to_f64() / 1000.0
 }
 
 // In thousandths of the size of the type, from the files in web/fonts.
@@ -146,4 +154,28 @@ priv const CYRILLIC: [u64; 64] = [
     585, 688, 621, 647, 849, 634, 765, 673, 1007, 995, 730, 889, 580, 692, 1012, 653,
     498, 561, 546, 465, 524, 506, 842, 467, 626, 626, 572, 563, 710, 611, 548, 611,
     581, 486, 554, 504, 798, 519, 615, 565, 844, 844, 669, 758, 521, 498, 785, 537,
+]
+
+/// From Ā to ſ.
+priv const EXTENDED: [u64; 128] = [
+    630, 498, 630, 498, 630, 498, 688, 486, 688, 486, 688, 486, 688, 486, 723, 581,
+    723, 581, 609, 506, 609, 506, 609, 506, 609, 506, 609, 506, 703, 528, 703, 528,
+    703, 528, 703, 505, 757, 588, 757, 588, 339, 293, 339, 293, 339, 293, 339, 293,
+    339, 293, 647, 562, 326, 267, 655, 550, 563, 588, 286, 588, 286, 588, 286, 588,
+    426, 588, 286, 706, 597, 706, 597, 706, 597, 597, 705, 579, 741, 548, 741, 548,
+    741, 548, 928, 835, 648, 445, 648, 445, 648, 445, 540, 447, 540, 447, 540, 447,
+    540, 447, 621, 354, 621, 354, 621, 376, 682, 581, 682, 581, 682, 581, 682, 581,
+    682, 581, 682, 581, 905, 770, 591, 504, 591, 594, 476, 594, 476, 594, 476, 332,
+]
+
+/// From Ѐ to Џ, then from ѐ to џ.
+priv const CYRILLIC_MORE: [u64; 32] = [
+    609, 609, 781, 528, 691, 540, 339, 339, 326, 928, 997, 814, 678, 777, 647, 757,
+    506, 506, 572, 465, 493, 447, 293, 293, 267, 807, 834, 590, 572, 626, 504, 611,
+]
+
+/// From Α to Ω. The files have no Greek, so this is the widest that Georgia, Times and Palatino set each letter.
+priv const GREEK: [u64; 25] = [
+    834, 722, 611, 722, 722, 722, 833, 833, 390, 778, 778, 945, 831, 693, 833, 833,
+    611, 700, 686, 667, 778, 834, 778, 890, 826,
 ]

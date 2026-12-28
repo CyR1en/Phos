@@ -61,7 +61,7 @@
 .scene__text { text-wrap: balance; }
 .scene__text--short { --size: min(var(--step-hero), 28svh); max-width: max(14ch, var(--word, 1) * 1em); }
 .scene__text--medium { --size: min(var(--step-title), 17svh); max-width: max(18ch, var(--word, 1) * 1em); line-height: 1; }
-.scene__text--long { --size: var(--step-head); max-width: 27ch; line-height: 1.16; letter-spacing: -.02em; }
+.scene__text--long { --size: var(--step-head); max-width: 27ch; line-height: 1.2; letter-spacing: -.01em; }
 .scene__caption { margin: 1.25em 0 0; max-width: 34em; color: var(--ink-2); font-size: var(--step-body); }
 
 @media (width < 768px) {

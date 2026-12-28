@@ -1,9 +1,8 @@
-// The strips on /galleries/ get buttons for a mouse, which cannot push sideways.
-//
 // The switcher on /photos/all/: another category arrives in place, and the prints both views
 // share slide to where they belong. Without this file the same links load the same pages.
 
 import glass from './glass.js'
+import air from './air.js'
 
 const root = document.documentElement
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches || root.dataset.motion !== 'full'
@@ -15,7 +14,6 @@ let latest = 0
 const pages = new Map()
 
 export default function init(el) {
-  if (el.dataset.gallery === 'reels') return el.querySelectorAll('.reel__view').forEach(pulls)
   if (el.dataset.gallery !== 'wall') return
   shown = address()
   centre(el, 'instant')
@@ -28,26 +26,6 @@ export default function init(el) {
   document.addEventListener('pointerover', near, { passive: true })
   document.addEventListener('focusin', near)
   addEventListener('popstate', () => { if (document.querySelector('.wall') && address() !== shown) go(address(), false) })
-}
-
-/** One button at each end of a strip that is longer than the window. The photos are links already, so a keyboard needs neither. */
-function pulls(view) {
-  const roll = view.querySelector('.reel__roll')
-  const make = way => {
-    const b = document.createElement('button')
-    b.type = 'button'; b.tabIndex = -1; b.hidden = true
-    b.className = 'reel__pull glass' + (way < 0 ? ' reel__pull--back' : '')
-    b.setAttribute('aria-hidden', 'true')
-    b.innerHTML = '<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>'
-    b.addEventListener('click', () => roll.scrollBy({ left: way * roll.clientWidth * .72, behavior: calm() ? 'instant' : 'smooth' }))
-    view.append(b)
-    return b
-  }
-  const back = make(-1), on = make(1)
-  const show = () => { back.hidden = roll.scrollLeft < 8; on.hidden = roll.scrollLeft > roll.scrollWidth - roll.clientWidth - 8 }
-  roll.addEventListener('scroll', show, { passive: true })
-  new ResizeObserver(show).observe(roll)
-  glass(view)
 }
 
 const link = e => e.target.closest?.('.switch__link, .wall .bare__link[href^="/photos/all/"]')
@@ -99,6 +77,7 @@ async function go(to, push) {
     const now = wall.querySelector('.switch__list')
     if (now) now.scrollLeft = at
     glass(wall)
+    air(wall)
     watch(wall)
     if (held) [...wall.querySelectorAll('.switch__link')].find(a => a.getAttribute('href') === held)?.focus({ preventScroll: true })
     if (scrollY > 0) scrollTo({ top: 0, behavior: 'instant' })

@@ -128,9 +128,9 @@ priv fn head(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask, 
     if about != "" { meta(mut h, "property", "og:description", about) }
     share_image(mut h, site, lib, ask, doc)
     h.raw("<link rel=\"icon\" href=\"/favicon.svg\">\n")
-    if site.look.mode == "auto" { h.raw("<script src=\"${ask.assets}/site/js/mode.js\"></script>\n") }
+    if site.look.mode == "auto" || doc.kind == "home" { h.raw("<script src=\"${ask.assets}/site/js/early.js\"></script>\n") }
     h.raw("<link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin href=\"${ask.assets}/fonts/commissioner.woff2\">\n")
-    if site.identity.sign != "logo" { h.raw("<link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin href=\"${ask.assets}/fonts/name.woff2\">\n") }
+    h.raw("<link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin href=\"${ask.assets}/fonts/name.woff2\">\n")
     h.raw("<link rel=\"stylesheet\" href=\"${ask.assets}/site.css\">\n")
     h.raw("<script type=\"module\" src=\"${ask.assets}/site/js/main.js\"></script>\n")
     if doc.json_ld != "" {

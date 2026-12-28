@@ -115,8 +115,10 @@ test "galleries and categories stand side by side, and what is private or empty 
     // A gallery with the name of a category has the address first.
     assert said == "Prints & more /galleries/prints/ set/a.jpg\nMy cars /galleries/cars/ set/a.jpg\nThe set /galleries/set/ set/b.jpg\ncars /photos/all/?cat=cars cars/a.jpg\n"
     let html = galleries(site, lib, Ask { path: "/galleries/" })
-    assert html.count("<article class=\"reel") == 4
-    assert html.count("class=\"reel__link\"") == 4
+    assert html.count("<article class=\"show") == 4
+    assert html.count("class=\"show__link\"") == 4
+    // They hang at the left and at the right by turns, and one with a single photo has the words beside it.
+    assert html.count(" show--turned\"") == 2 && html.count("<article class=\"show show--alone") == 2
     assert html.contains("Prints &amp; more</a></h2>") && html.contains("2 photographs") && html.contains("1 photograph<")
     assert !html.contains("Secret") && !html.contains("Bare<") && !html.contains(">None<")
     assert html.count("view-transition-name:cover-cars") == 1
@@ -166,6 +168,38 @@ test "a photo of one line of pixels still has a height on the page" {
         let html = render(phos.Site {}, lib, Ask { path: path.clone() }).html
         assert !html.contains("--r:0;") && !html.contains("--r:0\"") && !html.contains("--ratio:0;")
     }
+}
+
+test "a photo of a shape that no frame has is shown whole on a wall" {
+    assert extreme(shot("set/a.jpg", 1000, 31, 0)) && extreme(shot("set/a.jpg", 25, 1000, 0))
+    assert !extreme(shot("set/a.jpg", 4000, 200, 0)) && !extreme(shot("set/a.jpg", 100, 2000, 0)) && !extreme(shot("set/a.jpg", 0, 0, 0))
+    let lib = phos.Library { categories: [phos.Category { slug: "set", name: "The set", photos: [shot("set/a.jpg", 1000, 31, 0), shot("set/b.jpg", 300, 200, 0)] }] }
+    assert render(phos.Site {}, lib, Ask { path: "/photos/all/" }).html.count("--fit:contain") == 1
+}
+
+test "a gallery without a name goes by its address" {
+    let (_site, lib) = some_albums()
+    let site = phos.Site { galleries: [phos.Gallery { slug: "prints", name: " ", photos: ["set/a.jpg"] }] }
+    lib.categories[0].name = " "
+    let html = galleries(site, lib, Ask { path: "/galleries/" })
+    assert html.contains("href=\"/galleries/prints/\">prints</a></h2>") && html.contains("href=\"/galleries/set/\">set</a></h2>")
+    let one = render(site, lib, Ask { path: "/galleries/prints/" }).html
+    assert one.contains(">prints</h1>") && one.contains("<title>prints")
+}
+
+test "a cover asks for a file as large as it hangs" {
+    let photos: Vec<phos.Photo> = []
+    for i in 0..3 { photos.push(shot("set/$i.jpg", 200, 300, 0)) }
+    let lib = phos.Library { categories: [phos.Category { slug: "set", name: "The set", photos }] }
+    let site = phos.Site { galleries: [phos.Gallery { slug: "g0", name: "One", photos: ["set/0.jpg"] }] }
+    // An upright photo alone hangs beside its words, and is no higher than most of the window.
+    let alone = galleries(site, lib, Ask { path: "/galleries/" })
+    assert alone.contains("sizes=\"(min-width: 44rem) min(59vw, 52vh), min(95vw, 48vh)\"")
+    // Three uprights side by side: each has a third of a spread that is twice as wide as high.
+    assert alone.contains("sizes=\"auto, (min-width: 44rem) min(")
+    // With more than five galleries there are two columns.
+    for i in 1..6 { site.galleries.push(phos.Gallery { slug: "g$i", name: "Next", photos: ["set/1.jpg"] }) }
+    assert galleries(site, lib, Ask { path: "/galleries/" }).contains("sizes=\"(min-width: 60rem) min(23vw, ")
 }
 
 test "the photos of a list come in its order, once each, and only those that can be seen" {
@@ -254,6 +288,43 @@ test "the strip of a gallery starts with its cover and counts only its own photo
     one.cover = "cars/a.jpg"
     let (strip, count) = strip_of(site, lib, index(lib), one)
     assert count == 30 && strip.len() == FRAMES && strip[0].id == "cars/a.jpg" && strip[1].id == "set/10.jpg"
+}
+
+/// How wide the spread of these shapes is for its height, and how many photos it has beside the cover.
+priv fn hung(ratios: Vec<f64>) -> (f64, u64) {
+    let s = spread(ratios)
+    let n: u64 = 0
+    for one in s.lines { n += one }
+    (if n == 0 { ratios.get_cloned(0) ?? 1.5 } else { ratios[0] + 1.0 / s.q }, n)
+}
+
+test "a spread reaches both margins, whatever shapes its photos have" {
+    let shapes: [Vec<f64>; 6] = [[1.5, 0.667, 1.5, 1.5, 0.667, 1.5, 1.5], [0.667, 0.667, 1.5, 1.5, 0.75, 1.5, 0.667], [0.75, 0.667, 0.667, 1.5, 1.5, 1.5], [1.0, 1.0, 1.0, 1.0, 1.0], [0.667, 0.667, 0.667, 0.667, 0.667], [1.5, 1.5, 1.5]]
+    for ratios in shapes {
+        let (wide, n) = hung(ratios)
+        assert wide > 1.75 && wide < 2.9 && n > 0
+    }
+    // A panorama has one photo below another beside it, and one photo has none.
+    assert hung([3.0, 1.5, 1.5, 1.5]).0 < 4.0
+    assert hung([1.5]).1 == 0 && hung([]).1 == 0
+}
+
+test "the numbers of a spread make its edges meet" {
+    // As gallery.css adds them up, in a window with room for 1000 and gaps of 10.
+    let ratios: Vec<f64> = [0.75, 0.667, 0.667, 1.5, 1.5, 1.5]
+    let s = spread(ratios)
+    let high = ((1000.0 - 10.0) * s.q - 10.0 * s.k) / (1.0 + ratios[0] * s.q)
+    let side = 1000.0 - 10.0 - high * ratios[0]
+    let sum: f64 = 0.0
+    let from: u64 = 1
+    for n in s.lines {
+        let shapes: f64 = 0.0
+        for i in from..from + n { shapes += ratios[i] }
+        sum += (side - 10.0 * (n - 1).to_f64()) / shapes
+        from += n
+    }
+    sum += 10.0 * (s.lines.len() - 1).to_f64()
+    assert high - sum < 0.01 && sum - high < 0.01
 }
 
 test "only the first photos of a long page bring a blurred copy along" {

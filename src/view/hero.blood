@@ -65,13 +65,13 @@ priv fn tall(site: phos.Site, ask: Ask, heading: str) -> str {
         let act = stand(labels, 518.0)
         // A short pair of buttons stands beside the text.
         let beside = act < 60.0 && stand(labels, 250.0) < 60.0
-        name + lines_in_room(heading, 518.0 / size).to_f64() * size * 1.05 + if beside { std.num.max(text, act) } else { text + act + 12.0 }
+        name + lines_in_room(heading, 518.0 / size, .Title).to_f64() * size * 1.05 + if beside { std.num.max(text, act) } else { text + act + 12.0 }
     }
     let upright = {
         let name = (sign / 280.0).ceil() * 22.0
         // A long text scrolls in its own place there.
         let text = std.num.min(lines_in_room(words.text, 16.5).to_f64() * 22.0, 170.0)
-        name + lines_in_room(heading, 16.4).to_f64() * 19.0 + text + stand(labels, 280.0)
+        name + lines_in_room(heading, 16.4, .Title).to_f64() * 19.0 + text + stand(labels, 280.0)
     }
     if upright > 350.0 { " data-tall=\"all\"" } else if lying > 140.0 { " data-tall=\"low\"" } else { "" }
 }
@@ -84,7 +84,7 @@ priv fn stand(labels: Vec<str>, room: f64) -> f64 {
     for label in labels {
         if label == "" { continue }
         let one = std.num.max(52.0, lines_in_room(label, (room - 56.0) / 17.8).to_f64() * 20.4 + 22.4)
-        run += run_length(label) * 17.8 + 68.0
+        run += run_length(label, .Text) * 17.8 + 68.0
         high += one + 12.0
         most = std.num.max(most, one)
     }
@@ -108,7 +108,7 @@ pub fn hero(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask) {
     if find(lib, first) is .Some(p) {
         h.raw(" style=\"--r:${num(ratio(p))};--fx:${num(p.focus_x / 100.0)};--fy:${num(p.focus_y / 100.0)};--tone:${p.tone}$high\"")
     }
-    h.raw(">\n<div class=\"hero__stage\" data-view-set=\"hero\">\n<canvas class=\"hero__spill\" width=\"1\" height=\"1\" aria-hidden=\"true\"></canvas>\n")
+    h.raw(">\n<div class=\"hero__stage\" data-view-set=\"hero\">\n")
     if find(lib, first) is .Some(p) {
         // The owner's wish to quieten the photo counts for light as it does for shade.
         h.raw("<div class=\"hero__first on-photo\"${bright(p)} style=\"--shade:${p.palette.get_cloned(0) ?? "#000000"};--lift:${num(std.num.max(lift(p), words.dim * 0.95))};--high:${num(reach(p))}\">\n")
@@ -135,7 +135,7 @@ pub fn hero(mut h: http.HtmlBuf, site: phos.Site, lib: phos.Library, ask: Ask) {
             h.raw("</p>")
         }
         h.raw("<div class=\"hero__actions\">")
-        button(mut h, "/galleries/", words.primary, "")
+        button(mut h, "/galleries/", words.primary, "", true)
         button(mut h, "/contact/", words.secondary, "")
         h.raw("</div></div>\n")
     }

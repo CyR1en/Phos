@@ -3,14 +3,20 @@ namespace phos.view
 priv fn close(a: f64, b: f64, by: f64) -> bool { a > b - by && a < b + by }
 
 /// How wide `text` is on one line, without the space after it.
-priv fn run(text: str) -> f64 { least(pieces_of(text), 1) }
+priv fn run(text: str, face: Face = .Title) -> f64 { least(pieces_of(text, face), 1) }
 
 test "letters are as wide as a browser says" {
-    // Measured in Chromium at a size of 100, with the weight and the spacing of `.display`.
-    assert close(run("Light finds you"), 6.06, 0.05)
-    assert close(run("WWW MINIMUM"), 7.68, 0.05)
-    assert close(run("A photograph of the moment you fell in love"), 18.04, 0.12)
-    assert close(run("Unscripted moments and timeless photographs of people in love, from the mountains to the sea"), 39.33, 0.2)
+    // Measured in Chromium and Safari at a size of 100, with the spacing of `.display`. They move some pairs of letters closer
+    // together, which nobody adds up here, so it is rather a little too much.
+    let measured: [(str, f64); 9] = [("Light finds you", 6.4), ("WWW MINIMUM", 7.39), ("A photograph of the moment you fell in love", 18.82), ("Unternehmenskommunikation", 13.35), ("All 2468 photographs", 9.02), ("Свадебный фотограф", 9.69), ("ŚWIATŁOCIEŃ ŁÓDŹ", 9.22), ("Příběhy ze světla", 7.17), ("Їхній весільний день", 9.43)]
+    for (text, wide) in measured {
+        let here = run(text)
+        assert here > wide - 0.02 && here < wide * 1.04
+    }
+    // Greek is not in the files. A device sets it in a typeface of its own, and the heading has to fit in any of them.
+    assert run("ΦΩΤΟΓΡΑΦΙΣΗ") > 7.13 && run("ΦΩΤΟΓΡΑΦΙΣΗ") < 8.6 && run("Φωτογράφιση γάμου") > 8.95
+    // And the typeface for reading, set light and close.
+    assert close(run("Light finds you", .Text), 6.06, 0.05) && close(run("A photograph of the moment you fell in love", .Text), 18.04, 0.12)
 }
 
 test "more lines need less width, and never less than the longest word" {
@@ -44,7 +50,7 @@ test "a headline takes the shape of its text" {
     let long = fitted("Unscripted moments and timeless photographs of people in love, from the mountains to the sea")
     assert !long.contains("--calm:1;")
     // What fits one line can also fit two: every number of lines is on offer, and --fit keeps to lines no longer than --m.
-    assert long.count("var(--room-h)/") > 6 && long.contains("--free:max(min(var(--room-w)/40.") && !long[0..(long.find("--free") ?? 0)].contains("var(--room-w)/40.")
+    assert long.count("var(--room-h)/") > 6 && long.contains("--free:max(min(var(--room-w)/42.") && !long[0..(long.find("--free") ?? 0)].contains("var(--room-w)/42.")
     for text in ["", " ", "\n", "👰🤵", "-", "a"] { assert fitted(text).contains("--fit:max(min(var(--room-w)/") }
 }
 
@@ -62,7 +68,7 @@ test "a heading knows its longest word" {
     assert longest_word("Black-and-white") == longest_word("Black-")
     // The style sheet divides by it, so it is never nothing.
     for text in ["", " ", "\n", "I", "-"] { assert longest_word(text) == "--word:1" && run_length(text) == 1.0 }
-    assert close(run_length("Light finds you"), 6.24, 0.1)
+    assert close(run_length("Light finds you"), 6.63, 0.1) && close(run_length("Light finds you", .Text), 6.24, 0.1)
 }
 
 test "a long text gets smaller step by step, down to a limit" {

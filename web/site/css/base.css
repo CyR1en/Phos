@@ -1,7 +1,7 @@
 *,::before,::after{box-sizing:border-box}
 *{margin:0}
 html{-webkit-text-size-adjust:none;text-size-adjust:none;background:var(--paper);scrollbar-color:var(--ink-3) transparent;overflow-x:clip}
-body{font:400 var(--step-body)/1.55 var(--font);color:var(--ink);background:var(--paper);min-height:100svh;overflow-x:clip;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;font-optical-sizing:auto;text-rendering:optimizeLegibility;overflow-wrap:anywhere}
+body{font:400 var(--step-body)/1.55 var(--font);color:var(--ink);min-height:100svh;overflow-x:clip;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;font-optical-sizing:auto;text-rendering:optimizeLegibility;overflow-wrap:anywhere}
 h1,h2,h3,h4{font-weight:400;line-height:1.08;text-wrap:balance}
 p,li,blockquote{text-wrap:pretty}
 ul,ol{padding:0;list-style:none}
@@ -11,6 +11,17 @@ button,input,textarea,select{font:inherit;color:inherit;letter-spacing:inherit}
 button{background:none;border:0;padding:0;cursor:pointer}
 img,svg,canvas,video{display:block;max-width:100%}
 img{height:auto;object-fit:cover;object-position:var(--focus,50% 50%);background-size:cover;background-position:var(--focus,50% 50%);background-color:color-mix(in oklab,var(--tone) 40%,var(--paper))}
+/* The light of the photos on the wall behind them, from air.js. */
+.air{position:fixed;z-index:-1;inset:0 0 auto;height:100lvh;pointer-events:none;overflow:clip}
+.air canvas{width:100%;height:100%;max-width:none}
+@media print,(forced-colors:active){.air{display:none}}
+/* Photos of a shape that no frame can have (`extreme` in gallery.blood) hang whole in theirs. */
+:is(.show__print,.work__photo,.frame) img[style*="--fit"]{object-fit:var(--fit);background:none!important;outline:0}
+/* Whoever points at one photo of a wall sees the others step back a little. */
+@media screen and (hover:hover) and (pointer:fine) and (forced-colors:none){
+  :root:where(:not([data-motion=still])) :is(.work__photos,.wall__rows,.gal__sequence) a>img{transition:opacity .55s var(--ease-out)}
+  :is(.work__photos,.wall__rows,.gal__sequence):has(a:hover) a:not(:hover)>img{opacity:.7}
+}
 /* Photos fly out of sight past its edges. They must never make the page longer. */
 main{overflow:clip}
 /* A hair of an edge, so that a white photo still ends somewhere on white paper, and a black one on black. */
@@ -32,10 +43,12 @@ hr{border:0;border-top:1px solid var(--line)}
 
 .wrap{padding-inline:max(var(--gutter),env(safe-area-inset-left)) max(var(--gutter),env(safe-area-inset-right))}
 .bleed{width:100%}
-.display{font-weight:300;font-variation-settings:"FLAR" var(--flar),"VOLM" var(--volm);letter-spacing:-.038em;line-height:.93;text-wrap:balance}
-.title{--size:var(--step-title);font-size:var(--size);font-weight:300;font-variation-settings:"FLAR" var(--flar),"VOLM" var(--volm);letter-spacing:-.034em;line-height:.98;text-wrap:balance}
-.head{--size:var(--step-head);font-size:var(--size);font-weight:340;font-variation-settings:"FLAR" calc(var(--flar)*.6),"VOLM" var(--volm);letter-spacing:-.022em;line-height:1.08}
-.lede{--size:var(--step-lede);font-size:var(--size);font-weight:360;letter-spacing:-.011em;line-height:1.38}
+/* Headings, names and quotes are set like the name of the site. */
+.display,.title,.head{font-family:var(--name);font-weight:400;letter-spacing:-.02em;text-wrap:balance}
+.display{line-height:1}
+.title{--size:var(--step-title);font-size:var(--size);line-height:1.02}
+.head{--size:var(--step-head);font-size:var(--size);letter-spacing:-.012em;line-height:1.12}
+.lede{--size:var(--step-lede);font-size:var(--size);font-weight:360;font-variation-settings:"FLAR" var(--flar),"VOLM" var(--volm);letter-spacing:-.011em;line-height:1.38}
 /* A word never breaks because the type is too large for it. --word is how wide the longest one runs at a size of 1, from
    `longest_word` in fit.blood, --room-w how wide its line is, --size how large the heading would like to be. Below 14 points
    nobody reads it, so there it does break. */
@@ -116,13 +129,20 @@ main:where(:not(:has(>.hero,>[class*=cover]))){padding-top:clamp(7rem,14vh,9rem)
 /* Set for a moment by main.js, when a page comes back from the browser's cache. */
 html[data-back] *,html[data-back] ::before,html[data-back] ::after{animation-timeline:auto!important;view-timeline:none!important;scroll-timeline:none!important}
 
-/* Going from page to page is a short dissolve, like one slide after another. */
+/* From page to page the light goes across: the old one falls dark, and the new one is lit from the left. With `calm` the new
+   one only fades in, and with `still` it is there at once. Nothing has a name then that could travel. */
 @view-transition{navigation:auto}
-::view-transition-group(*){animation-duration:.55s;animation-timing-function:var(--ease-in-out)}
-::view-transition-old(root){animation:.26s var(--ease-in-out) both page-out}
-::view-transition-new(root){animation:.42s .06s var(--ease-out) both page-in}
+html:not([data-motion=full]) :is([style*=view-transition-name],.gal__words){view-transition-name:none!important}
+::view-transition-group(*){animation-duration:.5s;animation-timing-function:var(--ease-in-out)}
+::view-transition-old(root){animation:none;mix-blend-mode:normal}
+::view-transition-new(root){animation:.35s ease both page-fade;mix-blend-mode:normal}
+html[data-motion=full]::view-transition-old(root){animation:.4s var(--ease-in-out) both page-out}
+html[data-motion=full]::view-transition-new(root){-webkit-mask:linear-gradient(102deg,#000 36%,transparent 64%) 100% 0/300% 100% no-repeat;mask:linear-gradient(102deg,#000 36%,transparent 64%) 100% 0/300% 100% no-repeat;animation:.58s var(--ease-in-out) both page-in}
+html[data-motion=calm]::view-transition-group(*){animation:none}
+html[data-motion=still]::view-transition-group(*),html[data-motion=still]::view-transition-old(*),html[data-motion=still]::view-transition-new(*){animation:none!important}
+@keyframes page-fade{from{opacity:0}}
 @keyframes page-out{to{opacity:0}}
-@keyframes page-in{from{opacity:0}}
+@keyframes page-in{to{-webkit-mask-position:0 0;mask-position:0 0}}
 @media (prefers-reduced-motion:reduce){
   @view-transition{navigation:none}
   *,::before,::after{animation-duration:1ms!important;animation-iteration-count:1!important;transition-duration:1ms!important;scroll-behavior:auto!important}
@@ -132,5 +152,5 @@ html[data-back] *,html[data-back] ::before,html[data-back] ::after{animation-tim
 @media print{
   :root:root{color-scheme:light}
   .on-photo{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-  .dock,.skip,.switch,.reel__pull,.next{display:none!important}
+  .dock,.skip,.switch,.next{display:none!important}
 }

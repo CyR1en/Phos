@@ -147,7 +147,7 @@ pub fn img(mut h: http.HtmlBuf, p: phos.Photo, how: Img) {
     h.raw("\"")
     if how.class != "" { h.raw(" class=\"${how.class}\"") }
     h.raw(if how.eager { " fetchpriority=\"high\" decoding=\"async\"" } else { " loading=\"lazy\" decoding=\"async\"" })
-    h.raw(" style=\"--tone:${p.tone};--focus:${pct(p.focus_x)} ${pct(p.focus_y)};background-image:url(${p.blur})\"")
+    h.raw(" style=\"--tone:${p.tone};--focus:${pct(p.focus_x)} ${pct(p.focus_y)};background-image:url(${p.blur})${if extreme(p) { ";--fit:contain" } else { "" }}\"")
     h.raw(how.attrs)
     h.raw(">")
 }
@@ -170,10 +170,10 @@ pub fn num(x: f64) -> str {
     if out == "-0" { "0" } else { out }
 }
 
-/// A link that looks like a glass button.
-pub fn button(mut h: http.HtmlBuf, href: str, label: str, class: str) {
+/// A link that looks like a button: a lamp when it is `lit`, for the one thing to do on a screen, and glass otherwise.
+pub fn button(mut h: http.HtmlBuf, href: str, label: str, class: str, lit: bool = false) {
     if label == "" { return }
-    h.raw("<a class=\"btn glass $class\" href=\"$href\"><span>")
+    h.raw("<a class=\"btn ${if lit { "btn--lit" } else { "glass" }} $class\" href=\"$href\"><span>")
     h.text(label)
     h.raw("</span></a>")
 }
