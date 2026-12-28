@@ -26,6 +26,7 @@ export async function faraway(canvas, img) {
   canvas.width = 120; canvas.height = Math.round(120 * soft.height / soft.width)
   canvas.style.setProperty('--focus', img.style.getPropertyValue('--focus'))
   const g = brush(canvas)
+  if (!g) return
   g.imageSmoothingQuality = 'high'
   g.drawImage(soft, 0, 0, canvas.width, canvas.height)
   g.fillStyle = 'rgb(0 0 0/.58)'

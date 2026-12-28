@@ -29,10 +29,10 @@ pub fn collections_section(mut v: web.View<web.NoMsg>, site: phos.Site, lib: pho
         // A category and a gallery can have the same address.
         let what = "${one.kind} ${one.slug}"
         if seen.contains(what) { continue }
-        // A name may be used once on a page, or the browser drops the whole transition.
-        let morph = cover_name(one.slug)
-        if names.contains(morph) { morph = "" }
         let .Some(panel) = home_panel(site, lib, there, one) else { continue }
+        // A name may be used once on a page, or the browser drops the whole transition.
+        let morph = cover_name(one.slug, panel.href)
+        if names.contains(morph) { morph = "" }
         let _ = seen.insert(what)
         let _ = names.insert(morph.clone())
         panel.morph = move morph

@@ -141,6 +141,7 @@ test "galleries and categories stand side by side, and what is private or empty 
     assert html.contains("Prints &amp; more</a></h2>") && html.contains("2 photographs") && html.contains("1 photograph<")
     assert !html.contains("Secret") && !html.contains("Bare<") && !html.contains(">None<")
     assert html.count("view-transition-name:cover-cars") == 1
+    assert html.count("view-transition-name:category-cars") == 1
 }
 
 test "a category has a page like a gallery, and one leads to the next" {
@@ -152,6 +153,8 @@ test "a category has a page like a gallery, and one leads to the next" {
     // Its cover comes first and is not shown a second time.
     assert set.html.count("data-view=\"set/b.jpg\"") == 1 && set.html.count("data-view=\"set/a.jpg\"") == 1
     assert set.html.contains("<a class=\"next__link gal__cover on-photo\" href=\"/photos/all/?cat=cars\"")
+    assert set.html.contains("view-transition-name:category-cars")
+    assert render(site, lib, Ask { path: "/photos/all/", cat: "cars" }).html.contains("view-transition-name:category-cars")
     let prints = render(site, lib, Ask { path: "/galleries/prints/" }).html
     assert prints.contains("<a class=\"next__link gal__cover on-photo\" href=\"/galleries/cars/\"")
     // The wall with a category picked out is a second view of the same photos.
@@ -368,9 +371,12 @@ test "only the first photos of a long page bring a blurred copy along" {
     }
 }
 
-test "a cover name is always a CSS name" {
+test "cover names are unique CSS identifiers even with punctuation and non-Latin names" {
     assert cover_name("last-light") == "cover-last-light"
-    assert cover_name("été 2026;x") == "cover-__t___2026_x"
+    assert cover_name("été 2026;x") == "cover_c3a974c3a920323032363b78"
+    assert cover_name("東京") != cover_name("京都")
+    assert cover_name("a b") != cover_name("612062")
+    assert cover_name("a+b") != cover_name("a b")
 }
 
 test "the sitemap leaves out unlisted galleries and escapes addresses" {

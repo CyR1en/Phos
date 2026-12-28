@@ -45,13 +45,13 @@
 @media (min-aspect-ratio: 19/10) { .work__lead, .work__frame { --sum: var(--x, 1); --gaps: var(--xg, 0); --ends: var(--xe, 0); } }
 /* One tall photo alone would be higher than the window, so its line ends before the margin. The next one begins below it all
    the same. */
-.work__frame { flex: none; width: calc(var(--high) * var(--r)); margin-inline-end: var(--rest); }
+.work__frame { flex: none; width: calc(var(--high) * var(--slot, var(--r))); margin-inline-end: var(--rest); }
 .work__frame figure { margin: 0; }
-.work__photo { display: block; aspect-ratio: var(--r); }
+.work__photo { display: block; width: calc(var(--high) * var(--r)); margin-inline: auto; aspect-ratio: var(--r); }
 .work__img { display: block; width: 100%; height: 100%; background-size: cover; }
 .work__caption { display: grid; gap: .2rem; padding-block-start: .7rem; font-size: var(--step-small, .875rem); line-height: 1.3; }
 .work__title { font: 400 1.15em/1.25 var(--name); }
-.work__record { display: flex; flex-wrap: wrap; column-gap: 1.1em; color: var(--ink-2); white-space: nowrap; }
+.work__record { display: flex; flex-wrap: wrap; column-gap: 1.1em; color: var(--ink-2); }
 
 /* As large as looks good or as fits, whichever is less: see `fitted_name` in fit.blood. Where nothing fits it is as large as
    the text around it, and takes the lines it needs. */

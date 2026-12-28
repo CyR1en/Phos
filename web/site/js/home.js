@@ -151,14 +151,15 @@ function rake(lit) {
     if (under) { g.fillStyle = under; g.fillRect(0, 0, w, h) }
     g.fillStyle = sheet
     g.fillRect(0, 0, w, h)
+    return true
   }
   const tone = lit.style.getPropertyValue('--tone').trim()
   const both = () => {
     const moves = CSS.supports('animation-timeline: view()') && CSS.supports('animation-range: contain 0% contain 100%') && !still()
-    lit.toggleAttribute('data-lit', moves)
-    if (!moves) return lit.querySelectorAll('canvas').forEach(c => { c.width = 1 })
-    paint(lit.querySelector('.invite__night'), NIGHT, '#000000')
-    paint(lit.querySelector('.invite__flare'), FLARE, /^#[0-9a-f]{6}$/i.test(tone) ? tone : '#808080', '#000')
+    const painted = moves && paint(lit.querySelector('.invite__night'), NIGHT, '#000000')
+      && paint(lit.querySelector('.invite__flare'), FLARE, /^#[0-9a-f]{6}$/i.test(tone) ? tone : '#808080', '#000')
+    lit.toggleAttribute('data-lit', !!painted)
+    if (!painted) lit.querySelectorAll('canvas').forEach(c => { c.width = 1 })
   }
   let later = 0
   both()

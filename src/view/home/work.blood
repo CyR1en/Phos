@@ -14,6 +14,9 @@ priv const TALL: f64 = 1.15
 priv const WIDE: f64 = 2.35
 priv const WIDEST: f64 = 3.1
 
+/// Even a very tall print needs a place wide enough for its caption. The print itself keeps its shape.
+priv const MIN_SLOT: f64 = 0.4
+
 /// The shapes of a mix, `u` for an upright photo. Its lines are a wide photo and a pair of upright ones by turns on a phone,
 /// and in a wide window every line has the wide one on the other side than the line before.
 priv const MIX: str = "wuuwwuuw"
@@ -31,7 +34,7 @@ pub fn work_section(mut v: web.View<web.NoMsg>, site: phos.Site, lib: phos.Libra
     }
     let photos = photos_in(lib, ids)
     let ratios: Vec<f64> = []
-    for p in photos { ratios.push(home_shape(p)) }
+    for p in photos { ratios.push(std.num.max(MIN_SLOT, home_shape(p))) }
     let first = ratios.get_cloned(0) ?? 0.0
     if first == 0.0 { return }
     let total: u64 = 0
@@ -77,10 +80,11 @@ pub fn work_section(mut v: web.View<web.NoMsg>, site: phos.Site, lib: phos.Libra
                 let i: u64 = 0
                 for p in photos {
                     let r = home_shape(p)
+                    let slot = if r < MIN_SLOT { ";--slot:${num(MIN_SLOT)}" } else { "" }
                     let sizes = "(min-aspect-ratio: 19/10) ${home_share(widest, i + from, r)}, (min-aspect-ratio: 1/1) ${home_share(wide, i + from, r)}, ${home_share(tall, i, r)}"
                     v.li { v =>
                         v.class("work__frame")
-                        v.style_attr("--r:${num(r)}${home_place(tall, i, "t")}${home_place(wide, i + from, "w")}${home_place(widest, i + from, "x")}")
+                        v.style_attr("--r:${num(r)}$slot${home_place(tall, i, "t")}${home_place(wide, i + from, "w")}${home_place(widest, i + from, "x")}")
                         home_print(mut v, p, sizes)
                     }
                     i += 1
@@ -130,7 +134,8 @@ pub struct Hung {
 
 /// Breaks photos of these shapes into lines. The first of them can be the `words`.
 pub fn home_lines(ratios: Vec<f64>, wanted: f64, words: bool) -> Vec<Hung> {
-    let cuts = lines(ratios, wanted)
+    // A panorama must leave even the narrowest neighbour at least three quarters of its usual room.
+    let cuts = lines(ratios, wanted, MIN_SLOT * 0.75 / wanted)
     cuts.push(ratios.len())
     let out: Vec<Hung> = []
     let from: u64 = 0

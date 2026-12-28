@@ -7,25 +7,28 @@ import air from './air.js'
 const root = document.documentElement
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches || root.dataset.motion !== 'full'
 const address = () => location.pathname + location.search
+const details = 'link[rel=canonical], meta[name=description], meta[name=robots], meta[property^="og:"], meta[name="twitter:card"]'
 
 let shown = ''
 let wired = false
 let latest = 0
+let restorePrints
 const pages = new Map()
 
 export default function init(el) {
   if (el.dataset.gallery !== 'wall') return
+  latest++
   shown = address()
-  centre(el, 'instant')
+  centre(el)
   watch(el)
-  if (wired) return
+  if (wired) { pages.clear(); return }
   wired = true
   document.addEventListener('click', onClick)
   // The page is asked for when a pointer comes near, so the click finds it ready.
   const near = e => { const a = link(e); if (a) load(addressOf(a.href)).catch(() => {}) }
   document.addEventListener('pointerover', near, { passive: true })
   document.addEventListener('focusin', near)
-  addEventListener('popstate', () => { if (document.querySelector('.wall') && address() !== shown) go(address(), false) })
+  addEventListener('popstate', () => { if (document.querySelector('.wall')) go(address(), false) })
 }
 
 const link = e => e.target.closest?.('.switch__link, .wall .bare__link[href^="/photos/all/"]')
@@ -35,8 +38,7 @@ function onClick(e) {
   const a = link(e)
   if (!a) return
   e.preventDefault()
-  const to = addressOf(a.href)
-  if (to !== shown) go(to, true)
+  go(addressOf(a.href), true)
 }
 
 /** Path and query of a link. The owner's preview stays a preview. */
@@ -53,59 +55,79 @@ function load(key) {
       if (!doc.querySelector('.wall')) throw new Error('not a wall')
       return doc
     })
-    page.catch(() => pages.delete(key))
+    const forget = () => { if (pages.get(key) === page) pages.delete(key) }
+    page.catch(forget)
     pages.set(key, page)
-    setTimeout(() => pages.delete(key), 60000)
+    setTimeout(forget, 60000)
   }
   return pages.get(key)
 }
 
 async function go(to, push) {
-  const turn = ++latest
+  // Choosing the current category again cancels a pending visit, even after Back changed the URL.
+  const turn = ++latest, from = location.href
+  // Opening a photo adds a history entry without firing popstate.
+  const current = () => turn === latest && location.href === from
+  if (to === shown) {
+    if (push && address() !== to) history.pushState(null, '', to)
+    return
+  }
   let doc
-  try { doc = await load(to) } catch { location.href = to; return }
-  if (turn !== latest) return
-  const wall = document.querySelector('.wall'), next = document.importNode(doc.querySelector('.wall'), true)
-  if (push) history.pushState(null, '', to)
-  shown = address()
+  try { doc = await load(to) } catch { if (current()) location.href = to; return }
+  if (!current()) return
+  const wall = document.querySelector('.wall')
+  if (!wall) return
+  const next = document.importNode(doc.querySelector('.wall'), true)
   const swap = () => {
-    const list = wall.querySelector('.switch__list'), at = list?.scrollLeft ?? 0
     const held = document.activeElement?.closest?.('.switch__link')?.getAttribute('href')
+    if (push) history.pushState(null, '', to)
+    shown = address()
     wall.replaceChildren(...next.childNodes)
     document.title = doc.title
+    document.head.querySelectorAll(details).forEach(el => el.remove())
+    document.head.append(...Array.from(doc.head.querySelectorAll(details), el => el.cloneNode(true)))
     document.body.style.cssText = doc.body.style.cssText
-    const now = wall.querySelector('.switch__list')
-    if (now) now.scrollLeft = at
+    centre(wall)
     glass(wall)
     air(wall)
     watch(wall)
     if (held) [...wall.querySelectorAll('.switch__link')].find(a => a.getAttribute('href') === held)?.focus({ preventScroll: true })
     if (scrollY > 0) scrollTo({ top: 0, behavior: 'instant' })
   }
-  if (calm() || !document.startViewTransition) { swap(); centre(wall, 'instant'); return }
+  restorePrints?.()
+  if (calm() || !document.startViewTransition) return swap()
   // Prints on screen before and after keep their identity through the change.
-  const before = name(wall)
-  const t = document.startViewTransition(() => { unname(before); swap(); t.after = name(wall) })
-  t.finished.finally(() => unname(t.after ?? []))
+  const names = new Map(), saved = []
+  const restore = () => {
+    if (restorePrints !== restore) return
+    restorePrints = null
+    for (const [a, name, group] of saved) {
+      a.style.viewTransitionName = name
+      a.style.viewTransitionClass = group
+    }
+  }
+  restorePrints = restore
+  name(wall, names, saved)
+  const t = document.startViewTransition(() => {
+    if (!current()) return
+    swap()
+    name(wall, names, saved)
+  })
+  t.finished.then(restore, restore)
   t.ready.catch(() => {})
-  centre(wall, 'smooth')
 }
 
-function name(wall) {
-  const out = []
+function name(wall, names, saved) {
   for (const a of wall.querySelectorAll('.frame')) {
     const r = a.getBoundingClientRect()
     if (r.top > innerHeight) break
     if (r.bottom < 0) continue
-    a.style.viewTransitionName = 'print-' + a.dataset.view.replace(/[^a-zA-Z0-9]/g, '_')
+    const id = a.dataset.view
+    if (!names.has(id)) names.set(id, 'print-' + names.size)
+    saved.push([a, a.style.viewTransitionName, a.style.viewTransitionClass])
+    a.style.viewTransitionName = names.get(id)
     a.style.viewTransitionClass = 'print'
-    out.push(a)
   }
-  return out
-}
-
-function unname(list) {
-  for (const a of list) { a.style.viewTransitionName = ''; a.style.viewTransitionClass = '' }
 }
 
 let watcher
@@ -122,7 +144,7 @@ function watch(wall) {
 }
 
 /** Brings the current name into the middle of a switcher wider than the screen. */
-function centre(wall, behavior) {
+function centre(wall) {
   const list = wall.querySelector('.switch__list'), a = list?.querySelector('[aria-current]')
-  if (a && list.scrollWidth > list.clientWidth) list.scrollTo({ left: a.offsetLeft - (list.clientWidth - a.offsetWidth) / 2, behavior })
+  if (a && list.scrollWidth > list.clientWidth) list.scrollTo({ left: a.offsetLeft - (list.clientWidth - a.offsetWidth) / 2, behavior: 'instant' })
 }

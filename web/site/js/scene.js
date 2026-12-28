@@ -14,6 +14,7 @@ const LEAN = 14 // px that the nearest print moves at the edge of the window
 /** The colours that the photos throw into the room. All of it is gradient, so a tiny canvas does. */
 function light(canvas, strength) {
   const g = sized(canvas, 160, 100, brush)
+  if (!g) return
   for (const one of canvas.dataset.light.split(' ')) {
     const [x, y, rx, ry, tone] = one.split(','), glow = g.createRadialGradient(0, 0, 0, 0, 0, 1)
     for (const [at, part] of [[0, 1], [.22, .74], [.44, .42], [.68, .16], [.86, .04], [1, 0]])
@@ -29,6 +30,7 @@ const PLANES = [[54, .17, .75, .32, 1.5], [26, .3, .6, .18, 1], [9, 1.1, .16, .0
 function dust(canvas) {
   const plane = +canvas.dataset.plane, [n, wide, bright, faint, fine] = PLANES[plane], k = Math.min(fine, devicePixelRatio)
   const w = canvas.offsetWidth * k, h = canvas.offsetHeight * k, g = sized(canvas, w, h), unit = Math.max(w / 160, h / 100)
+  if (!g) return
   let seed = 7319 + plane * 977
   const next = most => (seed = seed * 48271 % 2147483647) % most / 100
   g.fillStyle = getComputedStyle(canvas).color
@@ -44,6 +46,7 @@ function dust(canvas) {
 /** Paper that closes in from the corners. */
 function dusk(canvas) {
   const g = sized(canvas, 160, 100, brush)
+  if (!g) return
   g.fillStyle = getComputedStyle(canvas).color
   g.fillRect(0, 0, 160, 100)
   g.globalCompositeOperation = 'destination-in'

@@ -35,17 +35,17 @@ pub fn exposure_marks(e: phos.Exposure) -> Vec<str> {
 }
 
 /// The `view-transition-name` that carries a cover from a link to the page it opens.
-pub fn cover_name(slug: str) -> str {
-    let out = "cover-"
+pub fn cover_name(slug: str, href: str = "") -> str {
+    // A category goes to the wall when a gallery already has its slug.
+    let group = if href.starts_with("/photos/all/") { "category" } else { "cover" }
     for i in 0..slug.len() {
         let b = slug.byte(i)
-        if b < 128 && (std.text.is_ascii_alnum(b) || b == 45 || b == 95) {
-            out.push_byte(b)
-        } else {
-            out.push("_")
+        if !std.text.is_ascii_alnum(b) && b != 45 && b != 95 {
+            // A different separator keeps encoded names distinct from plain ones.
+            return "${group}_${std.enc.hex_str(slug)}"
         }
     }
-    out
+    "$group-$slug"
 }
 
 /// Width divided by height, and 1.5 for a photo whose size is unknown. A line of one pixel is a photo too, and nothing may
@@ -207,7 +207,7 @@ pub fn galleries(site: phos.Site, lib: phos.Library, ask: Ask) -> web.View<web.N
                 let at: u64 = 0
                 for one in all {
                     // A repeated name would make the browser drop the whole transition.
-                    let morph = cover_name(one.slug)
+                    let morph = cover_name(one.slug, one.href)
                     if !names.insert(morph.clone()) { morph = "" }
                     let (photos, count) = strip_of(site, lib, there, one)
                     show(mut v, one, photos, count, morph, at, many)
@@ -667,7 +667,7 @@ priv fn gallery_next(mut v: web.View<web.NoMsg>, site: phos.Site, lib: phos.Libr
                 v.style_attr(cover_style(p))
                 v.span { v =>
                     v.class("gal__print gal__shade")
-                    v.style_attr("view-transition-name:${cover_name(one.slug)}")
+                    v.style_attr("view-transition-name:${cover_name(one.slug, one.href)}")
                     img(mut v, p, Img { sizes: covering(p, 45.0), alt: .Some("") })
                 }
                 v.span { v =>

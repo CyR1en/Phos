@@ -47,7 +47,7 @@ pub fn photos(site: phos.Site, lib: phos.Library, ask: Ask) -> web.View<web.NoMs
             }
             switcher(mut v, lib, ask.cat)
             if !list.is_empty() {
-                let morph = if one is .Some(c) { cover_name(c.slug) } else { "" }
+                let morph = if one is .Some(c) { cover_name(c.slug, doc.path) } else { "" }
                 wall_rows(mut v, list, page, ask.cat, morph)
             } else if lib_is_empty(lib) {
                 v.div { v => v.class("wrap"); nothing_yet(mut v, site, ask) }
@@ -123,8 +123,9 @@ priv fn wall_of(ratios: Vec<f64>, name: str, wanted: f64) -> Wall {
 
 /// Breaks photos into lines of nearly the same height without changing their order, the last line
 /// included, so that a wall ends in a straight edge. `wanted` is how wide a line should be, measured in
-/// its own height. Returns the index of the first photo of every line but the first.
-pub fn lines(ratios: Vec<f64>, wanted: f64) -> Vec<u64> {
+/// its own height. `min_share` reserves a fraction of the line for each print when it has a caption.
+/// Returns the index of the first photo of every line but the first.
+pub fn lines(ratios: Vec<f64>, wanted: f64, min_share: f64 = 0.0) -> Vec<u64> {
     let n = ratios.len()
     // The least that the lines before photo `i` can cost, and where the last of them begins.
     let cost: Vec<f64> = [0.0]
@@ -133,10 +134,14 @@ pub fn lines(ratios: Vec<f64>, wanted: f64) -> Vec<u64> {
         let best: f64 = 1.0e18
         let at: u64 = end - 1
         let sum: f64 = 0.0
+        let least: f64 = 1.0e18
         let start = end
         while start > 0 {
             start -= 1
-            sum += ratios.get_cloned(start) ?? 1.5
+            let r = ratios.get_cloned(start) ?? 1.5
+            sum += r
+            least = std.num.min(least, r)
+            if least < sum * min_share { break }
             // A line twice as high as it should be is as bad as one half as high.
             let off = if sum > wanted { sum / wanted } else { wanted / sum }
             let all = (cost.get_cloned(start) ?? 0.0) + (off - 1.0) * (off - 1.0)

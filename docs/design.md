@@ -55,7 +55,8 @@ The selected work is a wall of whole photos in lines that all reach the same mar
 pushed sideways, and the heading hangs in the first line as if it were one of the photos. Where a line ends depends on the
 shape of the window. The server breaks the lines for a tall window, a wide one and a very wide one
 (`src/view/home/work.blood`), and home.css takes the one that fits. On a phone a wide photo has a line to itself and two
-upright ones share one.
+upright ones share one. A very tall print keeps its proportions inside a wider space for its caption. A panorama gets
+its own line if sharing would squeeze the next caption into a strip.
 
 The order is the owner's. Without a choice Phos mixes eight photos from all categories, in an order of wide and upright ones
 that makes good lines, and leaves out what hangs on the first screen as long as there are others.

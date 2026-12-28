@@ -62,8 +62,9 @@ export default function dock(root) {
     mode.addEventListener('click', () => {
       const next = isDark() ? 'light' : 'dark', apply = () => { html.dataset.mode = next; show() }
       try { localStorage.setItem('phos-mode', next) } catch {}
-      document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches ? document.startViewTransition(apply) : apply()
+      document.startViewTransition && html.dataset.motion !== 'still' && !matchMedia('(prefers-reduced-motion: reduce)').matches ? document.startViewTransition(apply) : apply()
     })
+    dark.addEventListener('change', show)
     show()
     // A page from the browser's cache is as it was left, and another one may have changed the light since.
     addEventListener('pageshow', e => {

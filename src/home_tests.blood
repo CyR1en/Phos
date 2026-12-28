@@ -152,8 +152,8 @@ test "a category and a gallery with the same address both have their panel" {
     let site = phos.Site { galleries: [phos.Gallery { slug: "wedding", name: "Set", photos: ["wedding/a.jpg"] }], home: phos.Home { sections: only("collections"), collections: phos.Collections { items } } }
     let html = phos.view.render(site, lib, phos.view.Ask { path: "/" }).html
     assert html.split("class=\"stack__item\"").len() == 3 && html.contains("href=\"/galleries/wedding/\"") && html.contains("href=\"/photos/all/?cat=wedding\"")
-    // Only one of them can go over into the page it leads to.
-    assert html.split("view-transition-name:cover-wedding").len() == 2 && !html.contains("view-transition-name:\"")
+    assert html.count("view-transition-name:cover-wedding") == 1
+    assert html.count("view-transition-name:category-wedding") == 1
 }
 
 priv fn work(heading: str, text: str) -> str {
@@ -233,6 +233,13 @@ test "a line of photos is as wide as its photos together" {
 test "selected work never crops a photo, whatever its shape" {
     let all = hung([(8000, 1000), (500, 2000), (3000, 2000)])
     assert all[0].starts_with("--r:8;") && all[1].starts_with("--r:0.25;") && all[2].starts_with("--r:1.5;")
+}
+
+test "a panorama leaves a neighbouring portrait room for its caption" {
+    let all = hung([(90, 1800), (1800, 90), (600, 820), (140, 560)])
+    assert all[0].starts_with("--r:0.05;--slot:0.4;--t:0.4;")
+    assert all[1] == "--r:20;--t:20;--te:1;--w:20;--we:1;--x:20;--xe:1"
+    assert all[3].starts_with("--r:0.25;--slot:0.4;")
 }
 
 priv fn offers(lib: phos.Library) -> str {
